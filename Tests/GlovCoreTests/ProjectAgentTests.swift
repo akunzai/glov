@@ -29,6 +29,7 @@ import Testing
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
             p.arguments = ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.invalid"] + args
+            p.environment = isolatedGitEnvironment()
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try await runToExit(p)
