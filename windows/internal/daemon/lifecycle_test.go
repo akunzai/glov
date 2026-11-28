@@ -375,19 +375,19 @@ func TestDelete(t *testing.T) {
 	if err := call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := call(api.MethodVMDelete, api.VMParams{VM: "dev"}, nil); err == nil || !strings.Contains(err.Error(), "is running") {
+	if err := call(api.MethodVMDelete, api.DeleteParams{VM: "dev"}, nil); err == nil || !strings.Contains(err.Error(), "is running") || !strings.Contains(err.Error(), "--force") {
 		t.Errorf("delete a running VM err = %v", err)
 	}
 	if err := call(api.MethodVMStop, api.StopParams{VM: "dev"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{"de", "other"} {
-		err := call(api.MethodVMDelete, api.VMParams{VM: ref}, nil)
+		err := call(api.MethodVMDelete, api.DeleteParams{VM: ref}, nil)
 		if e, ok := errors.AsType[*proto.Error](err); !ok || e.Code != proto.CodeNotFound {
 			t.Errorf("delete %s err = %v, want not found", ref, err)
 		}
 	}
-	if err := call(api.MethodVMDelete, api.VMParams{VM: "dev"}, nil); err != nil {
+	if err := call(api.MethodVMDelete, api.DeleteParams{VM: "dev"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(f.st.Dir("dev")); !os.IsNotExist(err) {
@@ -395,6 +395,28 @@ func TestDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(f.st.Dir("other")); err != nil {
 		t.Errorf("another user's VM is gone: %v", err)
+	}
+	if strings.Join(f.released, ",") != "dev" {
+		t.Errorf("released %v", f.released)
+	}
+}
+
+func TestDeleteForce(t *testing.T) {
+	f, call := lifecycle(t)
+	if err := call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(api.MethodVMDelete, api.DeleteParams{VM: "dev", Force: true}, nil); err != nil {
+		t.Fatalf("force delete a running VM: %v", err)
+	}
+	if f.Running(devID) {
+		t.Error("force delete left the VM running")
+	}
+	if len(f.stops) != 1 || !f.stops[0] {
+		t.Errorf("stops = %v, want [true]", f.stops)
+	}
+	if _, err := os.Stat(f.st.Dir("dev")); !os.IsNotExist(err) {
+		t.Errorf("VM directory left: %v", err)
 	}
 	if strings.Join(f.released, ",") != "dev" {
 		t.Errorf("released %v", f.released)

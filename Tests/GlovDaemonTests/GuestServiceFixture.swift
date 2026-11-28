@@ -20,7 +20,7 @@ struct GuestServiceFixture {
     /// With `running`, the VM's Mac process is `pid` (none by default) and its system disk `disk`.
     init(
         agentControl: Bool = true, agent: Bool = true, allowlist: [String]? = nil, waitForGuestService: Bool = true, guestServiceDirectory: String? = nil, running: Bool = false,
-        pid: Int32? = nil, disk: String? = nil
+        pid: Int32? = nil, disk: String? = nil, installTiming: InstallTiming = .windows
     ) async throws {
         home = GlovHome(path: try shortTempDir())
         try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
@@ -29,7 +29,7 @@ struct GuestServiceFixture {
             guestService: agent, agentControl: agentControl, hostPathAllowlist: allowlist))
         config = try home.loadConfig("win11")
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
-        dispatcher = Dispatcher(home: home, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services")
+        dispatcher = Dispatcher(home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services")
         server = try DaemonServer(home: home, dispatcher: dispatcher)
         server.start()
         if running { await dispatcher.attachMachineForTesting(FixtureMachine(config: config, processID: pid)) }

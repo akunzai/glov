@@ -8,17 +8,46 @@ public enum VMDeletion {
         case declined
     }
 
-    /// Deletes `<home>/<name>` once `isRunning` says the VM is not running and `confirm` (given the question) agrees.
-    /// `name` must be the exact name: a prefix is not enough for something that cannot be undone.
+    /// Deletes `<home>/<name>`, stopping a running VM immediately when `force` is true and `confirm` (given the
+    /// question) agrees. `name` must be the exact name: a prefix is not enough for something that cannot be undone.
     public static func delete(
-        _ name: String, in home: GlovHome, isRunning: (String) async throws -> Bool, confirm: (String) -> Bool
+        _ name: String, in home: GlovHome, force: Bool = false,
+        isRunning: (String) async throws -> Bool,
+        stop: ((String) async throws -> Void)? = nil,
+        confirm: (String) -> Bool
     ) async throws -> Outcome {
         guard home.vmNames().contains(name) else { throw HomeError.noSuchVM(name, known: home.vmNames()) }
-        if try await isRunning(name) { throw ProvisionError("VM \(name) is running: stop it first (glov vm stop \(name))") }
+        let running = try await isRunning(name)
+        if running, !force { throw ProvisionError("VM \(name) is running: stop it first (glov vm stop \(name)) or pass --force") }
         let dir = home.directory(of: name)
-        guard confirm("Delete VM \(name) and everything in \(dir) (disk, secrets, snapshots)? This cannot be undone. [y/N] ") else { return .declined }
+        let action = running ? "Stop and delete" : "Delete"
+        guard confirm("\(action) VM \(name) and everything in \(dir) (disk, secrets, snapshots)? This cannot be undone. [y/N] ") else { return .declined }
+        if running {
+            try await (stop ?? { try await Self.forceStop($0, in: home) })(name)
+        }
         try FileManager.default.removeItem(atPath: dir)
         return .deleted
+    }
+
+    /// Force-stops `name` through the daemon, or kills a stray QEMU process directly when the daemon is not running.
+    public static func forceStop(_ name: String, in home: GlovHome) async throws {
+        do {
+            _ = try await DaemonClient(socketPath: home.socketPath).call(Method.vmStop, Params.Stop(vm: name, force: true), as: Results.VMInfo.self)
+            return
+        } catch let error as RPCError where error.message.contains("not running") {
+            return
+        } catch is DaemonClientError {
+            let pidFile = home.directory(of: name) + "/qemu.pid"
+            guard let pid = VirtualMachine.liveQEMUPid(pidFile: pidFile) else { return }
+            guard kill(pid, SIGKILL) == 0 || errno == ESRCH else {
+                throw ProvisionError("cannot stop VM \(name) (pid \(pid)): \(String(cString: strerror(errno)))")
+            }
+            for _ in 0..<100 {
+                if VirtualMachine.liveQEMUPid(pidFile: pidFile) == nil { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw ProvisionError("VM \(name) (pid \(pid)) did not exit after SIGKILL")
+        }
     }
 
     /// Asks the daemon; without one, a QEMU VM may still run on its own, so its `qemu.pid` is checked.

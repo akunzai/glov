@@ -115,15 +115,22 @@ import Testing
         #expect(plain.contains(#"& "$guestServiceDir\glov-guest.exe" install"#))
         #expect(plain.contains(#"$env:windir\Panther\unattend*.xml"#), "Setup's answer file copies are deleted")
         #expect(!plain.contains("setup-openssh-server") && !plain.contains("@"))
-        #expect(plain.hasSuffix(#"} catch { Write-Warning "balloon service: $_" }"# + "\nSet-Content -Path \(WindowsAssets.setupDoneMarker) -Value (Get-Date -Format o)\nStop-Transcript\n"))
+        #expect(plain.contains("Start-Transcript -Path '\(WindowsAssets.setupLogPath)' -Append"))
+        #expect(plain.contains("Set-Content -Path '\(WindowsAssets.setupDoneMarker)' -Value (Get-Date -Format o)"))
+        #expect(plain.contains("[System.IO.File]::WriteAllText('\(WindowsAssets.setupFailedMarker)'"))
+        // Stop-Transcript runs before writing either marker so C:\glov-setup.log is flushed on completion or failure.
+        #expect(plain.range(of: "Stop-Transcript")!.lowerBound < plain.range(of: "Set-Content -Path '\(WindowsAssets.setupDoneMarker)'")!.lowerBound)
+        #expect(plain.range(of: "Stop-Transcript", options: .backwards)!.lowerBound < plain.range(of: "WriteAllText('\(WindowsAssets.setupFailedMarker)'")!.lowerBound)
         // The balloon service comes after the Guest Service, and a failure there does not stop the setup.
         #expect(plain.range(of: "glov-guest.exe\" install")!.lowerBound < plain.range(of: #"& "$guestServiceDir\blnsvr.exe" -i"#)!.lowerBound)
         #expect(plain.contains(#"$blnsvr = "${virtio}:\Balloon\w11\ARM64\blnsvr.exe""#))
         let ssh = try String(contentsOfFile: with + "/setup.ps1", encoding: .utf8)
         #expect(ssh.contains(#"& "$PSScriptRoot\setup-openssh-server.ps1" -UseWin32OpenSSH -PublicKey 'ssh-ed25519 AAAAC3Nza glov@win' -DisablePasswordAuth"#))
-        #expect(ssh.hasSuffix("-DisablePasswordAuth\nSet-Content -Path C:\\glov-setup.done -Value (Get-Date -Format o)\nStop-Transcript\n"))
+        #expect(ssh.contains("setup-openssh-server.ps1 exited $LASTEXITCODE"))
+        #expect(ssh.contains("$step = 'OpenSSH'"))
         // The Guest Service is installed before OpenSSH, so an OpenSSH failure leaves the VM reachable.
         #expect(ssh.range(of: "glov-guest.exe\" install")!.lowerBound < ssh.range(of: "setup-openssh-server.ps1\" -Use")!.lowerBound)
+        #expect(ssh.range(of: "setup-openssh-server.ps1\" -Use")!.lowerBound < ssh.range(of: "Set-Content -Path '\(WindowsAssets.setupDoneMarker)'")!.lowerBound)
 
         let withDNS = WindowsAssets.setupScript(publicKey: "ssh-ed25519 AAAAC3Nza glov@win\n", dns: ["1.1.1.1", "8.8.8.8"])
         #expect(withDNS.contains("Set-DnsClientServerAddress -InterfaceIndex $n.ifIndex -ServerAddresses @('1.1.1.1','8.8.8.8')"))

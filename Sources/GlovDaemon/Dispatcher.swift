@@ -749,6 +749,9 @@ public actor Dispatcher {
         installs[name] = Task { await self.runInstall(name, typeBoot: typeBoot) }
     }
 
+    /// Tests stand in for the guest: no agent runs in the UEFI shell.
+    func watchInstallForTesting(_ name: String, typeBoot: Bool = false) { watchInstall(name, typeBoot: typeBoot) }
+
     /// Waits for the running install of `name` to end (tests).
     func installFinishedForTesting(_ name: String) async { await installs[name]?.value }
 
@@ -757,13 +760,23 @@ public actor Dispatcher {
         let outcome = await WindowsInstall.watch(
             started: started, timing: installTiming, typeBoot: typeBoot,
             send: { step in try await self.sendInstallStep(name, step) },
-            isRunning: { await self.runningVM(name) != nil },
-            finished: { await self.installIsDone(name) },
+            isRunning: {
+                guard let vm = await self.machines[name] else { return false }
+                return await vm.isRunning
+            },
+            poll: { await self.installPoll(name) },
             log: { DaemonLog.write("\(name): \($0)") })
         switch outcome {
         case .cancelled: return  // a newer watch owns the install now
         case .finished: await finishInstall(name)
-        case .timedOut: failInstall(name, "the Guest Service and setup.ps1 were not done within \(installTiming.timeout.components.seconds / 60) minutes")
+        case .failed(let reason):
+            DaemonLog.write("\(name): Windows install failed: \(reason)")
+            failInstall(name, reason)
+        case .timedOut:
+            let log = await setupLogTail(name)
+            let reason = WindowsInstall.formatTimeoutFailure(minutes: Int(installTiming.timeout.components.seconds / 60), logTail: log)
+            DaemonLog.write("\(name): Windows install timed out: \(reason)")
+            failInstall(name, reason)
         case .stopped: failInstall(name, "the VM stopped before the install finished")
         }
         installs[name] = nil
@@ -779,13 +792,24 @@ public actor Dispatcher {
     }
 
     /// Tests stand in for the guest: no agent runs in the UEFI shell.
-    private var installDoneCheck: (@Sendable (String) async -> Bool)?
-    func setInstallDoneCheckForTesting(_ check: @escaping @Sendable (String) async -> Bool) { installDoneCheck = check }
+    private var installPollCheck: (@Sendable (String) async -> WindowsInstall.PollResult)?
+    func setInstallPollCheckForTesting(_ check: @escaping @Sendable (String) async -> WindowsInstall.PollResult) { installPollCheck = check }
 
-    private func installIsDone(_ name: String) async -> Bool {
-        if let installDoneCheck { return await installDoneCheck(name) }
-        guard let agent = agents[name], await agent.isReady else { return false }
-        return await agent.guestFileExists(WindowsAssets.setupDoneMarker)
+    private func setupLogTail(_ name: String) async -> String? {
+        guard let agent = agents[name], await agent.isReady else { return nil }
+        return await agent.guestFileTail(WindowsAssets.setupLogPath, maxBytes: 8192)
+    }
+
+    private func installPoll(_ name: String) async -> WindowsInstall.PollResult {
+        if let installPollCheck { return await installPollCheck(name) }
+        guard let agent = agents[name], await agent.isReady else { return .pending }
+        if await agent.guestFileExists(WindowsAssets.setupDoneMarker) { return .finished }
+        if await agent.guestFileExists(WindowsAssets.setupFailedMarker) {
+            let marker = await agent.guestFileTail(WindowsAssets.setupFailedMarker, maxBytes: 4096)
+            let log = await agent.guestFileTail(WindowsAssets.setupLogPath, maxBytes: 8192)
+            return .failed(WindowsInstall.formatSetupFailure(marker: marker, logTail: log))
+        }
+        return .pending
     }
 
     /// Unplugs the install drives from the running guest (so a live snapshot matches the next start) and drops them

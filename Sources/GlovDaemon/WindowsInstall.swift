@@ -36,8 +36,15 @@ enum WindowsInstall {
         case pause(Duration)
     }
 
+    enum PollResult: Equatable {
+        case pending
+        case finished
+        case failed(String)
+    }
+
     enum Outcome: Equatable {
         case finished
+        case failed(String)
         case timedOut
         /// The VM stopped first.
         case stopped
@@ -50,11 +57,11 @@ enum WindowsInstall {
         [.pause(timing.bootDelay), .type(#"fs0:\efi\boot\bootaa64.efi"#), .key("enter"), .pause(timing.cdKeyDelay), .key("space")]
     }
 
-    /// Runs the install's host side: on the first start (`typeBoot`) the boot steps, then a poll until `finished` holds.
+    /// Runs the install's host side: on the first start (`typeBoot`) the boot steps, then a poll until `poll` finishes or fails.
     /// A failed step is reported and the wait goes on: the installer can still be booted by hand (screenshot, type, key).
     static func watch(
         started: Date, timing: InstallTiming, typeBoot: Bool, now: @Sendable () -> Date = Date.init,
-        send: @Sendable (Step) async throws -> Void, isRunning: @Sendable () async -> Bool, finished: @Sendable () async -> Bool,
+        send: @Sendable (Step) async throws -> Void, isRunning: @Sendable () async -> Bool, poll: @Sendable () async -> PollResult,
         log: @Sendable (String) -> Void
     ) async -> Outcome {
         let deadline = started.addingTimeInterval(Double(timing.timeout.components.seconds) + Double(timing.timeout.components.attoseconds) / 1e18)
@@ -74,10 +81,70 @@ enum WindowsInstall {
         while true {
             if Task.isCancelled { return .cancelled }
             guard await isRunning() else { return .stopped }
-            if await finished() { return .finished }
+            switch await poll() {
+            case .finished: return .finished
+            case .failed(let reason): return .failed(reason)
+            case .pending: break
+            }
             if now() >= deadline { return .timedOut }
             do { try await Task.sleep(for: timing.poll) } catch { return .cancelled }
         }
+    }
+
+    /// Decodes a guest text chunk (UTF-8, UTF-8 with BOM, or UTF-16LE with BOM), optionally dropping a partial leading line.
+    static func decodeGuestText(_ data: Data, dropPartialFirstLine: Bool = false) -> String {
+        var text: String
+        if data.starts(with: [0xFF, 0xFE]) {
+            text = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) ?? String(decoding: data.dropFirst(2), as: UTF8.self)
+        } else if data.starts(with: [0xEF, 0xBB, 0xBF]) {
+            text = String(decoding: data.dropFirst(3), as: UTF8.self)
+        } else {
+            text = String(decoding: data, as: UTF8.self)
+        }
+        if dropPartialFirstLine, let nl = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: nl)...])
+        }
+        return text
+    }
+
+    /// Returns the non-empty tail of a setup transcript, capped to `maxLines` lines and `maxChars` characters.
+    static func logTail(_ text: String, maxLines: Int = 20, maxChars: Int = 2000) -> String? {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+        guard !lines.isEmpty else { return nil }
+        var joined = lines.suffix(maxLines).joined(separator: "\n")
+        if joined.count > maxChars {
+            var tail = String(joined.suffix(maxChars))
+            if let nl = tail.firstIndex(of: "\n") {
+                tail = String(tail[tail.index(after: nl)...])
+            }
+            joined = tail
+        }
+        let trimmed = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Formats the failure reason from `C:\glov-setup.failed` and the tail of `C:\glov-setup.log`.
+    static func formatSetupFailure(marker: String?, logTail log: String?) -> String {
+        let cause = marker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var out = cause.isEmpty ? "setup.ps1 failed" : "setup.ps1 failed at \(cause)"
+        if let tail = log.flatMap({ logTail($0) }) {
+            let indented = tail.split(separator: "\n", omittingEmptySubsequences: false).map { "    " + $0 }.joined(separator: "\n")
+            out += "\n  \(WindowsAssets.setupLogPath) (tail):\n\(indented)"
+        }
+        return out
+    }
+
+    /// Formats the install timeout reason, attaching the tail of `C:\glov-setup.log` when readable.
+    static func formatTimeoutFailure(minutes: Int, logTail log: String?) -> String {
+        var out = "the Guest Service and setup.ps1 were not done within \(minutes) minutes"
+        if let tail = log.flatMap({ logTail($0) }) {
+            let indented = tail.split(separator: "\n", omittingEmptySubsequences: false).map { "    " + $0 }.joined(separator: "\n")
+            out += "\n  \(WindowsAssets.setupLogPath) (tail):\n\(indented)"
+        }
+        return out
     }
 
     /// Where a running install is, from what the host sees: the boot line not typed yet, Setup running until the Guest

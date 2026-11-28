@@ -466,25 +466,27 @@ struct VMCommand: AsyncParsableCommand {
 
     struct Delete: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Delete a stopped VM and everything in its directory: disk, UEFI variables, TPM state, secrets and snapshots.",
+            abstract: "Delete a VM and everything in its directory: disk, UEFI variables, TPM state, secrets and snapshots.",
             discussion: """
-                Asks for confirmation unless --yes is given. The name must be exact. Shared media in the cache are kept. For a \
-                project's VM in git mode (glov claude), glov first lists the guest's fetched commits that no local branch has \
-                and asks again (--yes deletes them without a terminal); a stopped VM may hold commits since the last fetch, so \
-                in a terminal glov offers to start it, fetch and stop it first. Then it removes the glov-<vm> remote, its land \
-                state and its SSH host.
+                Asks for confirmation unless --yes is given. Refuses a running VM unless --force is passed (which asks before \
+                force-stopping and deleting, unless --yes is also given). The name must be exact. Shared media in the cache are \
+                kept. For a project's VM in git mode (glov claude), glov first lists the guest's fetched commits that no local \
+                branch has and asks again (--yes deletes them without a terminal); a stopped VM may hold commits since the last \
+                fetch, so in a terminal glov offers to start it, fetch and stop it first (--force skips fetching a running VM \
+                and warns). Then it removes the glov-<vm> remote, its land state and its SSH host.
                 """,
             aliases: ["rm"])
         @Argument(help: "VM name (exact).") var vm: String
         @Flag(name: .shortAndLong, help: "Do not ask for confirmation.") var yes = false
+        @Flag(help: "Force-stop the VM if it is running before deleting it.") var force = false
 
         func run() async throws {
             try await report {
                 let home = GlovHome.resolve()
                 let records = (try? home.loadConfig(vm))?.shares.first { $0.name == HarnessSessions.shareName }?.hostPath
-                let project = try await ProjectVM.checkBeforeDelete(vm, yes: yes)
+                let project = try await ProjectVM.checkBeforeDelete(vm, yes: yes, force: force)
                 let outcome = try await VMDeletion.delete(
-                    vm, in: home, isRunning: { try await VMDeletion.isRunning($0, in: home) },
+                    vm, in: home, force: force, isRunning: { try await VMDeletion.isRunning($0, in: home) },
                     confirm: { question in
                         if yes { return true }
                         FileHandle.standardError.write(Data(question.utf8))
@@ -557,8 +559,8 @@ func duration(_ seconds: Int) -> String {
 
 func describe(_ vm: Results.VMInfo) -> String {
     vm.name + ": " + vm.state + (vm.engine.map { " [\($0)]" } ?? "") + (vm.pid.map { " (pid \($0))" } ?? "") + (vm.agent.map { ", Guest Service " + $0.state + ($0.problem.map { " (" + $0 + ")" } ?? "") } ?? "")
+        + (vm.installFailure.map { "\n  install failed: " + $0 } ?? "")
         + (vm.agent?.update.map { "\n  " + $0.description } ?? "")
-        + (vm.installFailure.map { ": " + $0 } ?? "")
         + (vm.install.map { "\n  install: \($0.phase), \(duration($0.elapsedSeconds)) so far (it takes 10 to 15 minutes, at most \(duration($0.limitSeconds)))"
             + ($0.overdue ? "; \(WaitProgress.overdueHint(vm.name))" : "") } ?? "")
         + (vm.agent?.shares ?? []).map { "\n  share \($0.name) at \($0.guestPath): \($0.state)" + ($0.problem.map { " (" + $0 + ")" } ?? "") }.joined()

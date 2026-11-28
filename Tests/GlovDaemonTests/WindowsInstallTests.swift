@@ -33,7 +33,7 @@ private final class Recorder: @unchecked Sendable {
         let r = Recorder()
         let start = ContinuousClock.now
         let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { true }, finished: { r.poll() >= 3 }, log: { _ in })
+            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { true }, poll: { r.poll() >= 3 ? .finished : .pending }, log: { _ in })
         #expect(outcome == .finished)
         #expect(r.steps == [.type(#"fs0:\efi\boot\bootaa64.efi"#), .key("enter"), .key("space")])
         #expect(ContinuousClock.now - start >= .milliseconds(80), "the boot delay and the CD key delay are waited out")
@@ -42,26 +42,38 @@ private final class Recorder: @unchecked Sendable {
     @Test func aReattachedInstallTypesNothing() async {
         let r = Recorder()
         let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: false, send: { r.add($0) }, isRunning: { true }, finished: { true }, log: { _ in })
+            started: Date(), timing: fast, typeBoot: false, send: { r.add($0) }, isRunning: { true }, poll: { .finished }, log: { _ in })
         #expect(outcome == .finished && r.steps.isEmpty)
+    }
+
+    @Test func aFailureMarkerEndsTheWatchAtOnce() async {
+        let r = Recorder()
+        var slow = fast
+        slow.timeout = .seconds(600)
+        let start = ContinuousClock.now
+        let outcome = await WindowsInstall.watch(
+            started: Date(), timing: slow, typeBoot: false, send: { _ in }, isRunning: { true },
+            poll: { r.poll() >= 2 ? .failed("setup.ps1 failed at OpenSSH: DNS failed") : .pending }, log: { _ in })
+        #expect(outcome == .failed("setup.ps1 failed at OpenSSH: DNS failed"))
+        #expect(ContinuousClock.now - start < .seconds(2))
     }
 
     @Test func theLimitRunsFromTheFirstStart() async {
         let outcome = await WindowsInstall.watch(
-            started: Date().addingTimeInterval(-29.9), timing: fast, typeBoot: false, send: { _ in }, isRunning: { true }, finished: { false },
+            started: Date().addingTimeInterval(-29.9), timing: fast, typeBoot: false, send: { _ in }, isRunning: { true }, poll: { .pending },
             log: { _ in })
         #expect(outcome == .timedOut)
         // 60 minutes after the first start, a daemon that restarted gives up at once.
         let late = await WindowsInstall.watch(
             started: Date().addingTimeInterval(-3601), timing: .windows, typeBoot: false, send: { _ in }, isRunning: { true },
-            finished: { false }, log: { _ in })
+            poll: { .pending }, log: { _ in })
         #expect(late == .timedOut)
     }
 
     @Test func aVMThatStopsEndsTheWatch() async {
         let r = Recorder()
         let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { r.poll() < 3 }, finished: { false }, log: { _ in })
+            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { r.poll() < 3 }, poll: { .pending }, log: { _ in })
         #expect(outcome == .stopped)
         #expect(r.steps == [.type(#"fs0:\efi\boot\bootaa64.efi"#)])
     }
@@ -70,7 +82,7 @@ private final class Recorder: @unchecked Sendable {
         struct Boom: Error {}
         let logged = Recorder()
         let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { _ in throw Boom() }, isRunning: { true }, finished: { true },
+            started: Date(), timing: fast, typeBoot: true, send: { _ in throw Boom() }, isRunning: { true }, poll: { .finished },
             log: { _ in logged.add(.key("logged")) })
         #expect(outcome == .finished && logged.steps.count == 1)
     }
@@ -82,7 +94,7 @@ private final class Recorder: @unchecked Sendable {
         slow.timeout = .seconds(600)
         let task = Task {
             await WindowsInstall.watch(
-                started: Date(), timing: slow, typeBoot: false, send: { r.add($0) }, isRunning: { true }, finished: { _ = r.poll(); return false },
+                started: Date(), timing: slow, typeBoot: false, send: { r.add($0) }, isRunning: { true }, poll: { _ = r.poll(); return .pending },
                 log: { _ in r.add(.key("logged")) })
         }
         while r.polls == 0 { try? await Task.sleep(for: .milliseconds(5)) }
@@ -95,13 +107,38 @@ private final class Recorder: @unchecked Sendable {
         // Cancelled while typing the boot line: no "typing failed" is logged.
         let typing = Task {
             await WindowsInstall.watch(
-                started: Date(), timing: .windows, typeBoot: true, send: { r.add($0) }, isRunning: { true }, finished: { false },
+                started: Date(), timing: .windows, typeBoot: true, send: { r.add($0) }, isRunning: { true }, poll: { .pending },
                 log: { _ in r.add(.key("logged")) })
         }
         try? await Task.sleep(for: .milliseconds(50))
         typing.cancel()
         #expect(await typing.value == .cancelled)
         #expect(r.steps.isEmpty)
+    }
+
+    @Test func guestTextDecodingAndLogFormattingHandleBOMTailAndCaps() {
+        #expect(WindowsInstall.decodeGuestText(Data([0xEF, 0xBB, 0xBF]) + Data("hello\r\nworld".utf8)) == "hello\r\nworld")
+        var utf16 = Data([0xFF, 0xFE])
+        for u in "hi\nthere".utf16 {
+            var le = u.littleEndian
+            utf16.append(Data(bytes: &le, count: 2))
+        }
+        #expect(WindowsInstall.decodeGuestText(utf16) == "hi\nthere")
+        #expect(WindowsInstall.decodeGuestText(Data("partial\nsecond\nthird".utf8), dropPartialFirstLine: true) == "second\nthird")
+
+        let manyLines = (1...25).map { "line \($0)" }.joined(separator: "\r\n") + "\r\n\r\n"
+        let tail = WindowsInstall.logTail(manyLines)
+        #expect(tail?.hasPrefix("line 6\n") == true && tail?.hasSuffix("\nline 25") == true)
+        #expect(WindowsInstall.logTail("   \r\n  ") == nil)
+
+        let longText = (1...30).map { "line \($0): " + String(repeating: "x", count: 120) }.joined(separator: "\n")
+        let capped = WindowsInstall.logTail(longText, maxLines: 30, maxChars: 500)
+        #expect((capped?.count ?? 0) <= 500 && capped?.contains("line 30:") == true && capped?.hasPrefix("line ") == true)
+
+        let formatted = WindowsInstall.formatSetupFailure(marker: "  OpenSSH: remote name could not be resolved \n", logTail: "step 1\nstep 2\n")
+        #expect(formatted == "setup.ps1 failed at OpenSSH: remote name could not be resolved\n  C:\\glov-setup.log (tail):\n    step 1\n    step 2")
+        #expect(WindowsInstall.formatSetupFailure(marker: nil, logTail: nil) == "setup.ps1 failed")
+        #expect(WindowsInstall.formatTimeoutFailure(minutes: 60, logTail: "still downloading") == "the Guest Service and setup.ps1 were not done within 60 minutes\n  C:\\glov-setup.log (tail):\n    still downloading")
     }
 
     @Test func editionsHaveOneCheck() throws {
@@ -132,6 +169,47 @@ private final class Recorder: @unchecked Sendable {
         let start = ContinuousClock.now
         let failed = await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30])
         #expect(failed?.message.contains("failed: the VM stopped") == true && ContinuousClock.now - start < .seconds(2))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aGuestFailureMarkerAndTimeoutSurfaceSetupLogTail() async throws {
+        var timing = fast
+        timing.timeout = .seconds(60)
+        let f = try await GuestServiceFixture(running: true, pid: 4321, installTiming: timing)
+        defer { f.cleanup() }
+        let unattend = f.config.secretsDirectory + "/unattend.cdr"
+        try FileManager.default.createDirectory(atPath: f.config.secretsDirectory, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: unattend, contents: Data("secret".utf8))
+        try f.home.update("win11") { $0.install = .init(drives: [unattend], started: Date()) }
+
+        f.fake.files[WindowsAssets.setupLogPath] = Data("Installing OpenSSH\r\nThe remote name could not be resolved: 'github.com'\r\n".utf8)
+        f.fake.files[WindowsAssets.setupFailedMarker] = Data("OpenSSH: The remote name could not be resolved: 'github.com'".utf8)
+
+        let waiting = Task { await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30]) }
+        await f.dispatcher.watchInstallForTesting("win11")
+        await f.dispatcher.installFinishedForTesting("win11")
+
+        let status = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
+        #expect(status.state == "install-failed" && status.pid == 4321)
+        #expect(status.installFailure?.contains("setup.ps1 failed at OpenSSH: The remote name could not be resolved") == true)
+        #expect(status.installFailure?.contains("C:\\glov-setup.log (tail):") == true)
+        #expect(status.installFailure?.contains("The remote name could not be resolved: 'github.com'") == true)
+        #expect(!FileManager.default.fileExists(atPath: unattend))
+        let waitErr = await waiting.value
+        #expect(waitErr?.message.contains("setup.ps1 failed at OpenSSH") == true)
+
+        // Timeout while the Guest Service is ready still captures the tail of C:\glov-setup.log.
+        var short = fast
+        short.timeout = .milliseconds(100)
+        let t = try await GuestServiceFixture(running: true, pid: 4322, installTiming: short)
+        defer { t.cleanup() }
+        try t.home.update("win11") { $0.install = .init(drives: [], started: Date().addingTimeInterval(-1)) }
+        t.fake.files[WindowsAssets.setupLogPath] = Data("Downloading Win32-OpenSSH...\n".utf8)
+        await t.dispatcher.watchInstallForTesting("win11")
+        await t.dispatcher.installFinishedForTesting("win11")
+        let timedOut = try await t.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
+        #expect(timedOut.state == "install-failed")
+        #expect(timedOut.installFailure?.contains("not done within") == true)
+        #expect(timedOut.installFailure?.contains("Downloading Win32-OpenSSH...") == true)
     }
 
     @Test func progressNamesThePhaseFromTheStartAndTheGuestService() {
@@ -201,8 +279,8 @@ private let firmware: String? = {
         quick.timeout = .seconds(2)
         let failing = Dispatcher(home: home, installTiming: quick)
         let done = Recorder()
-        await finishing.setInstallDoneCheckForTesting { _ in done.poll() >= 10 }
-        await failing.setInstallDoneCheckForTesting { _ in false }
+        await finishing.setInstallPollCheckForTesting { _ in done.poll() >= 10 ? .finished : .pending }
+        await failing.setInstallPollCheckForTesting { _ in .pending }
         func call<T: Decodable>(_ method: String, _ params: JSONValue, as: T.Type) async throws -> T {
             let dispatcher = params["vm"] == "ok" ? finishing : failing
             let r = await dispatcher.handle(RPCRequest(id: 1, method: method, params: params))
