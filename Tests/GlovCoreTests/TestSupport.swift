@@ -18,6 +18,14 @@ func runToExit(_ process: Process) async throws {
     for await _ in exited {}
 }
 
+/// Environment that ignores the host's global and system git configuration so tests do not depend on `~/.gitconfig`.
+func isolatedGitEnvironment() -> [String: String] {
+    var env = ProcessInfo.processInfo.environment
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+}
+
 /// In-process QMP server for one client: greets, then answers
 /// `qmp_capabilities`/`echo` with `{}`, `fail` with an error, `shutdown` with a SHUTDOWN event then `{}`.
 /// `received` records every command name.

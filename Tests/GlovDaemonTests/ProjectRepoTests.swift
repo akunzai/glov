@@ -14,9 +14,24 @@ import Testing
     }
 
     struct Fixture {
+        static let isolatedGitOverrides: [String: String] = [
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        ]
+
+        static func isolatedGitEnvironment() -> [String: String] {
+            var env = ProcessInfo.processInfo.environment
+            for (key, value) in isolatedGitOverrides { env[key] = value }
+            return env
+        }
+
         let root: String, mac: String, guest: String
         let log = Lines()
-        var repo: ProjectRepo { ProjectRepo(dir: mac, vm: "t", home: GlovHome(path: root), log: { [log] in log.add($0) }) }
+        var repo: ProjectRepo {
+            var r = ProjectRepo(dir: mac, vm: "t", home: GlovHome(path: root), log: { [log] in log.add($0) })
+            r.gitEnvironment = Self.isolatedGitOverrides
+            return r
+        }
 
         /// Runs the guest's scripts here, as the guest would.
         var run: ProjectRepo.GuestRun {
@@ -24,6 +39,7 @@ import Testing
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: argv[0])
                 p.arguments = Array(argv.dropFirst())
+                p.environment = Self.isolatedGitEnvironment()
                 p.standardOutput = FileHandle.nullDevice
                 p.standardError = FileHandle.nullDevice
                 try await runToExit(p)
@@ -58,6 +74,7 @@ import Testing
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             p.arguments = ["git"] + arguments
+            p.environment = isolatedGitEnvironment()
             let out = Pipe()
             p.standardOutput = out
             p.standardError = FileHandle.nullDevice
@@ -220,6 +237,7 @@ import Testing
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/sh")
                 p.arguments = ["-c", "cd \"$1\" && echo c > c.txt && git add c.txt && git -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q -m c.txt", "sh", f.guest]
+                p.environment = Fixture.isolatedGitEnvironment()
                 try await runToExit(p)
                 return true
             }

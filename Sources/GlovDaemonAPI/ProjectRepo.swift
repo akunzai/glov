@@ -9,6 +9,8 @@ public struct ProjectRepo: Sendable {
     public let home: GlovHome
     /// Where warnings and progress go (stderr).
     let log: @Sendable (String) -> Void
+    /// Extra environment variables merged into `git` invocations (used by tests to isolate global git config).
+    var gitEnvironment: [String: String] = [:]
 
     public init(dir: String, vm: String, home: GlovHome, log: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }) {
         self.dir = dir
@@ -36,6 +38,7 @@ public struct ProjectRepo: Sendable {
         p.executableURL = URL(fileURLWithPath: try Self.gitPath())
         p.arguments = ["-C", dir] + arguments
         var env = ProcessInfo.processInfo.environment
+        for (key, value) in gitEnvironment { env[key] = value }
         // glov's ssh_config, so git reaches glov-<vm> whether or not ~/.ssh/config includes it.
         env["GIT_SSH_COMMAND"] = "ssh -F " + ProjectAgent.shellQuote(sshConfigPath)
         env["GIT_TERMINAL_PROMPT"] = "0"

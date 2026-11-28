@@ -115,6 +115,7 @@ import Testing
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", script, "sh"] + arguments
+        p.environment = isolatedGitEnvironment()
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try await runToExit(p)
@@ -125,6 +126,7 @@ import Testing
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = arguments
+        p.environment = isolatedGitEnvironment()
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
