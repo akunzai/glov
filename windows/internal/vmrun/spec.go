@@ -20,7 +20,10 @@ type Spec struct {
 	Disk     string
 	BaseDisk string
 	// Template, if set, lies between BaseDisk and Disk (a frozen VM).
-	Template  string
+	Template string
+	// Snapshots are the snapshot disks between Template (or BaseDisk) and
+	// Disk, newest first.
+	Snapshots []string
 	CPUs      int
 	MemoryMiB int
 	// SecureBoot boots with Secure Boot (Debian and Ubuntu).

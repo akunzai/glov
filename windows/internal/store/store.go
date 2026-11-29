@@ -56,6 +56,13 @@ type Record struct {
 	// Template is set once glov vm harness install froze the VM's disk: glov
 	// vm reset starts it from there again.
 	Template *Template `json:"template,omitempty"`
+	// Snapshots are the VM's disk-only snapshots, oldest first: each a
+	// VHDX in the VM's snapshots folder that a later disk differences.
+	Snapshots []Snapshot `json:"snapshots,omitempty"`
+	// Head names the snapshot the VM's disk differences, the one taken or
+	// reverted to last; empty when the disk starts from the template or
+	// the base image.
+	Head string `json:"head,omitempty"`
 	// Disk counts the disks glov vm reset gave the VM: a live share keeps
 	// in step against a base only of the disk it was taken on.
 	Disk int `json:"disk,omitzero"`
@@ -70,6 +77,19 @@ type Template struct {
 	Egress Egress `json:"egress"`
 	// Frozen is when, in RFC 3339 UTC.
 	Frozen string `json:"frozen"`
+}
+
+// Snapshot is one disk-only snapshot: its disk and the egress settings
+// of the moment, which glov snapshot revert restores as glov vm reset
+// restores a template's.
+type Snapshot struct {
+	Name string `json:"name"`
+	// Parent is the snapshot this one's disk differences; empty for the
+	// template or the base image.
+	Parent string `json:"parent,omitempty"`
+	// Created is when, in RFC 3339 UTC.
+	Created string `json:"created"`
+	Egress  Egress `json:"egress"`
 }
 
 // Egress is an isolated VM's egress settings, with macOS vm.json's keys.

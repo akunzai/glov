@@ -83,6 +83,20 @@ Commands:
   vm reset <vm>       Return a stopped, frozen VM to its template: a
                       new disk, and the egress settings frozen with it;
                       shares stay; glov vm start runs it
+  snapshot list <vm>  List a VM's disk-only snapshots, oldest first, marking
+                      the one its disk starts from (alias: ls)
+  snapshot create <vm> <name>
+                      Snapshot a stopped VM's disk, with its egress
+                      settings; NAME is 1 to 64 characters from A-Z a-z 0-9
+                      . _ -. A running VM is refused: this edition takes
+                      disk-only snapshots
+  snapshot revert <vm> <name>
+                      Give a stopped VM a fresh disk on the snapshot, and
+                      its egress settings back as vm reset does (what was
+                      revoked or removed since stays so); shares stay
+  snapshot delete <vm> <name>
+                      Delete a snapshot no later one builds on (alias: rm);
+                      the VM's disk keeps what it holds
   vm configure <vm> [--cpus N] [--memory SIZE] [--disk-size SIZE]
                       Change a stopped VM (alias: vm config); the disk only
                       grows, and the guest grows / on its next boot
@@ -616,6 +630,9 @@ func parse(args []string) (command, error) {
 	}
 	if args[0] == "harness" {
 		return parseHarness(args[1:])
+	}
+	if args[0] == "snapshot" {
+		return parseSnapshot(args[1:])
 	}
 	if args[0] == "stats" {
 		cmd := command{name: "stats"}
@@ -1220,6 +1237,28 @@ func parseUpgrade(args []string) (command, error) {
 	}
 	if o.noInstall && cmd.cache != "" {
 		return command{}, usageError("--cache goes to glov host install, which --no-install skips")
+	}
+	return cmd, nil
+}
+
+// parseSnapshot parses snapshot list, create, revert and delete.
+func parseSnapshot(args []string) (command, error) {
+	const use = "usage: glov snapshot list <vm> | glov snapshot create|revert|delete <vm> <name>"
+	if len(args) == 0 {
+		return command{}, usageError(use)
+	}
+	verb := map[string]string{"list": "list", "ls": "list", "create": "create", "revert": "revert", "delete": "delete", "rm": "delete"}[args[0]]
+	rest := args[1:]
+	want := 2
+	if verb == "list" {
+		want = 1
+	}
+	if verb == "" || len(rest) != want || slices.ContainsFunc(rest, func(a string) bool { return a == "" || strings.HasPrefix(a, "-") }) {
+		return command{}, usageError(use)
+	}
+	cmd := command{name: "snapshot " + verb, vm: rest[0]}
+	if verb != "list" {
+		cmd.names = rest[1:]
 	}
 	return cmd, nil
 }

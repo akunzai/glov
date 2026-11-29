@@ -22,8 +22,8 @@ import (
 
 // glov mcp serves the macOS edition's MCP tools (Sources/glov/MCPCommand.swift)
 // over stdio, with the same names, descriptions and input schemas where this
-// edition has the feature. Tools it lacks (screenshot and input, snapshots)
-// are absent, not failing at call time. Each call dials glovd as
+// edition has the feature. Tools it lacks (screenshot and input) are
+// absent, not failing at call time; snapshots are disk-only. Each call dials glovd as
 // the user, so glovd authorizes it against the owner's SID as it does
 // the CLI, and host files are read and written as the user.
 
@@ -107,6 +107,7 @@ type mcpArgs struct {
 	Hosts     []string          `json:"hosts"`
 	Denied    bool              `json:"denied"`
 	Limit     int               `json:"limit"`
+	Name      string            `json:"name"`
 }
 
 // mcpCursor is exec_read's cursor, a number, or egress_log's, a string.
@@ -216,6 +217,20 @@ func vmCall(method string, params func(a mcpArgs) (any, error)) func(context.Con
 }
 
 func vmOnly(a mcpArgs) (any, error) { return api.VMParams{VM: a.VM}, nil }
+
+var snapshotNameProp = prop("string", "Snapshot name: A-Z a-z 0-9 . _ - (1 to 64 characters).")
+
+// snapshotCall calls a snapshot method that returns the VM's snapshots and
+// says what it did, as the macOS tools do.
+func snapshotCall(method, done string) func(context.Context, conn, mcpArgs) (string, error) {
+	return func(ctx context.Context, c conn, a mcpArgs) (string, error) {
+		var l api.SnapshotList
+		if err := call(ctx, c, method, api.SnapshotParams{VM: a.VM, Name: a.Name}, &l); err != nil {
+			return "", err
+		}
+		return "snapshot " + a.Name + " " + done, nil
+	}
+}
 
 // sizes turns the macOS tools' cpus, memory and diskSize into glovd's.
 func sizes(a mcpArgs) (cpus, memoryMiB, diskGiB int, err error) {
@@ -327,6 +342,26 @@ var mcpTools = []mcpTool{
 		description: "Copy a file or a directory tree from the guest to the host. A directory's contents land at hostPath. " + allowlistHint,
 		properties:  map[string]any{"guestPath": prop("string", "Source path in the guest."), "hostPath": prop("string", "Absolute destination path on the host.")},
 		run:         copyFrom},
+	{name: "snapshot_list", required: []string{"vm"}, description: "List a VM's snapshots: name, creation time, disk only (the Windows edition takes no live snapshots), and which one the VM's disk starts from.",
+		run: func(ctx context.Context, c conn, a mcpArgs) (string, error) {
+			var l api.SnapshotList
+			if err := call(ctx, c, api.MethodSnapshotList, api.VMParams{VM: a.VM}, &l); err != nil {
+				return "", err
+			}
+			return l.Describe(), nil
+		}},
+	{name: "snapshot_create", required: []string{"vm", "name"},
+		description: "Snapshot a stopped VM's disk before a risky step, with its egress settings. The Windows edition takes disk-only snapshots: vm_stop a running VM first.",
+		properties:  map[string]any{"name": snapshotNameProp},
+		run:         snapshotCall(api.MethodSnapshotCreate, "created")},
+	{name: "snapshot_revert", required: []string{"vm", "name"},
+		description: "Revert a stopped VM to a disk-only snapshot: a fresh disk on it, and its egress settings back (secrets, certificates and repositories removed since stay removed). Needs the VM stopped (vm_stop) and leaves it stopped; shares stay.",
+		properties:  map[string]any{"name": snapshotNameProp},
+		run:         vmCall(api.MethodSnapshotRevert, func(a mcpArgs) (any, error) { return api.SnapshotParams{VM: a.VM, Name: a.Name}, nil })},
+	{name: "snapshot_delete", required: []string{"vm", "name"},
+		description: "Delete a snapshot of a stopped VM that no later snapshot builds on. The VM's disk keeps what it holds.",
+		properties:  map[string]any{"name": snapshotNameProp},
+		run:         snapshotCall(api.MethodSnapshotDelete, "deleted")},
 	{name: "share_sync", required: []string{"vm", "share"},
 		description: "Mirror a share's host folder (glov share add) into its guest folder (/mnt/<drive>/<path>) on a running VM, before a build or a docker run for example: new and changed files are written (only when their SHA-256 differs), files deleted on the host are deleted in the guest, excluded paths are left alone. Files changed in the guest are overwritten and listed. A first sync of a large tree can take minutes; later ones move only what changed. A live share (glov share add --live) is kept in step both ways already: this only asks its agent for a full comparison.",
 		properties: map[string]any{

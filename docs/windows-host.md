@@ -11,9 +11,12 @@ Guest Service protocol, for the features it has:
   for any public host); for coding-agent harnesses, model-API keys kept on the host and a template that
   `glov vm reset` returns each task to.
 - `glov claude`, `codex` and `agy` on a project, which reaches its VM [through git](isolated-harness-vms.md#on-a-windows-host).
+- `glov snapshot list|create|revert|delete`: named snapshots of a stopped VM's disk, with its egress settings.
 - `glov mcp`, serving the matching MCP tools.
 
-It has no Windows guests, no VM window or screenshots, and no snapshots.
+It has no Windows guests, no VM window or screenshots, and no live snapshots: a snapshot holds the disk of a
+stopped VM, never its memory. `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later
+one first), and `glov vm harness install` refuses a VM that has snapshots.
 
 ## Requirements
 

@@ -50,6 +50,13 @@ const (
 	// disk its template.
 	MethodVMReset  = "vm.reset"
 	MethodVMFreeze = "vm.freeze"
+	// MethodSnapshotList, MethodSnapshotCreate, MethodSnapshotRevert and
+	// MethodSnapshotDelete keep a stopped VM's disk-only snapshots, as
+	// macOS glov snapshot does for a stopped VM.
+	MethodSnapshotList   = "snapshot.list"
+	MethodSnapshotCreate = "snapshot.create"
+	MethodSnapshotRevert = "snapshot.revert"
+	MethodSnapshotDelete = "snapshot.delete"
 	// MethodVMHarnessAdd (glov vm harness add) sets a running isolated
 	// VM's guest up for one more harness, as provisioning does for those
 	// given to vm create, allows its runtime hosts and records it; glov
@@ -195,6 +202,47 @@ type Info struct {
 // VMParams names one VM by name or unique prefix.
 type VMParams struct {
 	VM string `json:"vm"`
+}
+
+// SnapshotParams are snapshot.create's, snapshot.revert's and
+// snapshot.delete's.
+type SnapshotParams struct {
+	VM   string `json:"vm"`
+	Name string `json:"name"`
+}
+
+// Snapshot is one of a VM's disk-only snapshots.
+type Snapshot struct {
+	Name string `json:"name"`
+	// Created is when, in RFC 3339 UTC.
+	Created string `json:"created"`
+	// Current marks the snapshot the VM's disk starts from: the one taken
+	// or reverted to last.
+	Current bool `json:"current,omitzero"`
+}
+
+// SnapshotList is a VM's snapshots, oldest first.
+type SnapshotList struct {
+	VM        string     `json:"vm"`
+	Snapshots []Snapshot `json:"snapshots"`
+}
+
+// Describe prints one line per snapshot, as macOS glov snapshot list does.
+func (l SnapshotList) Describe() string {
+	if len(l.Snapshots) == 0 {
+		return "no snapshots"
+	}
+	var b strings.Builder
+	for i, s := range l.Snapshots {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(s.Name + "  " + s.Created + "  disk only")
+		if s.Current {
+			b.WriteString(", current")
+		}
+	}
+	return b.String()
 }
 
 // DeleteParams are vm.delete's.
