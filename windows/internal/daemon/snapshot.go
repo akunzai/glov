@@ -170,12 +170,34 @@ func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo
 	r.Head = s.Name
 	r.Disk++
 	e := restoredEgress(r.Name, s.Egress, r.Egress)
+	if p.MCP {
+		narrowForMCP(&e, r.Egress)
+	}
 	r.Egress = &e
 	if err := d.Store.Save(r); err != nil {
 		return api.VMInfo{}, err
 	}
 	slog.Info("VM reverted to its snapshot", "vm", r.Name, "snapshot", s.Name)
 	return d.info(r), nil
+}
+
+// narrowForMCP keeps an MCP client's revert from giving the VM hosts,
+// private hosts or MCP edits it does not have now: the owner may have
+// taken them away since the snapshot.
+func narrowForMCP(e *store.Egress, current *store.Egress) {
+	var cur store.Egress
+	if current != nil {
+		cur = *current
+	}
+	e.Allow = slices.DeleteFunc(e.Allow, func(h string) bool { return !slices.Contains(cur.Allow, h) })
+	if e.Allow == nil {
+		e.Allow = []string{}
+	}
+	e.PrivateAllow = slices.DeleteFunc(e.PrivateAllow, func(h string) bool { return !slices.Contains(cur.PrivateAllow, h) })
+	if len(e.PrivateAllow) == 0 {
+		e.PrivateAllow = nil
+	}
+	e.MCPEdits = e.MCPEdits && cur.MCPEdits
 }
 
 // snapshotDelete removes a snapshot no other one builds on. When the VM's

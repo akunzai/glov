@@ -126,6 +126,38 @@ func TestSnapshots(t *testing.T) {
 		t.Errorf("revert to a missing snapshot err = %v", err)
 	}
 
+	// Through MCP, a revert only narrows: the owner narrowed the allowlist
+	// and turned MCP edits off after "after" was taken with both wider.
+	r.Egress = &store.Egress{Allow: []string{"b.example"}, PrivateAllow: []string{"nas.lan"}}
+	f.st.Save(r)
+	{
+		rr, _ := f.st.Load(me, "dev")
+		for i := range rr.Snapshots {
+			if rr.Snapshots[i].Name == "after" {
+				rr.Snapshots[i].Egress.MCPEdits = true
+				rr.Snapshots[i].Egress.PrivateAllow = []string{"nas.lan", "old.lan"}
+			}
+		}
+		f.st.Save(rr)
+	}
+	if err := call(api.MethodSnapshotRevert, api.SnapshotParams{VM: "dev", Name: "after", MCP: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = f.st.Load(me, "dev")
+	if !slices.Equal(r.Egress.Allow, []string{"b.example"}) || !slices.Equal(r.Egress.PrivateAllow, []string{"nas.lan"}) || r.Egress.MCPEdits {
+		t.Errorf("MCP revert widened egress: %+v", *r.Egress)
+	}
+	// The owner's revert restores the snapshot in full.
+	if err := call(api.MethodSnapshotRevert, api.SnapshotParams{VM: "dev", Name: "after"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ = f.st.Load(me, "dev"); !slices.Equal(r.Egress.Allow, []string{"a.example", "b.example"}) || !r.Egress.MCPEdits {
+		t.Errorf("owner revert = %+v", *r.Egress)
+	}
+	if err := call(api.MethodSnapshotRevert, api.SnapshotParams{VM: "dev", Name: "before"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	// before has a later snapshot: refused. after is a leaf the disk does
 	// not build on: removed.
 	if err := call(api.MethodSnapshotDelete, api.SnapshotParams{VM: "dev", Name: "before"}, nil); !isInvalid(err) || !strings.Contains(err.Error(), "after") {

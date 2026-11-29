@@ -209,6 +209,10 @@ type VMParams struct {
 type SnapshotParams struct {
 	VM   string `json:"vm"`
 	Name string `json:"name"`
+	// MCP marks a request from glov mcp: its revert only narrows the
+	// allowlist, private hosts and MCP edits, as an MCP client changes
+	// egress only after glov egress mcp on.
+	MCP bool `json:"mcp,omitzero"`
 }
 
 // Snapshot is one of a VM's disk-only snapshots.
