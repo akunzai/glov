@@ -21,9 +21,10 @@ import Testing
         #expect(status.out.contains("install: first sign-in and setup script, 16m"), "\(status.out)")
         #expect(status.out.contains("longer than usual; see the screen with `glov vm screenshot win11`"))
 
-        // The install finishes while the wait is under way: one progress line, then the finished state.
+        // The install finishes while the wait is under way: one progress line, then the finished state. `vm wait` first
+        // checks the status after its 5 s chunk, counted from when the child starts; 12 s leaves room for a slow spawn.
         let finish = Task {
-            try await Task.sleep(for: .seconds(6))
+            try await Task.sleep(for: .seconds(12))
             try f.home.update("win11") { [c = config.finishingInstall()] config in config = c }
         }
         let wait = try await glov(f, ["vm", "wait", "win11", "guest-ready", "--timeout", "30"])

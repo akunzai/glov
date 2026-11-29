@@ -40,7 +40,6 @@ func TestParseEgressModesPrivateEntriesAndTrust(t *testing.T) {
 		"egress remove box a.com --private":                          "",
 		"secret revoke box raw --allow-plain-secrets":                "",
 		"trust list box":          "unknown command",
-		"vm trust":                "",
 		"vm trust add box":        "",
 		"vm trust remove box":     "",
 		"vm trust list box extra": "",

@@ -12,7 +12,7 @@ struct Glov: AsyncParsableCommand {
         commandName: cliName,
         abstract: "Control glov VMs through glovd.",
         version: GlovVersion.string,
-        subcommands: [VMCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, ShareCommand.self, SnapshotCommand.self, EgressCommand.self, SecretCommand.self, MCPCommand.self, DaemonCommand.self, VersionCommand.self, Guide.self, SSHRelayCommand.self])
+        subcommands: [VMCommand.self, SnapshotCommand.self, ShareCommand.self, EgressCommand.self, SecretCommand.self, DaemonCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, MCPCommand.self, Guide.self, VersionCommand.self, SSHRelayCommand.self])
 }
 
 /// The daemon of the root named by $GLOV_HOME (default ~/Library/Application Support/glov).
@@ -31,7 +31,7 @@ func report(_ body: () async throws -> Void) async throws {
 
 struct VMCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "vm", abstract: "List, create, configure, start, stop, reboot and delete VMs; also their screenshots, resource use, Guest Service, harnesses and trusted certificates.",
+        commandName: "vm", abstract: "Create, start, stop, configure and delete VMs.",
         subcommands: [List.self, Status.self, Configure.self, Start.self, Stop.self, Reboot.self, Wait.self, Create.self, Delete.self, Fetch.self, Land.self, Screenshot.self, StatsCommand.self, Balloon.self, GuestCommand.self, HarnessCommand.self, TrustCommand.self])
 
     struct List: AsyncParsableCommand {
