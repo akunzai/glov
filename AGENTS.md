@@ -18,6 +18,7 @@ the features it has.
 - When filing or triaging an issue, read `docs/agents/issue-tracker.md`
 - When opening a pull request, read `docs/agents/pull-request.md`
 - Before running or reporting verification, read `docs/agents/verification.md`
+- When preparing a release or its notes, read `docs/agents/release.md`
 - When changing `glov` commands, errors or recovery steps, update the user-facing agent skill in `skills/glov/`
 
 ## Prevent Recurrence

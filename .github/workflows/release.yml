@@ -1,7 +1,7 @@
 name: Release
 
-# A tag v<VERSION> builds the release archives and opens a draft release with them; the owner writes the notes (say
-# when glov-broker changed, so a Windows upgrade needs `glov host install-broker` elevated) and publishes it. `gh release download` only sees published releases.
+# A tag v<VERSION> builds the release archives and opens a draft release with them; the notes follow
+# docs/agents/release.md (upgrade commands first) and the owner publishes it. `gh release download` only sees published releases.
 on:
   push:
     tags: ['v*']
