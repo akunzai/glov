@@ -52,7 +52,7 @@ jobs:
             if [ "$listed" -lt "$total" ]; then all; exit 0; fi
           fi
           if grep -qE '^guest/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo guest=true; else echo guest=false; fi >> "$GITHUB_OUTPUT"
-          if grep -qE '^(guest|windows|skills|diskimage)/|^Sources/GlovCore/Harnesses/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
+          if grep -qE '^(guest|windows|skills|diskimage)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^VERSION$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
 
   # A tracked file must not cite an issue or pull request by number; runs for every change, whatever it touches.
   references:
@@ -131,3 +131,28 @@ jobs:
       - run: test -z "$(gofmt -l windows)" || { gofmt -l windows; echo "run gofmt -w on the files above" >&2; exit 1; }
         shell: bash
       - run: mise run windows:test
+      - name: Verify Windows release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = (pwsh -NoProfile -File tools/package-windows.ps1 | Select-Object -Last 1).Trim()
+          if (-not (Test-Path $zip) -or -not (Test-Path "$zip.sha256")) {
+            throw "missing archive or checksum: $zip"
+          }
+          $want = (Get-Content "$zip.sha256").Trim().Split(' ')[0]
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($got -ne $want) {
+            throw "checksum mismatch: got $got, want $want"
+          }
+          $unpack = Join-Path $env:TEMP 'glov-ci-unpack'
+          if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
+          Expand-Archive -Path $zip -DestinationPath $unpack
+          $root = Get-ChildItem -Directory $unpack | Select-Object -First 1
+          foreach ($f in 'glov.exe', 'glovd.exe', 'glov-broker.exe', 'glov-guest-linux-amd64', 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+            $p = Join-Path $root.FullName $f
+            if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) {
+              throw "archive missing or empty entry: $f"
+            }
+          }
+          & (Join-Path $root.FullName 'glov.exe') --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "packaged glov.exe --help exited $LASTEXITCODE" }
