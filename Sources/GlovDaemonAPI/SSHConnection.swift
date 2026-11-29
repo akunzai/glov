@@ -13,8 +13,8 @@ public enum SSHConnection {
             switch self {
             case .notRunning(let vm, let state, let reason):
                 "\(vm) is \(state)" + (reason.map { ": \($0)" } ?? "; start it with `glov vm start \(vm)`")
-            case .noSSHPort(let vm): "\(vm) has no SSH port; create it with `glov vm create --ssh` (or add \"sshPort\" to its vm.json)"
-            case .noKey(let vm): "\(vm) has no SSH key in its secrets directory; it was created without --ssh"
+            case .noSSHPort(let vm): "\(vm) has no SSH port; enable it with `glov vm configure \(vm) --ssh` (or create with `glov vm create --ssh`)"
+            case .noKey(let vm): "\(vm) has no SSH key in its secrets directory; run `glov vm configure \(vm) --ssh`"
             }
         }
     }

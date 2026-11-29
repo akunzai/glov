@@ -1,18 +1,50 @@
 import Foundation
 import GlovCore
 import GlovDaemonAPI
+import Synchronization
 
 private final class BundleToken {}
 
 struct MissingBinary: Error { var name: String }
 
+private struct LiveChild: Sendable {
+    var pid: Int32?
+    var ended = false
+}
+
+private func withCancellableChild<T>(_ process: Process, body: () async throws -> T) async throws -> T {
+    let live = Mutex(LiveChild())
+    let (exited, exit) = AsyncStream<Void>.makeStream()
+    process.terminationHandler = { _ in
+        live.withLock {
+            $0.ended = true
+            $0.pid = nil
+        }
+        exit.yield()
+        exit.finish()
+    }
+    return try await withTaskCancellationHandler {
+        try process.run()
+        let pid = process.processIdentifier
+        let cancelNow = live.withLock { state -> Bool in
+            if state.ended { return false }
+            state.pid = pid
+            return Task.isCancelled
+        }
+        if cancelNow { _ = kill(pid, SIGTERM) }
+        let result = try await body()
+        for await _ in exited {}
+        try Task.checkCancellation()
+        return result
+    } onCancel: {
+        if let pid = live.withLock({ $0.pid }) { _ = kill(pid, SIGTERM) }
+    }
+}
+
 /// Runs `process` to its exit without holding a cooperative thread: Swift Testing runs every test on that pool, so a
 /// test blocked in `waitUntilExit` stalls the others (one thread under `LIBDISPATCH_COOPERATIVE_POOL_STRICT`).
 func runToExit(_ process: Process) async throws {
-    let (exited, exit) = AsyncStream<Void>.makeStream()
-    process.terminationHandler = { _ in exit.yield(); exit.finish() }
-    try process.run()
-    for await _ in exited {}
+    try await withCancellableChild(process) {}
 }
 
 /// The built `glovd` / `glov` next to the test bundle (the test target depends on both, so `swift test` builds them).
@@ -130,19 +162,17 @@ func runglov(
     p.standardOutput = out
     p.standardError = err
     // A termination handler, not waitUntilExit, which can miss the exit while other tests spawn processes.
-    let (exited, exit) = AsyncStream<Void>.makeStream()
-    p.terminationHandler = { _ in exit.yield(); exit.finish() }
-    try p.run()
-    // Pipe reads and writes block, and Task.detached still runs on the cooperative pool.
-    let toChild = input.fileHandleForWriting
-    // A child that exits before reading its input closes the pipe (EPIPE); its status and output are what the test checks.
-    await Blocking.run {
-        try? toChild.write(contentsOf: Data(stdin.utf8))
-        try? toChild.close()
+    let (od, ed) = try await withCancellableChild(p) {
+        // Pipe reads and writes block, and Task.detached still runs on the cooperative pool.
+        let toChild = input.fileHandleForWriting
+        // A child that exits before reading its input closes the pipe (EPIPE); its status and output are what the test checks.
+        await Blocking.run {
+            try? toChild.write(contentsOf: Data(stdin.utf8))
+            try? toChild.close()
+        }
+        async let o = Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
+        async let e = Blocking.run { err.fileHandleForReading.readDataToEndOfFile() }
+        return await (o, e)
     }
-    async let o = Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
-    async let e = Blocking.run { err.fileHandleForReading.readDataToEndOfFile() }
-    let (od, ed) = await (o, e)
-    for await _ in exited {}
     return (p.terminationStatus, String(decoding: od, as: UTF8.self), String(decoding: ed, as: UTF8.self))
 }

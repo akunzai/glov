@@ -241,12 +241,36 @@ public struct WindowsProvisioner {
         try h.write(contentsOf: data)
     }
 
+    /// Ensures `secrets/id_ed25519` and its `.pub` file exist in `directory` (preserving any existing key) and returns
+    /// the public key line.
+    public static func ensureSSHKey(
+        in directory: String, vmName: String,
+        run: ((String, [String]) throws -> (status: Int32, output: String))? = nil
+    ) throws -> (publicKey: String, created: Bool) {
+        let runTool = run ?? LinuxProvisioner.runTool
+        let fm = FileManager.default
+        let secretsDir = directory + "/secrets"
+        try fm.createDirectory(atPath: secretsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let key = privateKeyPath(directory)
+        let pub = key + ".pub"
+        if fm.fileExists(atPath: key) {
+            if fm.fileExists(atPath: pub) {
+                return (try String(contentsOfFile: pub, encoding: .utf8), false)
+            }
+            let r = try runTool("/usr/bin/ssh-keygen", ["-y", "-f", key])
+            guard r.status == 0 else { throw ProvisionError("ssh-keygen -y failed with status \(r.status)") }
+            let pubText = r.output.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+            try Data(pubText.utf8).write(to: URL(fileURLWithPath: pub), options: .atomic)
+            return (pubText, false)
+        }
+        let r = try runTool("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "glov@\(vmName)", "-f", key])
+        guard r.status == 0 else { throw ProvisionError("ssh-keygen failed with status \(r.status)") }
+        return (try String(contentsOfFile: pub, encoding: .utf8), true)
+    }
+
     /// `secrets/id_ed25519` (0600) and its public half; returns the public key line.
     func makeKey(in dir: String) throws -> String {
-        let key = Self.privateKeyPath(dir)
-        let r = try run("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "glov@\(name)", "-f", key])
-        guard r.status == 0 else { throw ProvisionError("ssh-keygen failed with status \(r.status)") }
-        return try String(contentsOfFile: key + ".pub", encoding: .utf8)
+        try Self.ensureSSHKey(in: dir, vmName: name, run: run).publicKey
     }
 
     /// The files of the unattend image, in `dir`.

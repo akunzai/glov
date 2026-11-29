@@ -14,6 +14,10 @@ public struct VMConfigurator {
         directory + "/reset-dns"
     }
 
+    public static func pendingSSHSetupPath(_ directory: String) -> String {
+        directory + "/setup-ssh"
+    }
+
     /// PowerShell snippet that sets (`servers` non-empty) or resets to DHCP (`servers` empty) the DNS servers on Windows
     /// QEMU VirtIO network adapters (falling back to any `Up` adapter), without relying on localized adapter aliases.
     public static func windowsDNSScript(_ servers: [String]) -> String {
@@ -32,13 +36,14 @@ public struct VMConfigurator {
 
     public init() {}
 
-    /// Validates and applies `cpus`, `memory`, `diskSize` and `balloon` to `config` and its system disk on disk.
+    /// Validates and applies `cpus`, `memory`, `diskSize`, `balloon` and port forward edits to `config` and its system disk on disk.
     public func configure(
         _ config: VMConfig, cpus: Int? = nil, memory: String? = nil, diskSize: String? = nil, balloon: Bool? = nil,
+        addForwards: [VMConfig.PortForward] = [], removeForwardHostPorts: [Int] = [],
         requireChange: Bool = true
     ) throws -> VMConfig {
-        if requireChange, cpus == nil, memory == nil, diskSize == nil, balloon == nil {
-            throw ProvisionError("pass at least one of --cpus, --memory, --disk-size or --balloon")
+        if requireChange, cpus == nil, memory == nil, diskSize == nil, balloon == nil, addForwards.isEmpty, removeForwardHostPorts.isEmpty {
+            throw ProvisionError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward or --remove-forward")
         }
         var updated = config
         if let balloon {
@@ -46,6 +51,41 @@ public struct VMConfigurator {
                 throw ProvisionError("--balloon is for QEMU (Windows) VMs; a VZ VM always has a balloon device")
             }
             updated.balloon = balloon
+        }
+        if !addForwards.isEmpty || !removeForwardHostPorts.isEmpty {
+            guard config.engine == .qemu else {
+                throw ProvisionError("--forward and --remove-forward are for QEMU (Windows) VMs; VZ VMs are reached directly")
+            }
+            var seenRemovals: Set<Int> = []
+            var uniqueRemovals: [Int] = []
+            for port in removeForwardHostPorts {
+                guard (1...65535).contains(port) else { throw ProvisionError("port must be 1-65535: \(port)") }
+                if seenRemovals.insert(port).inserted { uniqueRemovals.append(port) }
+            }
+            for port in uniqueRemovals {
+                guard updated.portForwards.contains(where: { $0.host == port }) else {
+                    if updated.sshPort == port {
+                        throw ProvisionError("host port \(port) is VM \(config.name)'s SSH port, not a port forward")
+                    }
+                    throw ProvisionError("VM \(config.name) has no port forward for host port \(port)")
+                }
+                updated.portForwards.removeAll { $0.host == port }
+            }
+            for fwd in addForwards {
+                guard (1...65535).contains(fwd.host), (1...65535).contains(fwd.guest) else {
+                    throw ProvisionError("port forward must be HOST:GUEST with ports 1-65535: \(fwd.host):\(fwd.guest)")
+                }
+                if updated.sshPort == fwd.host {
+                    throw ProvisionError("host port \(fwd.host) is already used by SSH on VM \(config.name)")
+                }
+                if let existing = updated.portForwards.first(where: { $0.host == fwd.host }) {
+                    if existing.guest == fwd.guest { continue }
+                    throw ProvisionError(
+                        "host port \(fwd.host) is already forwarded to guest port \(existing.guest) on VM \(config.name); remove it first with --remove-forward \(fwd.host)"
+                    )
+                }
+                updated.portForwards.append(fwd)
+            }
         }
         if let cpus {
             guard cpus >= 1 else { throw ProvisionError("--cpus must be at least 1") }

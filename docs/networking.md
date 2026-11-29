@@ -589,7 +589,7 @@ git -C ~/src/proj fetch ~/tasks/t1/.git/result.bundle HEAD:refs/heads/t1
   allowlist; take the template snapshot again.
 - Delete the clone when the result is fetched. `glov vm harness install` again, then a new snapshot, updates the harnesses.
 
-## Forwarding ports to a QEMU guest
+## Forwarding ports and enabling SSH on a QEMU guest
 
 `glov vm create <vm> --forward HOST:GUEST` (repeatable) or `portForwards` in `vm.json`:
 
@@ -598,7 +598,15 @@ git -C ~/src/proj fetch ~/tasks/t1/.git/result.bundle HEAD:refs/heads/t1
 "portForwards": [{ "host": 13389, "guest": 3389 }]
 ```
 
-Forwards are TCP and bind `127.0.0.1` only, so nothing is exposed beyond this Mac. They take effect on the next start.
+On an existing QEMU VM:
+
+```sh
+glov vm configure <vm> --ssh [--ssh-port N]            # enables sshPort, generates secrets/id_ed25519, installs OpenSSH via Guest Service
+glov vm configure <vm> --forward 13389:3389             # stopped: add a TCP forward incrementally
+glov vm configure <vm> --remove-forward 13389           # stopped: remove the forward on host port 13389
+```
+
+`glov vm status <vm>` lists `ssh:` and `forwards:` when configured. Forwards are TCP and bind `127.0.0.1` only, so nothing is exposed beyond this Mac. Changing `sshPort` or `portForwards` takes effect on the next start (`--ssh` installs OpenSSH immediately if the Guest Service is ready, or on the next session).
 
 ## Guest DNS on a QEMU VM
 

@@ -7,24 +7,7 @@ import Testing
 /// `glov exec` and `glov cp` as child processes against an in-process daemon with a `FakeGuestService`.
 @Suite struct CLIGuestServiceTests {
     private func glov(_ f: GuestServiceFixture, _ arguments: [String]) async throws -> (status: Int32, out: String, err: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: try builtBinary("glov"))
-        p.arguments = arguments
-        p.environment = ProcessInfo.processInfo.environment.merging(["GLOV_HOME": f.home.path]) { $1 }
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        // A termination handler, not waitUntilExit: that blocks a cooperative thread, and with other tests spawning
-        // processes at the same time it was seen to miss the exit and hang the whole run.
-        let (exited, exit) = AsyncStream<Void>.makeStream()
-        p.terminationHandler = { _ in exit.yield(); exit.finish() }
-        try p.run()
-        // Read both pipes while the child runs, so a full pipe cannot stall it; off the cooperative pool.
-        async let o = Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
-        async let e = Blocking.run { err.fileHandleForReading.readDataToEndOfFile() }
-        let (od, ed) = await (o, e)
-        for await _ in exited {}
-        return (p.terminationStatus, String(decoding: od, as: UTF8.self), String(decoding: ed, as: UTF8.self))
+        try await runglov(arguments, home: f.home)
     }
 
     @Test(.timeLimit(.minutes(1)))
