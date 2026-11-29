@@ -46,25 +46,30 @@ Status: glov is in early use by its author. Each release has a macOS arm64 and a
 On a Windows PC, follow [Windows host](docs/windows-host.md) instead. On a Mac, you need an Apple silicon Mac on macOS 26 or later, Swift 6.2 or later (Xcode or the Command Line Tools), Go 1.27 or
 later, and for Windows guests `brew install qemu swtpm wimlib`. [Install and run](docs/install.md) has the details.
 
+Build the host binaries and Guest Services, link `glov` into `~/.local/bin` (which must be on your `PATH`), install the
+LaunchAgent that starts `glovd` now and at login, and add the MCP server (or point any MCP client at `glov mcp`):
+
 ```sh
-tools/build.sh                                                      # host binaries and Guest Services
-mkdir -p ~/.local/bin && ln -sf "$PWD/.build/release/glov" ~/.local/bin/glov   # ~/.local/bin must be on PATH
-glov host install                                                 # LaunchAgent: starts glovd now and at login
-claude mcp add glov -- glov mcp                                 # or point any MCP client at `glov mcp`
+tools/build.sh
+mkdir -p ~/.local/bin && ln -sf "$PWD/.build/release/glov" ~/.local/bin/glov
+glov host install
+claude mcp add glov -- glov mcp
 ```
 
-Create a VM and wait until its Guest Service is ready:
+Create a VM and wait until its Guest Service is ready. `--engine vz` runs Linux on Virtualization.framework and
+downloads the newest Ubuntu LTS; `win11` is Windows 11 Arm64 on QEMU, installed unattended in 10 to 15 minutes, and
+`glov view` opens a window onto it:
 
 ```sh
-glov vm create ubuntu --engine vz      # Linux on Virtualization.framework; downloads the newest Ubuntu LTS
+glov vm create ubuntu --engine vz
 glov vm start ubuntu
 glov vm wait ubuntu guest-ready --timeout 600
 glov exec ubuntu -- uname -a
 
-glov vm create win11                   # Windows 11 Arm64 on QEMU, installed unattended (10 to 15 minutes)
+glov vm create win11
 glov vm start win11
 glov vm wait win11 guest-ready --timeout 3600
-glov view win11                        # a window onto the VM
+glov view win11
 ```
 
 ## Documentation
