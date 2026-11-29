@@ -31,7 +31,7 @@ as passed rather than skipped (`bootsToUEFIShellTakesScreenshotTypesAndStops`, `
 
 CI (`.github/workflows/ci.yml`) automatically runs the `guest` job for the Guest Service's Go checks on Linux for pull requests and pushes
 to `main` that change `guest/` or the CI workflow, and the `windows` job for the Windows edition (`windows/`) on a
-Windows runner, plus `windows-portable` for its portable packages on Linux, when `windows/`, `guest/` (which it imports), `skills/` (which `glov guide` embeds) or the CI workflow changes. Other changes skip these jobs.
+Windows runner (including `tools/package-windows.ps1` archive verification), plus `windows-portable` for its portable packages on Linux, when `windows/`, `guest/` (which it imports), `skills/` (which `glov guide` embeds), Windows packaging scripts, `VERSION`, or the CI workflow changes. Other changes skip these jobs.
 Unreadable or incomplete change lists run both instead of skipping them.
 The `references` job runs on every pull request and push, whatever it changes: `tools/check-issue-references.py` fails
 when a tracked file cites an issue or pull request by number (`mise run repo:check-references` runs it locally, on any host).
@@ -50,10 +50,11 @@ still consumes runner usage; it controls when the macOS cost is incurred.
 startup and on `vm start`). The test runner cannot carry the entitlement, so `swift test` covers the VZ configuration,
 seed, routing and snapshot files without booting; booting a Linux guest is the manual check below.
 
-**A Windows release is verified with `glov claude`, not only `vm create`.** Before publishing the draft a `v<VERSION>`
-tag opens, install its Windows archive (`gh release download v<VERSION> -p '*windows*'` reads a draft too) and run the
-Windows glov claude row below. 0.2.0 and 0.2.1 shipped with every new project VM refused, because their checks created
-only plain VMs.
+**A Windows release is verified with `glov claude`, not only `vm create`.** CI covers `glov claude` project VM creation
+(fake-broker integration tests in `windows/cmd/glov`) and Windows release packaging (`tools/package-windows.ps1`) on
+pull requests. When running a live HCS check before a release, install the archive built locally by
+`tools/package-windows.ps1` and run the Windows glov claude row below **before** pushing the signed `v<VERSION>` tag.
+0.2.0 and 0.2.1 shipped with every new project VM refused, because their checks created only plain VMs.
 
 ## Checks
 
