@@ -7,13 +7,19 @@ characters — they live in history and get searched by tooling.
 ## Preparing
 
 - Work on a feature branch. Never prepare a request from the default branch.
-- Use a concise descriptive title with no Conventional Commit prefix,
-  because one request may carry more than one kind of change.
+- Use a concise, user-facing title with no Conventional Commit prefix,
+  because one request may carry more than one kind of change and titles appear
+  directly in generated release notes.
+- Apply one release-note label (`enhancement`, `bug`, `documentation`, or
+  `skip-changelog` for release bumps, test-only, CI, or internal changes),
+  plus `breaking` for breaking changes. `.github/workflows/pr-labels.yml`
+  checks this on pull requests and `.github/release.yml` uses these labels to
+  categorize or exclude entries in release notes.
 - Link the issue in a Related Issue section (`Closes #<n>`; `Part of #<n>` for an
   epic or a multi-PR task). If there is no tracked issue, drop the section — never leave an unlinked
   `Closes #` or empty issue marker.
 - **Do not open a request, draft included, without the developer asking.**
-- Open a request with `gh pr create` and update it with
+- Open a request with `gh pr create --label <label>` and update it with
   `gh pr edit`.
 
 ## Description shape

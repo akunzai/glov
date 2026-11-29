@@ -1,0 +1,25 @@
+# Categorize and filter pull requests in GitHub's generated release notes.
+# Keep these labels in sync with .github/workflows/pr-labels.yml and docs/agents/pull-request.md.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+    - title: New Features
+      labels:
+        - enhancement
+    - title: Bug Fixes
+      labels:
+        - bug
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other Changes
+      labels:
+        - '*'
