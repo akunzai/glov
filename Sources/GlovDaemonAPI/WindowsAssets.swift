@@ -13,6 +13,10 @@ public enum WindowsAssets {
     /// `setup.ps1` writes this guest file last. Until then it may still read from the unattend drive (OpenSSH), so the
     /// daemon detaches the install drives only once the file exists.
     public static let setupDoneMarker = #"C:\glov-setup.done"#
+    /// `setup.ps1` writes the failing step and error here when an error aborts setup.
+    public static let setupFailedMarker = #"C:\glov-setup.failed"#
+    /// Transcript written by `setup.ps1`.
+    public static let setupLogPath = #"C:\glov-setup.log"#
 
     /// The catalog's spelling of `edition` (case-insensitive); throws when `vm create` cannot install it.
     public static func edition(_ edition: String) throws -> String {
@@ -68,19 +72,22 @@ public enum WindowsAssets {
     public static func setupScript(publicKey: String?, dns: [String] = []) -> String {
         let dnsSection = dns.isEmpty ? nil : """
 
-            # Custom guest DNS (vm create --dns): applied before any setup downloads (such as OpenSSH).
-            try {
-                \(VMConfigurator.windowsDNSScript(dns))
-            } catch { Write-Warning "DNS setup: $_" }
+                $step = 'DNS'
+                # Custom guest DNS (vm create --dns): applied before any setup downloads (such as OpenSSH).
+                try {
+                    \(VMConfigurator.windowsDNSScript(dns))
+                } catch { Write-Warning "DNS setup: $_" }
 
             """
         let ssh = publicKey.map { key in
             openSSHSection.replacingOccurrences(of: "@PUBKEY@", with: key.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "'", with: "''"))
         }
         return setupTemplate
+            .replacingOccurrences(of: "@LOG@", with: setupLogPath)
             .replacingOccurrences(of: "@DNS@\n", with: dnsSection ?? "")
             .replacingOccurrences(of: "@OPENSSH@\n", with: ssh ?? "")
             .replacingOccurrences(of: "@DONE@", with: setupDoneMarker)
+            .replacingOccurrences(of: "@FAILED@", with: setupFailedMarker)
     }
 
     static func xmlEscaped(_ s: String) -> String {
@@ -197,56 +204,77 @@ public enum WindowsAssets {
     static let setupTemplate = #"""
         # First-logon setup, written by glov vm create: virtio drivers, power settings, the Guest Service.
         $ErrorActionPreference = 'Stop'
-        Start-Transcript -Path C:\glov-setup.log -Append
+        Start-Transcript -Path '@LOG@' -Append
+        Remove-Item -Force -ErrorAction SilentlyContinue '@FAILED@'
 
-        # Windows Setup keeps copies of the answer file, plain-text admin password included; AutoLogon no longer needs them.
-        Remove-Item -Force -ErrorAction SilentlyContinue "$env:windir\Panther\unattend*.xml", "$env:windir\Panther\Unattend\unattend*.xml", "$env:windir\System32\Sysprep\unattend.xml"
-
-        powercfg /hibernate off
-        powercfg /change standby-timeout-ac 0
-        powercfg /change monitor-timeout-ac 0
-        # QEMU's RTC is UTC.
-        reg add HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /t REG_QWORD /d 1 /f
-
-        $virtio = (Get-Volume | Where-Object FileSystemLabel -like 'virtio-win*').DriveLetter
-        if ($virtio) {
-            Get-ChildItem "${virtio}:\" -Directory | ForEach-Object {
-                $dir = Join-Path $_.FullName 'w11\ARM64'
-                if (Test-Path $dir) { pnputil /add-driver "$dir\*.inf" /install }
-            }
-        }
-
-        # Install the Guest Service first so a failure further down still leaves the VM reachable over MCP.
-        # The Guest Service runs as LocalSystem, so its binary must live where only administrators can write.
-        $guestServiceDir = "$env:ProgramFiles\glov"
-        New-Item -ItemType Directory -Force $guestServiceDir | Out-Null
-        Copy-Item "$PSScriptRoot\glov-guest.exe" $guestServiceDir -Force
-        & "$guestServiceDir\glov-guest.exe" install
-
-        # The balloon service reports the guest's memory use to the virtio-balloon device (glov vm balloon). The virtio-win
-        # drive goes away after the install, so it runs from the Guest Service's directory. Optional: a failure is logged only.
+        $step = 'setup'
         try {
-            $blnsvr = "${virtio}:\Balloon\w11\ARM64\blnsvr.exe"
-            if ($virtio -and (Test-Path $blnsvr)) {
-                Copy-Item $blnsvr $guestServiceDir -Force
-                & "$guestServiceDir\blnsvr.exe" -i
+            $step = 'cleaning unattend files'
+            # Windows Setup keeps copies of the answer file, plain-text admin password included; AutoLogon no longer needs them.
+            Remove-Item -Force -ErrorAction SilentlyContinue "$env:windir\Panther\unattend*.xml", "$env:windir\Panther\Unattend\unattend*.xml", "$env:windir\System32\Sysprep\unattend.xml"
+
+            $step = 'power and clock settings'
+            powercfg /hibernate off
+            powercfg /change standby-timeout-ac 0
+            powercfg /change monitor-timeout-ac 0
+            # QEMU's RTC is UTC.
+            reg add HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /t REG_QWORD /d 1 /f
+
+            $step = 'virtio drivers'
+            $virtio = (Get-Volume | Where-Object FileSystemLabel -like 'virtio-win*').DriveLetter
+            if ($virtio) {
+                Get-ChildItem "${virtio}:\" -Directory | ForEach-Object {
+                    $dir = Join-Path $_.FullName 'w11\ARM64'
+                    if (Test-Path $dir) { pnputil /add-driver "$dir\*.inf" /install }
+                }
             }
-        } catch { Write-Warning "balloon service: $_" }
-        @DNS@
-        @OPENSSH@
-        Set-Content -Path @DONE@ -Value (Get-Date -Format o)
-        Stop-Transcript
+
+            $step = 'Guest Service'
+            # Install the Guest Service first so a failure further down still leaves the VM reachable over MCP.
+            # The Guest Service runs as LocalSystem, so its binary must live where only administrators can write.
+            $guestServiceDir = "$env:ProgramFiles\glov"
+            New-Item -ItemType Directory -Force $guestServiceDir | Out-Null
+            Copy-Item "$PSScriptRoot\glov-guest.exe" $guestServiceDir -Force
+            $global:LASTEXITCODE = 0
+            & "$guestServiceDir\glov-guest.exe" install
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "glov-guest.exe install exited $LASTEXITCODE" }
+
+            $step = 'balloon service'
+            # The balloon service reports the guest's memory use to the virtio-balloon device (glov vm balloon). The virtio-win
+            # drive goes away after the install, so it runs from the Guest Service's directory. Optional: a failure is logged only.
+            try {
+                $blnsvr = "${virtio}:\Balloon\w11\ARM64\blnsvr.exe"
+                if ($virtio -and (Test-Path $blnsvr)) {
+                    Copy-Item $blnsvr $guestServiceDir -Force
+                    & "$guestServiceDir\blnsvr.exe" -i
+                }
+            } catch { Write-Warning "balloon service: $_" }
+            @DNS@
+            @OPENSSH@
+            try { Stop-Transcript } catch {}
+            Set-Content -Path '@DONE@' -Value (Get-Date -Format o)
+        } catch {
+            $message = if ($_.Exception -and $_.Exception.Message) { $_.Exception.Message } else { "$_" }
+            $err = "${step}: ${message}"
+            Write-Output "glov setup failed at $err"
+            try { Stop-Transcript } catch {}
+            [System.IO.File]::WriteAllText('@FAILED@', $err, [System.Text.UTF8Encoding]::new($false))
+            throw
+        }
 
         """#
 
     static let openSSHSection = #"""
 
-        # OpenSSH, key only (vm create --ssh). setup-openssh-server.ps1 next to this file is an unmodified copy of
-        # https://gist.github.com/akunzai/1a61e403f38948fcdbcaf5f139be0728 at revision 5518803.
-        # The OpenSSH firewall rule only covers the Private profile; slirp comes up as Public.
-        Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
-        # The built-in OpenSSH 9.5 (Feature on Demand) sshd crashes as a service on 26300; use Win32-OpenSSH.
-        & "$PSScriptRoot\setup-openssh-server.ps1" -UseWin32OpenSSH -PublicKey '@PUBKEY@' -DisablePasswordAuth
+            $step = 'OpenSSH'
+            # OpenSSH, key only (vm create --ssh). setup-openssh-server.ps1 next to this file is an unmodified copy of
+            # https://gist.github.com/akunzai/1a61e403f38948fcdbcaf5f139be0728 at revision 5518803.
+            # The OpenSSH firewall rule only covers the Private profile; slirp comes up as Public.
+            Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
+            # The built-in OpenSSH 9.5 (Feature on Demand) sshd crashes as a service on 26300; use Win32-OpenSSH.
+            $global:LASTEXITCODE = 0
+            & "$PSScriptRoot\setup-openssh-server.ps1" -UseWin32OpenSSH -PublicKey '@PUBKEY@' -DisablePasswordAuth
+            if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "setup-openssh-server.ps1 exited $LASTEXITCODE" }
 
         """#
 }

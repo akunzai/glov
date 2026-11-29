@@ -289,8 +289,8 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 	s.Handle(api.MethodVMConfigure, func(p api.ConfigureParams) (api.VMInfo, error) {
 		return d.configure(caller, p)
 	})
-	s.Handle(api.MethodVMDelete, func(p api.VMParams) (api.VMDeleted, error) {
-		if err := d.delete(caller, p.VM); err != nil {
+	s.HandleAsync(api.MethodVMDelete, func(p api.DeleteParams) (api.VMDeleted, error) {
+		if err := d.delete(ctx, caller, p); err != nil {
 			return api.VMDeleted{}, err
 		}
 		return api.VMDeleted{PrunedImages: d.pruneImages()}, nil

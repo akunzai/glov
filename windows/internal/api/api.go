@@ -197,6 +197,13 @@ type VMParams struct {
 	VM string `json:"vm"`
 }
 
+// DeleteParams are vm.delete's.
+type DeleteParams struct {
+	VM string `json:"vm"`
+	// Force stops a running VM immediately before deleting it.
+	Force bool `json:"force,omitempty"`
+}
+
 // HarnessAddParams are vm.harnessAdd's.
 type HarnessAddParams struct {
 	VM      string `json:"vm"`

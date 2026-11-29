@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/vmname"
+	"github.com/akunzai/glov/windows/internal/vmrun"
 )
 
 // configure changes a stopped VM's CPUs, memory or disk size. The disk only
@@ -78,22 +80,28 @@ func removeDir(st store.Store, name string) error {
 	}
 }
 
-// delete removes a stopped VM and its directory. name must be exact: a
-// prefix that happens to match is too easy to get wrong here.
-func (d *Daemon) delete(caller, name string) error {
-	if err := vmname.Valid(name); err != nil {
+// delete removes a VM and its directory, force-stopping it first when
+// Force is set. name must be exact: a prefix that happens to match is too
+// easy to get wrong here.
+func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) error {
+	if err := vmname.Valid(p.VM); err != nil {
 		return proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
-	defer d.lock(name)()
-	r, err := d.Store.Load(caller, name)
+	defer d.lock(p.VM)()
+	r, err := d.Store.Load(caller, p.VM)
 	if errors.Is(err, fs.ErrNotExist) {
-		return proto.Errorf(proto.CodeNotFound, "no VM named %s (vm delete needs the exact name)", name)
+		return proto.Errorf(proto.CodeNotFound, "no VM named %s (vm delete needs the exact name)", p.VM)
 	}
 	if err != nil {
 		return err
 	}
 	if r.ID != "" && d.VMs.Running(r.ID) {
-		return fmt.Errorf("VM %s is running: glov vm stop %s first", r.Name, r.Name)
+		if !p.Force {
+			return fmt.Errorf("VM %s is running: glov vm stop %s first, or pass --force", r.Name, r.Name)
+		}
+		if err := d.VMs.Stop(ctx, r.ID, true); err != nil && !errors.Is(err, vmrun.ErrNotRunning) {
+			return err
+		}
 	}
 	if r.ID != "" {
 		// The base image is shared and stays; drop the deleted VM's grant.

@@ -200,15 +200,17 @@ func (r hostRepo) pushBack(vm, branch, sha string) error {
 // projectRemoteCheck is what glov vm delete asks before deleting a
 // project's VM: whether to drop the guest commits no local branch has.
 // It returns the repository to forget the VM in, if there is one.
-func projectRemoteCheck(ctx context.Context, c caller, vm string, yes bool) (*hostRepo, error) {
+func projectRemoteCheck(ctx context.Context, c caller, vm string, yes, force bool) (*hostRepo, error) {
 	var info api.VMInfo
-	if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: vm}, &info); err != nil || info.Project == nil || info.Project.Sync != api.SyncGit {
+	if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: vm}, &info); err != nil || info.Name != vm || info.Project == nil || info.Project.Sync != api.SyncGit {
 		return nil, nil
 	}
 	if info.State == "running" {
-		return nil, fmt.Errorf("VM %s is running: glov vm stop %s first, which fetches its branches", info.Name, info.Name)
-	}
-	if err := fetchStopped(ctx, c, info, yes); err != nil {
+		if !force {
+			return nil, fmt.Errorf("VM %s is running: glov vm stop %s first, which fetches its branches (or pass --force)", info.Name, info.Name)
+		}
+		fmt.Fprintf(os.Stderr, "warning: %s is running, so commits since its last fetch are not listed (glov vm stop %s fetches them first)\n", info.Name, info.Name)
+	} else if err := fetchStopped(ctx, c, info, yes); err != nil {
 		return nil, err
 	}
 	repo := &hostRepo{dir: info.Project.Path}

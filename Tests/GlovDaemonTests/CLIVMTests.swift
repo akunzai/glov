@@ -154,15 +154,33 @@ import Testing
         #expect(r.status == 0 && home.vmNames().isEmpty, "\(r.err)")
     }
 
-    @Test func deleteRefusesARunningVM() async throws {
+    @Test func deleteRefusesARunningVMAndForceConfirmsBeforeStopping() async throws {
         let home = try makeHome()
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         try home.create(VMConfig(name: "a", directory: home.directory(of: "a"), firmwareCode: home.path + "/code.fd", tpm: false))
         var asked = false
-        await #expect(throws: ProvisionError.self) {
-            _ = try await VMDeletion.delete("a", in: home, isRunning: { _ in true }, confirm: { _ in asked = true; return true })
+        var stopped = false
+        let refused = await #expect(throws: ProvisionError.self) {
+            _ = try await VMDeletion.delete(
+                "a", in: home, isRunning: { _ in true }, stop: { _ in stopped = true },
+                confirm: { _ in asked = true; return true })
         }
-        #expect(!asked && FileManager.default.fileExists(atPath: home.directory(of: "a")))
+        #expect(refused?.description.contains("--force") == true)
+        #expect(!asked && !stopped && FileManager.default.fileExists(atPath: home.directory(of: "a")))
+
+        // Declining --force leaves the running VM untouched.
+        var prompt = ""
+        let declined = try await VMDeletion.delete(
+            "a", in: home, force: true, isRunning: { _ in true }, stop: { _ in stopped = true },
+            confirm: { prompt = $0; return false })
+        #expect(declined == .declined && prompt.hasPrefix("Stop and delete VM a ") && !stopped)
+        #expect(FileManager.default.fileExists(atPath: home.directory(of: "a")))
+
+        // Accepting --force stops first and then deletes the directory.
+        let deleted = try await VMDeletion.delete(
+            "a", in: home, force: true, isRunning: { _ in true }, stop: { _ in stopped = true },
+            confirm: { _ in true })
+        #expect(deleted == .deleted && stopped && !FileManager.default.fileExists(atPath: home.directory(of: "a")))
         #expect(VMDeletion.isYes("Y ") && VMDeletion.isYes("yes") && !VMDeletion.isYes("") && !VMDeletion.isYes(nil) && !VMDeletion.isYes("no"))
     }
 

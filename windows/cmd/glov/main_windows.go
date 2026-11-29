@@ -216,16 +216,25 @@ func run(cmd command) error {
 		}
 		fmt.Println(vm.Describe())
 	case "vm delete":
-		repo, err := projectRemoteCheck(ctx, c, cmd.vm, cmd.yes)
+		repo, err := projectRemoteCheck(ctx, c, cmd.vm, cmd.yes, cmd.force)
 		if err != nil {
 			return err
 		}
-		if !cmd.yes && !confirm(fmt.Sprintf("Delete VM %s and its disk? [y/N] ", cmd.vm)) {
-			return errors.New("not deleted")
+		if !cmd.yes {
+			action := "Delete"
+			if cmd.force {
+				var info api.VMInfo
+				if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: cmd.vm}, &info); err == nil && info.Name == cmd.vm && info.State == "running" {
+					action = "Stop and delete"
+				}
+			}
+			if !confirm(fmt.Sprintf("%s VM %s and its disk? [y/N] ", action, cmd.vm)) {
+				return errors.New("not deleted")
+			}
 		}
 		records, _ := recordsDir(ctx, c, cmd.vm)
 		var res api.VMDeleted
-		if err := call(ctx, c, api.MethodVMDelete, api.VMParams{VM: cmd.vm}, &res); err != nil {
+		if err := call(ctx, c, api.MethodVMDelete, api.DeleteParams{VM: cmd.vm, Force: cmd.force}, &res); err != nil {
 			return err
 		}
 		removeSSHFiles(cmd.vm)

@@ -97,13 +97,17 @@ enum ProjectVM {
     /// the owner agrees (`yes`, or in a terminal), keep the VM. A stopped VM may hold commits made since the last fetch
     /// (one the guest or macOS shut down was not fetched by `glov vm stop`), so in a terminal glov offers to start it,
     /// fetch and stop it again. The project's repository to forget the VM in afterwards; nil for any other VM.
-    static func checkBeforeDelete(_ name: String, yes: Bool) async throws -> ProjectRepo? {
+    static func checkBeforeDelete(_ name: String, yes: Bool, force: Bool = false) async throws -> ProjectRepo? {
         let home = GlovHome.resolve()
         guard let config = try? home.loadConfig(name), let project = config.project, project.sync == .git else { return nil }
         if try await VMDeletion.isRunning(name, in: home) {
-            throw ValidationError("VM \(name) is running: glov vm stop \(name) first, which fetches its branches")
+            guard force else {
+                throw ValidationError("VM \(name) is running: glov vm stop \(name) first, which fetches its branches (or pass --force)")
+            }
+            say("warning: \(name) is running, so commits since its last fetch are not listed (glov vm stop \(name) fetches them first)")
+        } else {
+            try await fetchStopped(name, yes: yes)
         }
-        try await fetchStopped(name, yes: yes)
         let repo = ProjectRepo(dir: project.path, vm: name, home: home)
         let lines = await repo.unlanded()
         guard !lines.isEmpty else { return repo }

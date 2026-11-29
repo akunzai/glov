@@ -202,6 +202,21 @@ public actor VMGuestService {
         return r["exists"] == .bool(true)
     }
 
+    /// Reads up to the last `maxBytes` of `path` from the guest; nil when missing, a directory, or unreadable.
+    func guestFileTail(_ path: String, maxBytes: Int = 8192) async -> String? {
+        guard let stat = try? await channel.request("file.stat", ["path": .string(path)]),
+              stat["exists"] == .bool(true), stat["isDir"] != .bool(true),
+              case .int(let size)? = stat["size"]
+        else { return nil }
+        if size <= 0 { return "" }
+        let length = min(size, maxBytes, 524_288)
+        let offset = size - length
+        guard let r = try? await channel.request("file.read", ["path": .string(path), "offset": .int(offset), "length": .int(length)]),
+              case .string(let b64)? = r["data"], let data = Data(base64Encoded: b64)
+        else { return nil }
+        return WindowsInstall.decodeGuestText(data, dropPartialFirstLine: offset > 0)
+    }
+
     public func status() async -> Results.GuestServiceStatus {
         guard let info = await channel.info else {
             return .init(state: await channel.problem == nil ? "connecting" : "incompatible", problem: await channel.problem, update: .init(state: "unknown", problem: "Guest Service is not connected"))

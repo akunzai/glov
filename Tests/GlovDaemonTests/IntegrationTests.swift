@@ -131,6 +131,14 @@ private let firmware: String? = {
         #expect(stopped.state == "stopped")
         #expect(kill(pid, 0) == -1 && errno == ESRCH, "qemu pid \(pid) still alive")
         #expect(try await client.call(Method.vmStatus, Params.VM(vm: "itest"), as: Results.VMInfo.self).state == "stopped")
+
+        // `vm delete --force --yes` stops a running VM and deletes it in one step.
+        let restarted = try await client.call(Method.vmStart, Params.VM(vm: "itest"), as: Results.VMInfo.self)
+        let pid2 = try #require(restarted.pid)
+        deleted = try await runglov(["vm", "delete", "itest", "--force", "--yes"], home: home)
+        #expect(deleted.status == 0, "\(deleted.err)")
+        #expect(kill(pid2, 0) == -1 && errno == ESRCH, "qemu pid \(pid2) still alive after force delete")
+        #expect(!FileManager.default.fileExists(atPath: home.directory(of: "itest")))
     }
 
     /// A live revert restarts qemu into the snapshot (snapshot-load into a running guest aborts qemu), with the

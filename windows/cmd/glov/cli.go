@@ -88,13 +88,16 @@ Commands:
                       VM is updated at once, a stopped one when it starts
   vm trust remove <vm> <name>
                       Stop trusting a certificate (alias: rm)
-  vm delete <vm> [--yes]
-                      Delete a stopped VM and its disk (alias: vm rm); <vm>
-                      must be the exact name, and it asks unless --yes or -y.
-                      A project VM's commits that no local branch has are
-                      listed first, once glov offers to start it to fetch
-                      them (not with --yes), and its glov-<vm> remote goes
-                      with it
+  vm delete <vm> [--force] [--yes]
+                      Delete a VM and its disk (alias: vm rm); <vm> must be
+                      the exact name, and it asks unless --yes or -y.
+                      Refuses a running VM unless --force is passed (asks
+                      before force-stopping and deleting, unless --yes is
+                      also given). A project VM's commits that no local
+                      branch has are listed first, once glov offers to
+                      start it to fetch them (not with --yes, and --force
+                      skips fetching a running VM with a warning), and its
+                      glov-<vm> remote goes with it
   vm console <vm> [--follow]
                       Print the serial console of the VM's current or last
                       boot, from firmware to login, without escape
@@ -319,7 +322,7 @@ type command struct {
 	name  string
 	vm    string
 	cache string
-	// force is vm stop's --force; yes is vm delete's --yes.
+	// force is vm stop's and vm delete's --force; yes is vm delete's --yes.
 	force, yes bool
 	// state and timeout are vm wait's and vm reboot's (seconds, 0 for the
 	// default).
@@ -505,10 +508,11 @@ func parse(args []string) (command, error) {
 		case "delete", "rm":
 			rest, yes := flag(args[2:], "yes")
 			rest, y := flag(rest, "y")
+			rest, force := flag(rest, "force")
 			if len(rest) != 1 || strings.HasPrefix(rest[0], "-") {
-				return command{}, usageError("usage: glov vm delete <vm> [--yes]")
+				return command{}, usageError("usage: glov vm delete <vm> [--force] [--yes]")
 			}
-			return command{name: "vm delete", vm: rest[0], yes: yes || y}, nil
+			return command{name: "vm delete", vm: rest[0], yes: yes || y, force: force}, nil
 		case "console":
 			rest, follow := flag(args[2:], "follow")
 			rest, f := flag(rest, "f")
