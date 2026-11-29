@@ -79,7 +79,7 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 	conn := newConnVMs()
 	m := proto.NewServer()
 	m.Handle(MethodHello, func(Hello) (Hello, error) {
-		return Hello{Protocol: Protocol, Version: s.Version}, nil
+		return Hello{Protocol: Protocol, Revision: Revision, Version: s.Version}, nil
 	})
 	m.Handle(MethodNewID, func(struct{}) (IDParams, error) {
 		// Any signed-in user may call; keep one from growing the file

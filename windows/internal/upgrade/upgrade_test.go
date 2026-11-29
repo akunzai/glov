@@ -81,7 +81,7 @@ func TestNewCheck(t *testing.T) {
 		t.Error("a dev build always differs from a pinned release")
 	}
 	out, _ := json.Marshal(NewCheck("0.5.0", Release{TagName: "v0.5.0"}, false))
-	if strings.Contains(string(out), "asset_size") || strings.Contains(string(out), "broker_changed") || !strings.Contains(string(out), `"update_available":false`) {
+	if strings.Contains(string(out), "asset_size") || strings.Contains(string(out), "broker_update") || !strings.Contains(string(out), `"update_available":false`) {
 		t.Errorf("json = %s", out)
 	}
 }
@@ -333,5 +333,113 @@ func TestCheckNotice(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if !strings.Contains(string(data), `"last_check":`) || !strings.Contains(string(data), `"latest_seen":"0.5.0"`) {
 		t.Errorf("state file = %s", data)
+	}
+}
+
+func TestCompareBroker(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		running    *BrokerInfo
+		target     BrokerInfo
+		wantUpdate BrokerUpdate
+		wantReason string
+	}{
+		{
+			name:       "not running",
+			running:    nil,
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1},
+			wantUpdate: BrokerUpdateRequired,
+			wantReason: "not running",
+		},
+		{
+			name:       "protocol too old",
+			running:    &BrokerInfo{Protocol: 1, Revision: 1},
+			target:     BrokerInfo{Protocol: 2, MinProtocol: 2, Revision: 1},
+			wantUpdate: BrokerUpdateRequired,
+			wantReason: "requires protocol 2",
+		},
+		{
+			name:       "legacy v0.3/v0.4 broker without revision vs baseline revision 1",
+			running:    &BrokerInfo{Protocol: 1, Revision: 0, Version: "0.3.0+v0.3.0"},
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1},
+			wantUpdate: BrokerUpdateNone,
+		},
+		{
+			name:       "legacy v0.3/v0.4 broker without revision vs newer revision 2",
+			running:    &BrokerInfo{Protocol: 1, Revision: 0, Version: "0.4.0+v0.4.0"},
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 2},
+			wantUpdate: BrokerUpdateOptional,
+			wantReason: "revision 2 is available",
+		},
+		{
+			name:       "matching protocol and revision",
+			running:    &BrokerInfo{Protocol: 1, Revision: 1},
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1},
+			wantUpdate: BrokerUpdateNone,
+		},
+		{
+			name:       "running broker newer than target",
+			running:    &BrokerInfo{Protocol: 1, Revision: 2},
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1},
+			wantUpdate: BrokerUpdateNone,
+		},
+		{
+			name:       "non-breaking revision bump",
+			running:    &BrokerInfo{Protocol: 1, Revision: 1},
+			target:     BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 2},
+			wantUpdate: BrokerUpdateOptional,
+			wantReason: "revision 1 -> 2 is available",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CompareBroker(tc.running, tc.target)
+			if got.Update != tc.wantUpdate {
+				t.Fatalf("Update = %q, want %q (reason: %q)", got.Update, tc.wantUpdate, got.Reason)
+			}
+			if tc.wantReason == "" && got.Reason != "" {
+				t.Errorf("Reason = %q, want empty", got.Reason)
+			}
+			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
+				t.Errorf("Reason = %q, want substring %q", got.Reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestBrokerUpdateJSONAndNotice(t *testing.T) {
+	none := Check{Status: "upgraded"}
+	b, _ := json.Marshal(none)
+	if strings.Contains(string(b), "broker_update") {
+		t.Errorf("none json = %s", b)
+	}
+	if got := FormatBrokerNotice(none, `C:\bin\glov.exe`, false); got != "" {
+		t.Errorf("none notice = %q", got)
+	}
+	if got := FormatBrokerNotice(none, `C:\bin\glov.exe`, true); got != "" {
+		t.Errorf("none noInstall notice = %q", got)
+	}
+
+	opt := Check{Status: "upgraded", BrokerUpdate: BrokerUpdateOptional, BrokerUpdateReason: "glov-broker revision 1 -> 2 is available; the running broker (protocol 1) still works"}
+	b, _ = json.Marshal(opt)
+	if !strings.Contains(string(b), `"broker_update":"optional"`) || !strings.Contains(string(b), `"broker_update_reason":`) {
+		t.Errorf("optional json = %s", b)
+	}
+	if got := FormatBrokerNotice(opt, `C:\bin\glov.exe`, false); !strings.Contains(got, "optional glov-broker update") || !strings.Contains(got, "host install-broker") {
+		t.Errorf("optional notice = %q", got)
+	}
+	if got := FormatBrokerNotice(opt, `C:\stage\glov.exe`, true); !strings.Contains(got, "optional:") || !strings.Contains(got, `C:\stage\glov.exe`) {
+		t.Errorf("optional noInstall notice = %q", got)
+	}
+
+	req := Check{Status: "upgraded", BrokerUpdate: BrokerUpdateRequired, BrokerUpdateReason: "installed glov-broker speaks protocol 1, but this release requires protocol 2"}
+	b, _ = json.Marshal(req)
+	if !strings.Contains(string(b), `"broker_update":"required"`) {
+		t.Errorf("required json = %s", b)
+	}
+	if got := FormatBrokerNotice(req, `C:\bin\glov.exe`, false); !strings.Contains(got, "glov-broker update required") || !strings.Contains(got, "requires protocol 2") {
+		t.Errorf("required notice = %q", got)
+	}
+	if got := FormatBrokerNotice(req, `C:\stage\glov.exe`, true); !strings.Contains(got, "because installed glov-broker") || !strings.Contains(got, `C:\stage\glov.exe`) {
+		t.Errorf("required noInstall notice = %q", got)
 	}
 }

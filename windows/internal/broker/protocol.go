@@ -20,9 +20,15 @@ const PipeName = `\\.\pipe\glov-broker`
 // any client; a client refuses a broker older than MinProtocol, and a
 // feature that needs a newer broker checks Hello.Protocol and names
 // `glov host install-broker`.
+//
+// Revision is an explicit build revision bumped only when glov-broker's
+// own behavior changes without raising Protocol (such as a bug fix or
+// stability improvement). Bump Revision only on functional broker changes
+// so routine glov releases do not prompt for elevation.
 const (
 	Protocol    = 1
 	MinProtocol = 1
+	Revision    = 1
 )
 
 // Methods. Every method but hello and id.new names a VM ID, which must be
@@ -55,10 +61,21 @@ const (
 // after glovd restarted.
 const CodeAlreadyRunning = -32010
 
-// Hello is hello's parameters and result: the protocol each side speaks.
+// Hello is hello's parameters and result: the protocol and revision each
+// side speaks.
 type Hello struct {
 	Protocol int    `json:"protocol"`
+	Revision int    `json:"revision,omitzero"`
 	Version  string `json:"version,omitempty"`
+}
+
+// Info is printed by `glov-broker --info` without elevation so
+// `glov host upgrade` can compare a packaged broker against the running one.
+type Info struct {
+	Protocol    int    `json:"protocol"`
+	MinProtocol int    `json:"min_protocol"`
+	Revision    int    `json:"revision"`
+	Version     string `json:"version,omitempty"`
 }
 
 // IDParams names a VM.

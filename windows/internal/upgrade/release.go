@@ -118,10 +118,12 @@ type Check struct {
 	HTMLURL         string `json:"html_url"`
 	Status          string `json:"status,omitempty"`
 	InstallDir      string `json:"install_dir,omitempty"`
-	// BrokerChanged says the release's glov-broker differs from the
-	// installed one, which only an elevated glov host install-broker
-	// replaces.
-	BrokerChanged bool `json:"broker_changed,omitzero"`
+	// BrokerUpdate says whether the release needs an elevated glov host
+	// install-broker: "optional" (running broker still works), "required"
+	// (missing or protocol too old), or omitted when no broker update is needed.
+	BrokerUpdate BrokerUpdate `json:"broker_update,omitempty"`
+	// BrokerUpdateReason explains why BrokerUpdate is set.
+	BrokerUpdateReason string `json:"broker_update_reason,omitempty"`
 }
 
 // NewCheck compares current with release. A pinned release (--version)

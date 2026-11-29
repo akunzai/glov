@@ -70,9 +70,11 @@ glov host upgrade           # download, check the SHA-256, unpack, and run its g
 `api.github.com`, never to the asset downloads). On a console it asks first, and elsewhere (a script, an agent, `--json`) it
 refuses without `--yes`: glovd restarts, which cuts off running `exec` jobs and share syncs, while VMs keep running. `--version <tag>` picks another release, `--dry-run` shows the
 plan, `--json` prints the result for scripts (`--check` exits 0 either way; read `update_available`), and
-`--no-install` only unpacks the release and prints where. glov-broker needs elevation, so the upgrade never replaces
-it: when the release's `glov-broker.exe` differs from the installed one, it prints the `host install-broker` command
-to run from an elevated PowerShell. A development build (`dev`, `-dirty`, or run from `.build`) is never replaced;
+`--no-install` only unpacks the release and prints where. Routine releases that leave glov-broker unchanged need no
+elevation. When glov-broker is missing or its protocol is older than the release requires, `glov host upgrade` flags a
+required `host install-broker` step (`broker_update: "required"` in `--json`); when only a newer non-breaking broker
+revision is available, `glovd` still upgrades cleanly and prints a non-blocking optional note (`broker_update: "optional"`),
+omitting `broker_update` when nothing changed. A development build (`dev`, `-dirty`, or run from `.build`) is never replaced;
 `mise run windows:install` installs those. Management commands also check at most once a day on a console and print
 one line to stderr when a newer release exists; `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
 

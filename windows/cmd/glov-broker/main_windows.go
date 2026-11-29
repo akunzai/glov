@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,7 +29,6 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 
 	"github.com/akunzai/glov/windows/internal/broker"
-	"github.com/akunzai/glov/windows/internal/service"
 	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
@@ -36,8 +36,22 @@ var version = "dev"
 
 func main() {
 	fs := flag.NewFlagSet("glov-broker", flag.ExitOnError)
-	data := fs.String("data", service.BrokerDataDir(), "data directory")
+	data := fs.String("data", broker.DataDir(), "data directory")
+	info := fs.Bool("info", false, "print broker protocol and revision as JSON and exit")
 	fs.Parse(os.Args[1:])
+	if *info {
+		out, err := json.Marshal(broker.Info{
+			Protocol:    broker.Protocol,
+			MinProtocol: broker.MinProtocol,
+			Revision:    broker.Revision,
+			Version:     version,
+		}, json.Deterministic(true))
+		if err != nil {
+			fatal(err)
+		}
+		fmt.Fprintf(os.Stdout, "%s\n", out)
+		return
+	}
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		fatal(err)
@@ -47,7 +61,7 @@ func main() {
 		SignedIn: broker.SignedIn,
 	}}
 	if isService {
-		if err := svc.Run(service.BrokerName, r); err != nil {
+		if err := svc.Run(broker.ServiceName, r); err != nil {
 			fatal(err)
 		}
 		return
@@ -130,7 +144,7 @@ func (r *runner) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<-
 			if err != nil {
 				// Report why it stopped in the Application event log, where
 				// glov host install-broker registered the source.
-				if el, eerr := eventlog.Open(service.BrokerName); eerr == nil {
+				if el, eerr := eventlog.Open(broker.ServiceName); eerr == nil {
 					el.Error(1, err.Error())
 					el.Close()
 				}

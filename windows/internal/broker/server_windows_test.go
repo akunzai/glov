@@ -344,3 +344,16 @@ func TestSignOutKeepsTheVMsOfAUserSignedInElsewhere(t *testing.T) {
 		t.Fatalf("state = %q, want Running: alice is still signed in to another session", got)
 	}
 }
+
+func TestHelloReportsProtocolRevisionAndVersion(t *testing.T) {
+	s, _ := newServer(t)
+	s.Version = "0.5.0+test"
+	a, _ := connect(t, s, alice, 1)
+	var got Hello
+	if err := call(t, a, MethodHello, Hello{Protocol: Protocol, Revision: Revision}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Protocol != Protocol || got.Revision != Revision || got.Version != "0.5.0+test" {
+		t.Fatalf("hello = %+v, want protocol %d revision %d version %q", got, Protocol, Revision, "0.5.0+test")
+	}
+}
