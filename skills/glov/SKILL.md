@@ -16,6 +16,7 @@ description: glov CLI gotchas. Use when running commands or moving files in a Wi
 - A VM is ready when `glov vm wait <vm> guest-ready --timeout <s>` returns. Its progress lines go to stderr; a Windows install past 15 minutes says to check `glov vm screenshot <vm>`, since its `Windows Setup` phase is guessed from the time alone.
 - After a Mac reboot nothing is running: start what the script needs first.
 - After installing software that needs a restart, run `glov vm reboot <vm>`: it returns once the new boot is ready, which a `vm stop` then `vm start` leaves you to guess. Like a stop, it ends running `exec` jobs.
+- `glov host upgrade --check` checks GitHub Releases without changing anything; `glov host upgrade` replaces a release installation and runs `glov host install`, which reloads `glovd` and interrupts running Linux VMs and jobs — ask the user before running it and never pass `--yes` yourself. Set `GLOV_SKIP_UPDATE_CHECK=1` to mute the daily interactive terminal notice.
 
 ## `glov exec`
 

@@ -25,6 +25,7 @@ import Testing
         var m = DebianImage(cache: cache)
         let calls = calls
         m.log = { _ in }
+        m.freeSpace = { _ in 100 << 30 }
         m.download = { url, path in
             calls.add("download", [url.absoluteString])
             let bytes: Data

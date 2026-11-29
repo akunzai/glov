@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import GlovCore
@@ -149,7 +150,7 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
         let config = try home.loadConfig("w")
         // A process named qemu-system-aarch64 that answers QMP stands in for the QEMU the old daemon left running.
         let qemu = try await FakeQEMU(dir: home.path, qmpSocket: config.qmpSocketPath)
-        defer { qemu.stop() }
+        defer { qemu.terminate() }
         try "\(qemu.pid)\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
         let fake = try FakeGuestService(socketPath: config.guestSocketPath)
         defer { fake.stop() }
@@ -161,6 +162,7 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
         await eventually("no time.sync") { !fake.requests("time.sync").isEmpty }
         #expect(fake.requests("time.sync").count == 1)
         await dispatcher.stopGuestServiceForTesting("w")
+        await qemu.stop()
     }
 }
 
@@ -169,7 +171,8 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
 private final class FakeQEMU: @unchecked Sendable {
     let process = Process()
     var pid: Int32 { process.processIdentifier }
-    private let listener: Int32
+    private let listener: Mutex<Int32?>
+    private let exited: AsyncStream<Void>
 
     init(dir: String, qmpSocket: String) async throws {
         let exe = dir + "/qemu-system-aarch64"
@@ -179,18 +182,30 @@ private final class FakeQEMU: @unchecked Sendable {
         sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         sign.arguments = ["-f", "-s", "-", exe]
         try await runToExit(sign)
+        let (exited, exit) = AsyncStream<Void>.makeStream()
+        self.exited = exited
+        process.terminationHandler = { _ in exit.yield(); exit.finish() }
         process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = ["60"]
         try process.run()
 
         var addr = try #require(UnixSocket.address(qmpSocket))
-        listener = socket(AF_UNIX, SOCK_STREAM, 0)
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        let listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard listenFD >= 0 else {
+            process.terminate()
+            throw CocoaError(.fileWriteUnknown)
         }
-        guard rc == 0, listen(listener, 1) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        Thread.detachNewThread { [listener] in
-            let fd = accept(listener, nil, nil)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard rc == 0, listen(listenFD, 1) == 0 else {
+            close(listenFD)
+            process.terminate()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        self.listener = Mutex(listenFD)
+        Thread.detachNewThread { [listenFD] in
+            let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { return }
             defer { close(fd) }
             func send(_ json: String) { _ = UnixSocket.write(fd: fd, Data((json + "\n").utf8)) }
@@ -212,9 +227,13 @@ private final class FakeQEMU: @unchecked Sendable {
         }
     }
 
-    func stop() {
-        close(listener)
+    func terminate() {
+        if let fd = listener.withLock({ let v = $0; $0 = nil; return v }) { close(fd) }
         process.terminate()
-        process.waitUntilExit()
+    }
+
+    func stop() async {
+        terminate()
+        for await _ in exited {}
     }
 }

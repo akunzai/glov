@@ -41,9 +41,16 @@ ln -sf ~/.local/opt/glov/glov ~/.local/bin/glov   # ~/.local/bin must be on PATH
 glov host install
 ```
 
-To upgrade, run the same steps with the newer release: unpacking replaces the files in `~/.local/opt/glov`, and
-`glov host install` switches the daemon to the new `glovd` (see [Run the daemon](#run-the-daemon)). Name a tag
-(`gh release download v0.2.0 -R akunzai/glov ...`) to pick a release other than the latest.
+To upgrade an existing release installation, run:
+
+```sh
+glov host upgrade --check   # check GitHub Releases without changing anything
+glov host upgrade           # verify SHA-256, swap ~/.local/opt/glov, and run glov host install
+```
+
+`glov host upgrade` fetches releases over HTTPS without requiring `gh` (if `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent only to `api.github.com` metadata requests, never to asset downloads), asks once before interrupting running Linux VMs or jobs, and passes `--version <tag>` when you want a specific release. Management commands also check at most once every 24 hours on an interactive terminal and print a one-line notice to stderr when a newer release exists (set `GLOV_SKIP_UPDATE_CHECK=1` to mute it).
+
+You can also upgrade manually using the installation steps above: unpacking replaces the files in `~/.local/opt/glov`, and `glov host install` switches the daemon to the new `glovd` (see [Run the daemon](#run-the-daemon)). Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a release other than the latest.
 
 `gh release download` and `curl` leave no quarantine attribute on the archive, so Gatekeeper does not check the
 binaries. An archive fetched with a browser carries one; clear it before unpacking with
