@@ -37,7 +37,8 @@ The `references` job runs on every pull request and push, whatever it changes: `
 when a tracked file cites an issue or pull request by number (`mise run repo:check-references` runs it locally, on any host).
 
 The macOS `host` job runs the entrypoint tests and `tools/verify.sh` on `macos-26` for every pull request and push to
-`main`. A manual run (**CI → Run workflow**, or `gh workflow run ci.yml --ref <branch>`) runs only `references` and
+`main` except one that changes only Markdown under `docs/` or at the root (`docs/isolated-harness-vms.md` excepted: a
+test reads it). A manual run (**CI → Run workflow**, or `gh workflow run ci.yml --ref <branch>`) runs only `references` and
 `host`. `main` requires `references`, `host`, `guest`, `windows-portable` and `windows` to pass; a job skipped for an
 unrelated change counts as passed.
 
