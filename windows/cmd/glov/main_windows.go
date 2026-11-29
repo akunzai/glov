@@ -50,6 +50,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "glov: %v\n\n%s", err, usage)
 		os.Exit(exitUsage)
 	}
+	notice := startNotice(os.Args[1:])
 	if err := run(cmd); err != nil {
 		if code, ok := errors.AsType[exitCode](err); ok {
 			os.Exit(int(code))
@@ -57,6 +58,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "glov:", err)
 		os.Exit(exitFailure)
 	}
+	printNotice(notice, os.Stderr)
 }
 
 func run(cmd command) error {
@@ -89,6 +91,8 @@ func run(cmd command) error {
 		return service.InstallBroker(filepath.Dir(self), os.Stdout)
 	case "service uninstall-broker":
 		return service.UninstallBroker(os.Stdout)
+	case "service upgrade":
+		return runUpgrade(cmd.upgrade, cmd.cache)
 	}
 
 	if cmd.name == "guide" {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,11 @@ const GuestBinary = "glov-guest-linux-amd64"
 // Binaries are what glov host install copies from the directory glov runs
 // from into BinDir.
 var Binaries = []string{"glov.exe", "glovd.exe", GuestBinary}
+
+// BrokerBinary is glov-broker, which glov host install also copies into
+// BinDir when it lies beside glov.exe (a release, a build), so the
+// installed glov can run glov host install-broker after glov host upgrade.
+const BrokerBinary = "glov-broker.exe"
 
 // Home is the user's glov home: VM disks and records, the image cache,
 // secrets, glovd's log and BinDir. GLOV_HOME moves it; glov-broker only
@@ -120,7 +126,11 @@ func Install(srcDir, cache string, out io.Writer) error {
 	if err := quitGlovd(me); err != nil {
 		return err
 	}
-	if err := copyBinaries(srcDir, BinDir(), Binaries); err != nil {
+	names := Binaries
+	if _, err := os.Stat(filepath.Join(srcDir, BrokerBinary)); err == nil {
+		names = append(slices.Clone(Binaries), BrokerBinary)
+	}
+	if err := copyBinaries(srcDir, BinDir(), names); err != nil {
 		return err
 	}
 	exe := filepath.Join(BinDir(), "glovd.exe")
