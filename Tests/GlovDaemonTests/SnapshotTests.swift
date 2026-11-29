@@ -103,7 +103,7 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
         await agent.stop()
     }
 
-    /// A session event handled after `guestRestored` reset the channel sends time.sync while it reconnects (#30).
+    /// A session event handled after `guestRestored` reset the channel sends time.sync while it reconnects and the clock was never set.
     @Test func aTimeSyncThatFindsNoConnectionIsSentOnTheNextSession() async throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
