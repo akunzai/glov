@@ -91,12 +91,31 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
         await eventually("no time.sync") { !fake.requests("time.sync").isEmpty }
         let sent = fake.requests("time.sync")
         #expect(sent.count == 1)
-        #expect(Double(sent[0]["unixMillis"]?.intValue ?? 0) >= before)
+        let first = try #require(sent.first)
+        #expect(Double(first["unixMillis"]?.intValue ?? 0) >= before)
         #expect(try await agent.execRead(Params.ExecRead(vm: "r", jobId: job)).lost)
 
         // Only a restore sets the clock: an ordinary reconnect does not.
         fake.dropConnection()
         await eventually { fake.accepted == 3 }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(fake.requests("time.sync").count == 1)
+        await agent.stop()
+    }
+
+    /// A session event handled after `guestRestored` reset the channel sends time.sync while it reconnects and the clock was never set.
+    @Test func aTimeSyncThatFindsNoConnectionIsSentOnTheNextSession() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let config = VMConfig(name: "s", directory: dir, firmwareCode: "/fw", tpm: false)
+        let fake = try FakeGuestService(socketPath: config.guestSocketPath)
+        defer { fake.stop() }
+        let agent = VMGuestService(config: config)
+        await agent.syncGuestClock()  // the channel has not started: not connected
+        await agent.start()
+        await eventually("no time.sync") { !fake.requests("time.sync").isEmpty }
+        fake.dropConnection()
+        await eventually { fake.accepted == 2 }
         try await Task.sleep(for: .milliseconds(500))
         #expect(fake.requests("time.sync").count == 1)
         await agent.stop()

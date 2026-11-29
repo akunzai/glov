@@ -193,6 +193,12 @@ public actor VMGuestService {
         let millis = Int(Date().timeIntervalSince1970 * 1000)
         do { _ = try await channel.request("time.sync", ["unixMillis": .int(millis)]) } catch {
             DaemonLog.write("time.sync failed for \(config.name): \(error)")
+            // A session event handled late (after guestRestored reset the channel) sends this while the channel
+            // reconnects; leave the clock to the next session rather than drop it.
+            switch error as? GuestServiceError {
+            case .notConnected?, .notResponding?: syncTimeOnSession = true
+            default: break
+            }
         }
     }
 
