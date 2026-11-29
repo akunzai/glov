@@ -109,7 +109,8 @@ both places has two owners and one of them goes stale on the next rename.
 - **Required on every issue**: none
 - **Applied when it applies**: `bug` (something does not work as designed), `enhancement` (new capability or
   a change to how one works), `documentation` (docs only), `question` (needs an answer from the maintainer
-  before work can start)
+  before work can start), `breaking` (breaking change highlighted in generated release notes), `skip-changelog`
+  (pull request excluded from generated release notes: release bumps, test-only, CI, or internal changes)
 
 ## Epic issues
 

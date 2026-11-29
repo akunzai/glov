@@ -1,0 +1,27 @@
+name: PR Labels
+
+# Ensure every pull request carries a release-note label matching .github/release.yml.
+# Kept in its own workflow so adding or removing labels does not re-run the macOS host job in ci.yml.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: pr-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check release-note label
+        run: |
+          labels=$(jq -r '.pull_request.labels[].name' "$GITHUB_EVENT_PATH")
+          if grep -qxE '^(enhancement|bug|documentation|skip-changelog)$' <<< "$labels"; then
+            exit 0
+          fi
+          echo "::error::Add a release-note label to this pull request: enhancement, bug, documentation, or skip-changelog (also add breaking for breaking changes)." >&2
+          exit 1
