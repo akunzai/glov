@@ -15,6 +15,9 @@ struct Exec: AsyncParsableCommand {
             Until then it fails with Guest Service error 4 and exits \(Exec.noUserExitCode) (EX_TEMPFAIL), so a script can wait and retry on that code \
             instead of matching the message. A guest command that exits \(Exec.noUserExitCode) itself looks the same.
 
+            glov exec returns when the command itself exits; background programs it started keep running in the guest with later output discarded \
+            (redirect their output to a file to keep it, or to NUL or /dev/null on an older Guest Service that waits for stdout and stderr to close).
+
             Cancelling glov exec can leave its guest process running.
             """)
     /// Exit status for `--as user` while nobody is signed in (Guest Service error 4): sysexits' EX_TEMPFAIL, "try again later".

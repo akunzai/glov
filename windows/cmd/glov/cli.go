@@ -108,9 +108,12 @@ Commands:
   exec <vm> [--cwd DIR] [--as system|user] -- <command> [args...]
                       Run a command in the guest, without a shell (write
                       /bin/sh -c "..." for one), stream its output and exit
-                      with its exit code; --cwd must exist; --as user runs in
-                      the signed-in user's session and exits 75 while nobody
-                      is signed in; Ctrl+C kills the command
+                      when it exits (background programs it started keep
+                      running with later output discarded; redirect their
+                      output to keep it, or on an older Guest Service); --cwd
+                      must exist; --as user runs in the signed-in user's
+                      session and exits 75 while nobody is signed in; Ctrl+C
+                      kills the command
   cp <src> <dst>      Copy a file or directory between the host and a guest;
                       write the guest side as <vm>:<path>, such as
                       dev:/root/proj (a one-letter prefix is a drive letter);

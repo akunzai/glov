@@ -4,15 +4,22 @@
 package exec
 
 import (
+	"cmp"
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/akunzai/glov/guest/proto"
 )
 
 // chunkSize is the largest raw payload of one exec.output notification.
 const chunkSize = 65536
+
+// defaultPostExitDrain bounds how long run waits for stdio EOF after the
+// direct child exits, so buffered output lands while lingering background
+// descendants do not block exec.exit.
+const defaultPostExitDrain = 150 * time.Millisecond
 
 // Notifier delivers a notification, blocking until it is written. It must be
 // done with params when it returns (the pump reuses its buffer).
@@ -59,11 +66,11 @@ type exitParams struct {
 // child is a started process, however it was created.
 type child interface {
 	Pid() int
-	Stdout() io.Reader
-	Stderr() io.Reader
-	Wait() int   // exit code; called once both streams hit EOF
+	Stdout() io.ReadCloser
+	Stderr() io.ReadCloser
+	Wait() int   // exit code of the direct child; safe while Stdout/Stderr are read
 	Kill() error // the whole process tree
-	Close()
+	Close()      // releases process/job handles; Stdout/Stderr close on EOF
 }
 
 type proc struct {
@@ -72,9 +79,10 @@ type proc struct {
 }
 
 type Manager struct {
-	notify Notifier
-	mu     sync.Mutex
-	procs  map[int]*proc
+	notify        Notifier
+	postExitDrain time.Duration
+	mu            sync.Mutex
+	procs         map[int]*proc
 }
 
 func NewManager(notify Notifier) *Manager {
@@ -130,10 +138,12 @@ func (m *Manager) discard(pr *proc) {
 		slog.Warn("cannot kill a process whose start was not answered", "pid", pid, "err", err)
 	}
 	go func() {
-		var wg sync.WaitGroup
-		wg.Go(func() { io.Copy(io.Discard, pr.Stdout()) })
-		wg.Go(func() { io.Copy(io.Discard, pr.Stderr()) })
-		wg.Wait()
+		drain := func(r io.ReadCloser) {
+			defer r.Close()
+			_, _ = io.Copy(io.Discard, r)
+		}
+		go drain(pr.Stdout())
+		go drain(pr.Stderr())
 		pr.Wait()
 		if pr.stdin != nil {
 			pr.stdin.close()
@@ -142,16 +152,35 @@ func (m *Manager) discard(pr *proc) {
 	}()
 }
 
-// run pumps both streams to EOF, then reports the exit: exec.exit is the last
-// notification of a pid because it is sent only after both pumps returned.
+// run pumps both streams until EOF or shortly after the direct child exits,
+// then reports exec.exit as the last notification for pid. Any output written
+// afterward by lingering descendants is discarded so their pipes do not break.
 func (m *Manager) run(pr *proc) {
 	pid := pr.Pid()
+	var notifyMu sync.Mutex
+	var exited bool
 	var wg sync.WaitGroup
-	wg.Go(func() { m.pump(pid, "stdout", pr.Stdout()) })
-	wg.Go(func() { m.pump(pid, "stderr", pr.Stderr()) })
-	wg.Wait()
+	wg.Go(func() { m.pump(pid, "stdout", pr.Stdout(), &notifyMu, &exited) })
+	wg.Go(func() { m.pump(pid, "stderr", pr.Stderr(), &notifyMu, &exited) })
+	pipesDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(pipesDone)
+	}()
+
 	code := pr.Wait()
+	timer := time.NewTimer(cmp.Or(m.postExitDrain, defaultPostExitDrain))
+	select {
+	case <-pipesDone:
+		timer.Stop()
+	case <-timer.C:
+	}
+
+	notifyMu.Lock()
+	exited = true
 	m.notify("exec.exit", exitParams{pid, code})
+	notifyMu.Unlock()
+
 	m.mu.Lock()
 	delete(m.procs, pid)
 	m.mu.Unlock()
@@ -161,12 +190,22 @@ func (m *Manager) run(pr *proc) {
 	pr.Close()
 }
 
-func (m *Manager) pump(pid int, stream string, r io.Reader) {
+func (m *Manager) pump(pid int, stream string, r io.ReadCloser, mu *sync.Mutex, exited *bool) {
+	defer r.Close()
 	buf := make([]byte, chunkSize)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			m.notify("exec.output", outputParams{pid, stream, buf[:n]})
+			mu.Lock()
+			done := *exited
+			if !done {
+				m.notify("exec.output", outputParams{pid, stream, buf[:n]})
+			}
+			mu.Unlock()
+			if done {
+				_, _ = io.Copy(io.Discard, r)
+				return
+			}
 		}
 		if err != nil {
 			return

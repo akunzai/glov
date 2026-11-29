@@ -213,3 +213,70 @@ func TestKilledProcessExitsWith128PlusSignal(t *testing.T) {
 		t.Fatalf("code = %d, want 137", code)
 	}
 }
+
+func TestDirectChildExitReturnsWhileGrandchildHoldsStdioOpen(t *testing.T) {
+	m, c := newManager()
+	file := filepath.Join(t.TempDir(), "grandchild")
+	start := time.Now()
+	pid := c.run(t, m, sh("echo direct; sleep 60 & echo $! > "+file))
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("exec.exit waited %v for grandchild holding stdio open", elapsed)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read grandchild pid: %v", err)
+	}
+	grandchild, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || grandchild <= 0 {
+		t.Fatalf("invalid grandchild pid %q: %v", data, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+
+	stdout, _, methods, code := c.forPid(pid)
+	if string(stdout) != "direct\n" || code != 0 {
+		t.Fatalf("stdout=%q code=%d", stdout, code)
+	}
+	if len(methods) == 0 || methods[len(methods)-1] != "exec.exit" {
+		t.Fatalf("notifications = %v, want exec.exit last", methods)
+	}
+	if err := syscall.Kill(grandchild, 0); err != nil {
+		t.Fatalf("grandchild %d should still be alive: %v", grandchild, err)
+	}
+}
+
+func TestNoisyGrandchildDoesNotBlockExitOrDieOnBrokenPipe(t *testing.T) {
+	m, c := newManager()
+	m.postExitDrain = 50 * time.Millisecond
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "grandchild")
+	sentinel := filepath.Join(dir, "done")
+	script := "echo direct; (sleep 0.2; for i in 1 2 3 4 5; do echo noise; echo err >&2; done; : > " + sentinel + ") & echo $! > " + pidFile
+	pid := c.run(t, m, sh(script))
+
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read grandchild pid: %v", err)
+	}
+	grandchild, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || grandchild <= 0 {
+		t.Fatalf("invalid grandchild pid %q: %v", data, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(sentinel); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("grandchild did not finish writing after parent exit: %v", err)
+	}
+
+	stdout, _, methods, code := c.forPid(pid)
+	if string(stdout) != "direct\n" || code != 0 {
+		t.Fatalf("stdout=%q code=%d", stdout, code)
+	}
+	if len(methods) == 0 || methods[len(methods)-1] != "exec.exit" {
+		t.Fatalf("notifications = %v, want exec.exit last and nothing after", methods)
+	}
+}

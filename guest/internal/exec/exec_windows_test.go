@@ -1,6 +1,9 @@
 package exec
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +183,44 @@ func TestWindowsAsUser(t *testing.T) {
 	t.Logf("as user ran: exit=%d stdout=%q", code, out)
 	if code != 0 || len(strings.Fields(string(out))) != 2 {
 		t.Fatalf("exit=%d stdout=%q", code, out)
+	}
+}
+
+func TestWindowsDirectChildExitReturnsWhileGrandchildHoldsStdioOpen(t *testing.T) {
+	m, c := newManager()
+	pidFile := filepath.Join(t.TempDir(), "grandchild")
+	script := `$p = Start-Process -FilePath ping.exe -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; ` +
+		`Set-Content -Path '` + strings.ReplaceAll(pidFile, `'`, `''`) + `' -Value $p.Id; ` +
+		`Write-Output direct`
+	start := time.Now()
+	pid := c.run(t, m, StartParams{Argv: []string{"powershell.exe", "-NoProfile", "-Command", script}})
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("exec.exit waited %v for grandchild holding stdio open", elapsed)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read grandchild pid: %v", err)
+	}
+	grandchild, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || grandchild <= 0 {
+		t.Fatalf("invalid grandchild pid %q: %v", data, err)
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(grandchild))
+	if err != nil {
+		t.Fatalf("open grandchild %d: %v", grandchild, err)
+	}
+	t.Cleanup(func() {
+		_ = windows.TerminateProcess(h, 1)
+		_ = windows.CloseHandle(h)
+	})
+	if ev, _ := windows.WaitForSingleObject(h, 0); ev != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatalf("grandchild %d should still be running (wait=%#x)", grandchild, ev)
+	}
+	stdout, _, methods, code := c.forPid(pid)
+	if strings.TrimSpace(string(stdout)) != "direct" || code != 0 {
+		t.Fatalf("stdout=%q code=%d", stdout, code)
+	}
+	if len(methods) == 0 || methods[len(methods)-1] != "exec.exit" {
+		t.Fatalf("notifications = %v, want exec.exit last", methods)
 	}
 }
