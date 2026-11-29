@@ -24,6 +24,7 @@ jobs:
     outputs:
       guest: ${{ steps.files.outputs.guest }}
       windows: ${{ steps.files.outputs.windows }}
+      host: ${{ steps.files.outputs.host }}
     steps:
       - uses: actions/checkout@v7
         if: ${{ github.event_name == 'push' }}
@@ -35,7 +36,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BEFORE: ${{ github.event.before }}
         run: |
-          all() { echo guest=true; echo windows=true; } >> "$GITHUB_OUTPUT"
+          all() { echo guest=true; echo windows=true; echo host=true; } >> "$GITHUB_OUTPUT"
           if [ -z "$PR" ]; then
             if ! files=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA"); then
               all; exit 0
@@ -53,6 +54,10 @@ jobs:
           fi
           if grep -qE '^guest/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo guest=true; else echo guest=false; fi >> "$GITHUB_OUTPUT"
           if grep -qE '^(guest|windows|skills|diskimage)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^VERSION$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
+          # Markdown under docs/ or at the root alone skips the Swift tests. Tests read skills/ and the page
+          # HerdrView's warning links to (docs/isolated-harness-vms.md), so those still run them.
+          docs='^docs/.+\.md$|^[^/]+\.md$'
+          if [ -z "$files" ] || grep -vE "$docs" <<< "$files" | grep -q . || grep -qxF 'docs/isolated-harness-vms.md' <<< "$files"; then echo host=true; else echo host=false; fi >> "$GITHUB_OUTPUT"
 
   # A tracked file must not cite an issue or pull request by number; runs for every change, whatever it touches.
   references:
@@ -65,6 +70,8 @@ jobs:
 
   host:
     # QEMU integration tests remain a local check (docs/agents/verification.md).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.host != 'false' }}
     runs-on: macos-26
     timeout-minutes: 20
     steps:
