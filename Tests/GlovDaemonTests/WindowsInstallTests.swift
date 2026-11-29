@@ -50,12 +50,11 @@ private final class Recorder: @unchecked Sendable {
         let r = Recorder()
         var slow = fast
         slow.timeout = .seconds(600)
-        let start = ContinuousClock.now
         let outcome = await WindowsInstall.watch(
             started: Date(), timing: slow, typeBoot: false, send: { _ in }, isRunning: { true },
             poll: { r.poll() >= 2 ? .failed("setup.ps1 failed at OpenSSH: DNS failed") : .pending }, log: { _ in })
         #expect(outcome == .failed("setup.ps1 failed at OpenSSH: DNS failed"))
-        #expect(ContinuousClock.now - start < .seconds(2))
+        #expect(r.polls == 2)
     }
 
     @Test func theLimitRunsFromTheFirstStart() async {
