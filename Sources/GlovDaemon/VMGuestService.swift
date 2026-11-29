@@ -125,6 +125,7 @@ public actor VMGuestService {
     private var gitSync: Task<String?, Never>?
     private var dnsSource: (@Sendable () async -> [String]?)?
     private var dnsSync: Task<String?, Never>?
+    private var sshSync: Task<String?, Never>?
 
     /// The QEMU virtio-serial channel (`guestSocketPath`).
     public init(config: VMConfig, guestServiceDirectory: String = GuestServiceDistribution.directory) {
@@ -156,6 +157,7 @@ public actor VMGuestService {
         mounting?.cancel()
         resizingPartition?.cancel()
         dnsSync?.cancel()
+        sshSync?.cancel()
         checking?.cancel()
         await channel.stop()
         pump?.cancel()
@@ -567,6 +569,52 @@ public actor VMGuestService {
         }
     }
 
+    /// Installs and configures OpenSSH (`setup-ssh` marker) on a Windows guest, serialized in call order so an earlier
+    /// run never races a later one. Leaves the marker in place on failure so the next session retries.
+    @discardableResult
+    func syncSSH() async -> String? {
+        let previous = sshSync
+        let task = Task { () -> String? in
+            _ = await previous?.value
+            return await self.applySSH()
+        }
+        sshSync = task
+        return await task.value
+    }
+
+    private func applySSH() async -> String? {
+        guard let info = await channel.info, info.os == "windows" else { return nil }
+        let marker = VMConfigurator.pendingSSHSetupPath(config.directory)
+        guard FileManager.default.fileExists(atPath: marker) else { return nil }
+        let pubPath = WindowsProvisioner.privateKeyPath(config.directory) + ".pub"
+        guard let pubText = try? String(contentsOfFile: pubPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+              !pubText.isEmpty
+        else {
+            let problem = "cannot configure guest OpenSSH: missing public key at \(pubPath)"
+            DaemonLog.write("\(config.name): \(problem)")
+            return problem
+        }
+        do {
+            _ = try await fileWrite(.init(vm: config.name, path: WindowsAssets.tempOpenSSHScriptPath, text: WindowsAssets.vendoredOpenSSHScript))
+            let command = WindowsAssets.openSSHInstallCommand(scriptPath: WindowsAssets.tempOpenSSHScriptPath, publicKey: pubText)
+            let r = try await execRun(
+                .init(vm: config.name, argv: ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], timeout: 180),
+                maintenance: true)
+            guard r.exited, r.code == 0 else {
+                let problem = "cannot configure guest OpenSSH: \(failure("setup-openssh-server.ps1", r))"
+                DaemonLog.write("\(config.name): \(problem)")
+                return problem
+            }
+            try? FileManager.default.removeItem(atPath: marker)
+            DaemonLog.write("\(config.name): OpenSSH configured in guest")
+            return nil
+        } catch {
+            let problem = "cannot configure guest OpenSSH: \(error)"
+            DaemonLog.write("\(config.name): \(problem)")
+            return problem
+        }
+    }
+
     /// Makes the guest's `trustDirectory` hold exactly the VM's trusted certificates and rebuilds the system bundle when
     /// that changed. One at a time, in call order. Returns the problem, if any.
     @discardableResult
@@ -742,8 +790,15 @@ public actor VMGuestService {
                 resizingPartition?.cancel()
                 if !isUpdating { resizingPartition = Task { await self.resizeWindowsSystemPartition() } }
             }
-            if config.engine == .qemu, config.install == nil, dnsSource != nil {
-                Task { _ = await self.syncDNS() }
+            if config.engine == .qemu, config.install == nil,
+               dnsSource != nil || FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(config.directory))
+            {
+                Task {
+                    if self.dnsSource != nil { _ = await self.syncDNS() }
+                    if !self.isUpdating, FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(self.config.directory)) {
+                        _ = await self.syncSSH()
+                    }
+                }
             }
             if config.engine == .vz, !config.shares.isEmpty {
                 mounting?.cancel()
@@ -818,7 +873,8 @@ public actor VMGuestService {
 
     func execRun(_ p: Params.Exec, maintenance: Bool = false) async throws -> Results.ExecRun {
         let job = try await startJob(p, maintenance: maintenance)
-        let deadline = ContinuousClock.now + .seconds(min(max(p.timeout ?? 30, 0), 50))
+        let cap: Double = maintenance ? 300 : 50
+        let deadline = ContinuousClock.now + .seconds(min(max(p.timeout ?? 30, 0), cap))
         // shortcut: polling every 25 ms, fine for a 50 s wait; use continuations if many runs wait at once.
         while !job.finished && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
         return .init(

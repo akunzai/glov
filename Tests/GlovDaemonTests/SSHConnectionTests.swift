@@ -26,7 +26,9 @@ import Testing
     @Test func qemuConnectsToTheForwardedPortAndNeedsOne() throws {
         #expect(try SSHConnection.route(config: config(.qemu, sshPort: 65230), glov: "/bin/glov") == .tcp(host: "127.0.0.1", port: 65230))
         #expect(throws: SSHConnection.Failure.noSSHPort(vm: "vm1")) { try SSHConnection.route(config: config(.qemu), glov: "/bin/glov") }
+        #expect("\(SSHConnection.Failure.noSSHPort(vm: "vm1"))".contains("vm configure vm1 --ssh"))
         #expect("\(SSHConnection.Failure.noSSHPort(vm: "vm1"))".contains("vm create --ssh"))
+        #expect("\(SSHConnection.Failure.noKey(vm: "vm1"))".contains("vm configure vm1 --ssh"))
     }
 
     @Test func vzGoesThroughGlovSSHRelayOverVsock() throws {

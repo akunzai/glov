@@ -254,4 +254,151 @@ import Testing
         #expect(commands.withLock { $0.count } == countBeforeResetReconnect + 1)
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript([]))
     }
+
+    @Test func portForwardsConfigureIncrementallyAndRejectConflicts() throws {
+        let win = VMConfig(name: "win", directory: "/vm/win", engine: .qemu, memory: "8G", firmwareCode: "/fw/code.fd", sshPort: 2222)
+        let lin = VMConfig(name: "lin", directory: "/vm/lin", engine: .vz, memory: "4G", firmwareCode: "", tpm: false)
+        let configurator = VMConfigurator()
+
+        #expect(throws: ProvisionError.self) {
+            try configurator.configure(lin, addForwards: [.init(host: 8080, guest: 80)])
+        }
+        #expect(throws: ProvisionError.self) {
+            try configurator.configure(win, addForwards: [.init(host: 2222, guest: 80)])
+        }
+        #expect(throws: ProvisionError.self) {
+            try configurator.configure(win, removeForwardHostPorts: [2222])
+        }
+        #expect(throws: ProvisionError.self) {
+            try configurator.configure(win, removeForwardHostPorts: [9999])
+        }
+
+        let added = try configurator.configure(win, addForwards: [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)])
+        #expect(added.portForwards == [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)])
+
+        // Adding the exact same mapping is idempotent.
+        let idempotent = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 80)])
+        #expect(idempotent.portForwards == added.portForwards)
+
+        // Same host port mapped to a different guest port fails.
+        #expect(throws: ProvisionError.self) {
+            try configurator.configure(added, addForwards: [.init(host: 8080, guest: 8080)])
+        }
+
+        // Removing and re-adding the same host port in one call works.
+        let replaced = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 8080)], removeForwardHostPorts: [8080])
+        #expect(replaced.portForwards == [.init(host: 8443, guest: 443), .init(host: 8080, guest: 8080)])
+    }
+
+    @Test func ensureSSHKeyCreatesPreservesAndRecoversPublicKey() throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let dir = home.directory(of: "win")
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+        let first = try WindowsProvisioner.ensureSSHKey(in: dir, vmName: "win")
+        #expect(first.created && first.publicKey.hasPrefix("ssh-ed25519 "))
+        let keyPath = WindowsProvisioner.privateKeyPath(dir)
+        #expect(try FileManager.default.attributesOfItem(atPath: keyPath)[.posixPermissions] as? Int == 0o600)
+
+        let second = try WindowsProvisioner.ensureSSHKey(in: dir, vmName: "win")
+        #expect(!second.created && second.publicKey == first.publicKey)
+
+        // Missing .pub is regenerated from the existing private key without replacing it.
+        let privateBefore = try Data(contentsOf: URL(fileURLWithPath: keyPath))
+        try FileManager.default.removeItem(atPath: keyPath + ".pub")
+        let recovered = try WindowsProvisioner.ensureSSHKey(in: dir, vmName: "win")
+        #expect(!recovered.created && recovered.publicKey.hasPrefix("ssh-ed25519 "))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: keyPath)) == privateBefore)
+        #expect(FileManager.default.fileExists(atPath: keyPath + ".pub"))
+    }
+
+    @Test func openSSHInstallCommandConfiguresProfileRunsScriptAndCleansUp() {
+        let cmd = WindowsAssets.openSSHInstallCommand(scriptPath: #"C:\Windows\Temp\s.ps1"#, publicKey: "ssh-ed25519 AAAAC3 user's@host\n")
+        #expect(cmd.contains("Set-NetConnectionProfile -NetworkCategory Private"))
+        #expect(cmd.contains("& 'C:\\Windows\\Temp\\s.ps1' -UseWin32OpenSSH -PublicKey 'ssh-ed25519 AAAAC3 user''s@host' -DisablePasswordAuth"))
+        #expect(cmd.contains("setup-openssh-server.ps1 exited $LASTEXITCODE"))
+        #expect(cmd.contains("finally { Remove-Item -Force -ErrorAction SilentlyContinue 'C:\\Windows\\Temp\\s.ps1' }"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func dispatcherConfiguresSSHOnStoppedAndRunningWindowsVMs() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let fw = home.path + "/code.fd"
+        FileManager.default.createFile(atPath: fw, contents: Data(count: 64))
+        try home.create(VMConfig(
+            name: "win", directory: home.directory(of: "win"), engine: .qemu, firmwareCode: fw,
+            portForwards: [.init(host: 8080, guest: 80)]))
+        try home.create(VMConfig(name: "installing", directory: home.directory(of: "installing"), engine: .qemu, firmwareCode: fw, install: .init(drives: [])))
+        try home.create(VMConfig(name: "lin", directory: home.directory(of: "lin"), engine: .vz, firmwareCode: "", tpm: false))
+
+        let dispatcher = Dispatcher(home: home)
+        func callSSH(_ vm: String, port: Int? = nil) async throws -> RPCResponse {
+            await dispatcher.handle(.init(id: 1, method: Method.vmSSH, params: try JSONValue(encoding: Params.SSH(vm: vm, port: port))))
+        }
+
+        #expect(try await callSSH("lin").error?.message.contains("QEMU (Windows)") == true)
+        #expect(try await callSSH("installing").error?.message.contains("unfinished Windows install") == true)
+        #expect(try await callSSH("win", port: 0).error?.message.contains("1-65535") == true)
+        #expect(try await callSSH("win", port: 8080).error?.message.contains("already forwarded") == true)
+
+        let stopped = try #require(try await callSSH("win").result?.decode(Results.SSH.self))
+        #expect(!stopped.applied && !stopped.restartRequired && (1024...65535).contains(stopped.port))
+        #expect(try home.loadConfig("win").sshPort == stopped.port)
+        #expect(FileManager.default.fileExists(atPath: stopped.keyPath))
+        #expect(FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(home.directory(of: "win"))))
+
+        // Re-running without --ssh-port keeps the assigned port and key.
+        let keyData = try Data(contentsOf: URL(fileURLWithPath: stopped.keyPath))
+        let again = try #require(try await callSSH("win").result?.decode(Results.SSH.self))
+        #expect(again.port == stopped.port && !again.applied && !again.restartRequired)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: again.keyPath)) == keyData)
+
+        // Running VM with GuestServiceFixture: failure keeps marker, reconnect syncs DNS before OpenSSH.
+        let f = try await GuestServiceFixture(running: true, pid: 555)
+        defer { f.cleanup() }
+        let commands = Mutex<[String]>([])
+        let sshExit = Mutex<Int>(1)
+        f.fake.script = { argv in
+            if argv.first == "powershell.exe", let cmd = argv.last {
+                commands.withLock { $0.append(cmd) }
+                if cmd.contains("glov-setup-openssh-server.ps1") {
+                    return [.exit(sshExit.withLock { $0 })]
+                }
+            }
+            return [.exit(0)]
+        }
+
+        let explicitPort = try WindowsProvisioner.freePort()
+        let failed = await f.failure(Method.vmSSH, ["vm": "win11", "port": .int(explicitPort)])
+        #expect(failed?.message.contains("saved SSH port \(explicitPort)") == true)
+        let sshMarker = VMConfigurator.pendingSSHSetupPath(f.config.directory)
+        #expect(FileManager.default.fileExists(atPath: sshMarker))
+
+        // Configure DNS as well, then allow SSH setup to succeed on reconnect.
+        try f.home.update("win11") { $0.dns = ["1.1.1.1"] }
+        sshExit.withLock { $0 = 0 }
+        commands.withLock { $0.removeAll() }
+        f.fake.dropConnection()
+        await eventually { !FileManager.default.fileExists(atPath: sshMarker) }
+        let ran = commands.withLock { $0 }
+        #expect(ran.count == 2)
+        #expect(ran[0].contains("Set-DnsClientServerAddress") && ran[1].contains("glov-setup-openssh-server.ps1"))
+        #expect(f.fake.files[WindowsAssets.tempOpenSSHScriptPath] == Data(WindowsAssets.vendoredOpenSSHScript.utf8))
+
+        // Calling vm.ssh again on the running VM reports restartRequired: true (running machine still has sshPort == nil).
+        let live = try await f.client.call(Method.vmSSH, Params.SSH(vm: "win11", port: explicitPort), as: Results.SSH.self)
+        #expect(live.applied && live.restartRequired && live.port == explicitPort)
+
+        // When the running machine already started with that sshPort, restartRequired is false.
+        let f2 = try await GuestServiceFixture(running: false)
+        defer { f2.cleanup() }
+        try f2.home.update("win11") { $0.sshPort = explicitPort }
+        let startedConfig = try f2.home.loadConfig("win11")
+        await f2.dispatcher.attachMachineForTesting(FixtureMachine(config: startedConfig, processID: 556))
+        f2.fake.script = { _ in [.exit(0)] }
+        let matched = try await f2.client.call(Method.vmSSH, Params.SSH(vm: "win11", port: explicitPort), as: Results.SSH.self)
+        #expect(matched.applied && !matched.restartRequired && matched.port == explicitPort)
+    }
 }

@@ -56,16 +56,24 @@ struct VMCommand: AsyncParsableCommand {
             try await report {
                 let info = try await daemonClient().call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self)
                 print(describe(info))
-                if let config = try? GlovHome.resolve().loadConfig(info.name), config.isolated {
-                    let egress = config.egress ?? .init()
-                    print("  egress: \(egress.open == true ? "open (any public host, through the proxy)" : "restricted (\(egress.allow.count) allowed)")")
-                }
-                if let dns = try? GlovHome.resolve().loadConfig(info.name).dns, !dns.isEmpty {
-                    print("  dns: \(dns.joined(separator: ", "))")
-                }
-                if let share = try? GlovHome.resolve().loadConfig(info.name).shares.first(where: { $0.name == HarnessSessions.shareName }) {
-                    let used = HarnessSessions.usage(share.hostPath)
-                    print("  conversation records: \(share.hostPath) (\(used.map { "\($0.files) files, \(HarnessCommand.Install.size($0.bytes))" } ?? "none yet"))")
+                if let config = try? GlovHome.resolve().loadConfig(info.name) {
+                    if config.isolated {
+                        let egress = config.egress ?? .init()
+                        print("  egress: \(egress.open == true ? "open (any public host, through the proxy)" : "restricted (\(egress.allow.count) allowed)")")
+                    }
+                    if config.engine == .qemu, let port = config.sshPort {
+                        print("  ssh: 127.0.0.1:\(port) (key: \(WindowsProvisioner.privateKeyPath(config.directory)))")
+                    }
+                    if config.engine == .qemu, !config.portForwards.isEmpty {
+                        print("  forwards: \(config.portForwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", "))")
+                    }
+                    if let dns = config.dns, !dns.isEmpty {
+                        print("  dns: \(dns.joined(separator: ", "))")
+                    }
+                    if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
+                        let used = HarnessSessions.usage(share.hostPath)
+                        print("  conversation records: \(share.hostPath) (\(used.map { "\($0.files) files, \(HarnessCommand.Install.size($0.bytes))" } ?? "none yet"))")
+                    }
                 }
             }
         }
@@ -73,7 +81,7 @@ struct VMCommand: AsyncParsableCommand {
 
     struct Configure: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows) or balloon device, or an isolated VM's egress mode.",
+            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, or enable SSH, guest DNS or egress mode.",
             aliases: ["config"])
         enum State: String, ExpressibleByArgument, CaseIterable { case on, off }
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -82,6 +90,14 @@ struct VMCommand: AsyncParsableCommand {
         @Option(help: "Disk size, e.g. 120G (grows the disk, never shrinks).") var diskSize: String?
         @Option(help: "QEMU (Windows): on gives the VM a virtio-balloon device for glov vm balloon (needs glov-qemu); off removes it. A live snapshot taken before the change is refused on revert until the setting is put back.")
         var balloon: State?
+        @Option(help: "QEMU (Windows), stopped: add a TCP port forward HOST:GUEST (repeatable).")
+        var forward: [String] = []
+        @Option(help: "QEMU (Windows), stopped: remove the port forward on host port HOST (repeatable).")
+        var removeForward: [Int] = []
+        @Flag(help: "QEMU (Windows), running or stopped: enable SSH, generate a key if missing, and install OpenSSH in the guest. Pass on its own.")
+        var ssh = false
+        @Option(help: "With --ssh: host port forwarded to guest port 22 (1-65535; default: existing sshPort or a free port).")
+        var sshPort: Int?
         @Option(help: "Isolated VM, running or not: open lets the guest reach any public host, still only through the egress proxy (secret substitution, repository checks and the egress log unchanged; private networks still need glov egress allow --private); restricted goes back to the allowlist. Applies to the next connection. Open gives up the allowlist's limit on where project data can go.")
         var egress: EgressModeOption?
         @Flag(help: "With --egress open: open a VM even though a harness of it holds a secret as a real value in tmpfs, which any host could then receive. Without a terminal this is the only way; with one, glov asks.")
@@ -90,14 +106,26 @@ struct VMCommand: AsyncParsableCommand {
         var dns: [String] = []
 
         func validate() throws {
-            if cpus == nil && memory == nil && diskSize == nil && balloon == nil && egress == nil && dns.isEmpty {
-                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --egress or --dns")
+            if sshPort != nil && !ssh { throw ValidationError("--ssh-port needs --ssh") }
+            let hasStoppedEdits = cpus != nil || memory != nil || diskSize != nil || balloon != nil || !forward.isEmpty || !removeForward.isEmpty
+            if !hasStoppedEdits && egress == nil && dns.isEmpty && !ssh {
+                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --egress, --dns or --ssh")
             }
-            if egress != nil, cpus != nil || memory != nil || diskSize != nil || balloon != nil || !dns.isEmpty {
+            if egress != nil, hasStoppedEdits || !dns.isEmpty || ssh {
                 throw ValidationError("pass --egress on its own: it applies to a running VM, the other options need it stopped")
             }
-            if !dns.isEmpty, cpus != nil || memory != nil || diskSize != nil || balloon != nil {
+            if !dns.isEmpty, hasStoppedEdits || ssh {
                 throw ValidationError("pass --dns on its own: it applies to a running or stopped Windows VM")
+            }
+            if ssh, hasStoppedEdits {
+                throw ValidationError("pass --ssh on its own: it applies to a running or stopped Windows VM")
+            }
+            if let sshPort, !(1...65535).contains(sshPort) { throw ValidationError("--ssh-port must be 1-65535") }
+            for spec in forward {
+                do { _ = try VMConfig.PortForward(spec: spec) } catch { throw ValidationError("\(error)") }
+            }
+            for port in removeForward where !(1...65535).contains(port) {
+                throw ValidationError("port must be 1-65535: \(port)")
             }
             if !dns.isEmpty {
                 do { _ = try VMConfig.parseDNS(dns, allowAuto: true) } catch { throw ValidationError("\(error)") }
@@ -126,10 +154,30 @@ struct VMCommand: AsyncParsableCommand {
                     print(r.servers.isEmpty ? "\(r.vm): DNS reset to DHCP (10.0.2.3)\(suffix)" : "\(r.vm): DNS set to \(r.servers.joined(separator: ", "))\(suffix)")
                     return
                 }
+                if ssh {
+                    let r = try await client.call(Method.vmSSH, Params.SSH(vm: vm, port: sshPort), as: Results.SSH.self)
+                    let note = switch (r.applied, r.restartRequired) {
+                    case (true, false): "OpenSSH configured in guest"
+                    case (true, true): "OpenSSH configured in guest (restart VM to apply port forward: glov vm reboot \(r.vm))"
+                    case (false, false): "OpenSSH will be installed on next Guest Service session"
+                    case (false, true): "restart VM to apply port forward and install OpenSSH (glov vm stop \(r.vm) && glov vm start \(r.vm))"
+                    }
+                    print("\(r.vm): SSH configured on 127.0.0.1:\(r.port) (key: \(r.keyPath)); \(note)")
+                    return
+                }
+                let addForwards = try forward.map { try VMConfig.PortForward(spec: $0) }
                 let info = try await client.call(
-                    Method.vmConfigure, Params.Configure(vm: vm, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon.map { $0 == .on }),
+                    Method.vmConfigure,
+                    Params.Configure(
+                        vm: vm, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon.map { $0 == .on },
+                        addForwards: addForwards.isEmpty ? nil : addForwards,
+                        removeForwards: removeForward.isEmpty ? nil : removeForward),
                     as: Results.VMInfo.self)
                 print(describe(info))
+                if !forward.isEmpty || !removeForward.isEmpty, let config = try? GlovHome.resolve().loadConfig(info.name) {
+                    let list = config.portForwards.isEmpty ? "none" : config.portForwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", ")
+                    print("  forwards: \(list)")
+                }
             }
         }
     }

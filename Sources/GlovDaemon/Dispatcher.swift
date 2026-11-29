@@ -114,7 +114,9 @@ public actor Dispatcher {
             let p = try params.decode(Params.Configure.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                try await self.configureVM(name, cpus: p.cpus, memory: p.memory, diskSize: p.diskSize, balloon: p.balloon, requireChange: true)
+                try await self.configureVM(
+                    name, cpus: p.cpus, memory: p.memory, diskSize: p.diskSize, balloon: p.balloon,
+                    addForwards: p.addForwards ?? [], removeForwards: p.removeForwards ?? [], requireChange: true)
                 return try JSONValue(encoding: await self.info(name))
             }
         case Method.vmDNS:
@@ -122,6 +124,12 @@ public actor Dispatcher {
             let name = try resolve(p.vm)
             return try await exclusive(name) {
                 try JSONValue(encoding: try await self.setDNS(name, servers: p.servers))
+            }
+        case Method.vmSSH:
+            let p = try params.decode(Params.SSH.self)
+            let name = try resolve(p.vm)
+            return try await exclusive(name) {
+                try JSONValue(encoding: try await self.configureSSH(name, port: p.port))
             }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
@@ -503,16 +511,18 @@ public actor Dispatcher {
     private func dropConsole(_ name: String) { consoles[name] = nil }
 
     private func configureVM(
-        _ name: String, cpus: Int?, memory: String?, diskSize: String?, balloon: Bool? = nil, requireChange: Bool
+        _ name: String, cpus: Int?, memory: String?, diskSize: String?, balloon: Bool? = nil,
+        addForwards: [VMConfig.PortForward] = [], removeForwards: [Int] = [], requireChange: Bool
     ) async throws {
         if let vm = machines[name], await vm.isRunning {
-            throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size or balloon")
+            throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size, balloon or port forwards")
         }
         let home = home
         try await Blocking.run {
             _ = try home.update(name) { config in
                 config = try VMConfigurator().configure(
-                    config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon, requireChange: requireChange)
+                    config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon,
+                    addForwards: addForwards, removeForwardHostPorts: removeForwards, requireChange: requireChange)
             }
         }
     }
@@ -540,6 +550,43 @@ public actor Dispatcher {
             return Results.DNS(vm: name, servers: canonical, applied: true)
         }
         return Results.DNS(vm: name, servers: canonical, applied: false)
+    }
+
+    private func configureSSH(_ name: String, port requestedPort: Int?) async throws -> Results.SSH {
+        let current = try home.loadConfig(name)
+        guard current.engine == .qemu else {
+            throw ProvisionError("--ssh is for QEMU (Windows) VMs; VZ VMs already support glov ssh over vsock")
+        }
+        guard current.install == nil else {
+            throw ProvisionError("VM \(name) has an unfinished Windows install")
+        }
+        if let requestedPort, !(1...65535).contains(requestedPort) {
+            throw ProvisionError("--ssh-port must be 1-65535")
+        }
+        let port = try requestedPort ?? current.sshPort ?? WindowsProvisioner.freePort()
+        if let clash = current.portForwards.first(where: { $0.host == port }) {
+            throw ProvisionError("host port \(port) is already forwarded to guest port \(clash.guest) on VM \(name); pick another --ssh-port or remove the forward first")
+        }
+        let home = home
+        try await Blocking.run {
+            _ = try WindowsProvisioner.ensureSSHKey(in: current.directory, vmName: name)
+            try home.update(name) { config in
+                config.sshPort = port
+                FileManager.default.createFile(
+                    atPath: VMConfigurator.pendingSSHSetupPath(config.directory), contents: Data(), attributes: [.posixPermissions: 0o600])
+            }
+        }
+        let runningMachine = machines[name]
+        let isRunning = if let runningMachine { await runningMachine.isRunning } else { false }
+        let restartRequired = isRunning && runningMachine?.config.sshPort != port
+        let keyPath = WindowsProvisioner.privateKeyPath(current.directory)
+        if let agent = agents[name], await agent.isReady {
+            if let problem = await agent.syncSSH() {
+                throw RPCError(code: RPCError.failed, message: "saved SSH port \(port), but \(problem); the next Guest Service session retries")
+            }
+            return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: true, restartRequired: restartRequired)
+        }
+        return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: false, restartRequired: restartRequired)
     }
 
     /// `vm.balloon`: fixes (with `size`) or hands to glovd (`auto`) how much memory a QEMU guest keeps through its

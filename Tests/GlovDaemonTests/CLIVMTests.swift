@@ -241,4 +241,22 @@ import Testing
             #expect(r.status != 0 && r.err.contains(expected), "\(args): \(r.err)")
         }
     }
+
+    @Test(.timeLimit(.minutes(1))) func configureValidatesSSHAndForwardOptions() async throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let badCases: [([String], String)] = [
+            (["vm", "configure", "win11", "--ssh-port", "2222"], "--ssh-port needs --ssh"),
+            (["vm", "configure", "win11", "--ssh", "--cpus", "4"], "pass --ssh on its own"),
+            (["vm", "configure", "win11", "--ssh", "--forward", "8080:80"], "pass --ssh on its own"),
+            (["vm", "configure", "win11", "--ssh", "--dns", "1.1.1.1"], "pass --dns on its own"),
+            (["vm", "configure", "win11", "--ssh", "--ssh-port", "70000"], "--ssh-port must be 1-65535"),
+            (["vm", "configure", "win11", "--forward", "bad"], "port forward must be HOST:GUEST"),
+            (["vm", "configure", "win11", "--remove-forward", "0"], "port must be 1-65535"),
+        ]
+        for (args, expected) in badCases {
+            let r = try await runglov(args, home: home)
+            #expect(r.status != 0 && r.err.contains(expected), "\(args): \(r.err)")
+        }
+    }
 }

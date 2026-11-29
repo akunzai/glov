@@ -17,6 +17,24 @@ public enum WindowsAssets {
     public static let setupFailedMarker = #"C:\glov-setup.failed"#
     /// Transcript written by `setup.ps1`.
     public static let setupLogPath = #"C:\glov-setup.log"#
+    /// Guest path where `vm configure --ssh` temporarily stages `setup-openssh-server.ps1`.
+    public static let tempOpenSSHScriptPath = #"C:\Windows\Temp\glov-setup-openssh-server.ps1"#
+    /// Vendored `setup-openssh-server.ps1` script for installing Win32-OpenSSH in a Windows guest.
+    public static var vendoredOpenSSHScript: String { openSSHScript }
+
+    /// PowerShell snippet that sets the network profile to Private, runs `setup-openssh-server.ps1` at `scriptPath`
+    /// for `publicKey`, checks `$LASTEXITCODE`, and removes the temporary script in `finally`.
+    public static func openSSHInstallCommand(scriptPath: String, publicKey: String) -> String {
+        let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "''")
+        let escapedKey = publicKey.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "'", with: "''")
+        return "$ErrorActionPreference = 'Stop'; "
+            + "try { "
+            + "Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private; "
+            + "$global:LASTEXITCODE = 0; "
+            + "& '\(escapedScript)' -UseWin32OpenSSH -PublicKey '\(escapedKey)' -DisablePasswordAuth; "
+            + "if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw \"setup-openssh-server.ps1 exited $LASTEXITCODE\" } "
+            + "} finally { Remove-Item -Force -ErrorAction SilentlyContinue '\(escapedScript)' }"
+    }
 
     /// The catalog's spelling of `edition` (case-insensitive); throws when `vm create` cannot install it.
     public static func edition(_ edition: String) throws -> String {
