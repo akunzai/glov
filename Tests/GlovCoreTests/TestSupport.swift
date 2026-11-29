@@ -1,6 +1,12 @@
 import Foundation
+import Synchronization
 
 @testable import GlovCore
+
+private struct LiveChild: Sendable {
+    var pid: Int32?
+    var ended = false
+}
 
 /// A short directory for unix sockets (macOS sun_path is 104 bytes); the default temp dirs are too long.
 func shortTempDir() throws -> String {
@@ -12,10 +18,30 @@ func shortTempDir() throws -> String {
 /// Runs `process` to its exit without holding a cooperative thread: Swift Testing runs every test on that pool, so a
 /// test blocked in `waitUntilExit` stalls the others (one thread under `LIBDISPATCH_COOPERATIVE_POOL_STRICT`).
 func runToExit(_ process: Process) async throws {
+    let live = Mutex(LiveChild())
     let (exited, exit) = AsyncStream<Void>.makeStream()
-    process.terminationHandler = { _ in exit.yield(); exit.finish() }
-    try process.run()
-    for await _ in exited {}
+    process.terminationHandler = { _ in
+        live.withLock {
+            $0.ended = true
+            $0.pid = nil
+        }
+        exit.yield()
+        exit.finish()
+    }
+    try await withTaskCancellationHandler {
+        try process.run()
+        let pid = process.processIdentifier
+        let cancelNow = live.withLock { state -> Bool in
+            if state.ended { return false }
+            state.pid = pid
+            return Task.isCancelled
+        }
+        if cancelNow { _ = kill(pid, SIGTERM) }
+        for await _ in exited {}
+        try Task.checkCancellation()
+    } onCancel: {
+        if let pid = live.withLock({ $0.pid }) { _ = kill(pid, SIGTERM) }
+    }
 }
 
 /// Environment that ignores the host's global and system git configuration so tests do not depend on `~/.gitconfig`.

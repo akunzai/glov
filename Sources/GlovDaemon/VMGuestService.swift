@@ -95,6 +95,8 @@ public actor VMGuestService {
     var syncProgress: [String: SyncStage] = [:]
     /// How often a sync asks the guest how its listing is going, and how long the listing may make no progress.
     var syncWatch = (interval: Duration.seconds(10), stall: Duration.seconds(120))
+    /// Timeout for a single `file.read` chunk request (`readChunk`); shortened in tests.
+    var fileReadTimeout: Duration = .seconds(30)
     /// Set when the guest was restored from a snapshot: its clock is from the past, so the next session starts with `time.sync`.
     private var syncTimeOnSession = false
     /// VZ shares: how each was mounted since the session began (`mountShares`).
@@ -197,6 +199,7 @@ public actor VMGuestService {
     public var isReady: Bool { get async { await channel.isReady } }
 
     func setSyncWatchForTesting(interval: Duration, stall: Duration) { syncWatch = (interval, stall) }
+    func setFileReadTimeoutForTesting(_ timeout: Duration) { fileReadTimeout = timeout }
 
     /// Whether `path` exists in the guest; false too when the Guest Service cannot answer.
     func guestFileExists(_ path: String) async -> Bool {

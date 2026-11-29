@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import GlovCore
+@testable import GlovDaemon
 @testable import GlovDaemonAPI
 
 /// Explicit permissions, so the result does not depend on the process-wide umask.
@@ -109,6 +110,8 @@ private func pattern(_ count: Int, seed: UInt8) -> Data { Data((0..<count).map {
     @Test(.timeLimit(.minutes(1))) func copyFromVMRetriesATimedOutChunk() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        await agent.setFileReadTimeoutForTesting(.seconds(1))
         let data = Data(repeating: 0x42, count: 600_000)
         f.fake.files["C:\\retry.bin"] = data
         f.fake.droppedFileReads = 1
@@ -123,6 +126,8 @@ private func pattern(_ count: Int, seed: UInt8) -> Data { Data((0..<count).map {
     @Test(.timeLimit(.minutes(2))) func copyFromVMStopsAfterTwoReadTimeouts() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        await agent.setFileReadTimeoutForTesting(.seconds(1))
         f.fake.files["C:\\timeout.bin"] = Data([0x42])
         f.fake.droppedFileReads = 2
         let dest = f.shared + "/timeout.bin"

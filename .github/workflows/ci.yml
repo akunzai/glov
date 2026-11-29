@@ -66,11 +66,27 @@ jobs:
   host:
     # QEMU integration tests remain a local check (docs/agents/verification.md).
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - id: swift
+        run: echo "version=$(swift --version | head -n 1 | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: .build
+          key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: |
+            swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift.outputs.version }}-
       - run: python3 -B -m unittest discover -s tools/tests -p 'test_*.py' -v
       - run: tools/verify.sh
+        env:
+          VERIFY_TEST_TIMEOUT: '300'
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verify-samples
+          path: .build/verify
+          if-no-files-found: ignore
 
   guest:
     needs: changes

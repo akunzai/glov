@@ -77,7 +77,7 @@ extension VMGuestService {
         var retried = false
         while true {
             do {
-                let r = try await channel.request("file.read", ["path": .string(path), "offset": .int(offset), "length": .int(Self.chunk)])
+                let r = try await channel.request("file.read", ["path": .string(path), "offset": .int(offset), "length": .int(Self.chunk)], timeout: fileReadTimeout)
                 guard case .string(let b64)? = r["data"], let data = Data(base64Encoded: b64) else {
                     throw GuestServiceError.protocolViolation("file.read returned no data")
                 }
