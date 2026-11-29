@@ -37,6 +37,23 @@ Commands:
                       to another local drive, and an upgrade without it
                       keeps the previous one
   host uninstall      Remove your glovd; VMs and data stay
+  host upgrade [--check] [--version TAG] [--force] [--dry-run] [--json] [--yes] [--no-install] [--cache DIR]
+                      Check GitHub Releases for a newer glov (alias: host
+                      update); --check only reports, exiting 0 either way
+                      (see update_available with --json). Otherwise it
+                      downloads the Windows archive, checks its SHA-256,
+                      unpacks it and runs its glov host install (not with
+                      --no-install), asking first on a console; elsewhere,
+                      or with --json, it needs --yes: glovd restarts,
+                      cutting off running exec jobs and share syncs; VMs
+                      keep running. It prints the
+                      elevated glov host install-broker to run when the
+                      release's glov-broker changed. --version installs
+                      that tag, --force the same version again, --dry-run
+                      shows the plan. Refused for a development build.
+                      Management commands also check once a day on a
+                      console and print a line when a release is newer;
+                      GLOV_SKIP_UPDATE_CHECK=1 mutes it
   vm create <vm> [--distro NAME] [--harness NAME]... [--no-sessions] [--egress open|restricted] [--cpus N] [--memory SIZE] [--disk-size SIZE]
                       Create an isolated Linux VM from the newest build of
                       ubuntu (26.04 LTS, the default) or debian (13)
@@ -379,6 +396,8 @@ type command struct {
 	forge      string
 	repos      []string
 	repoAction string
+	// upgrade is glov host upgrade's; cache is its --cache too.
+	upgrade upgradeOptions
 	// agent is glov claude's (codex's, agy's); egress and allowPlain are
 	// its --egress and --allow-plain-secrets for a new VM.
 	agent agentOptions
@@ -427,8 +446,11 @@ func parse(args []string) (command, error) {
 		}
 		return command{name: "mcp"}, nil
 	case "service":
+		if len(args) >= 2 && (args[1] == "upgrade" || args[1] == "update") {
+			return parseUpgrade(args[2:])
+		}
 		if len(args) < 2 || !slices.Contains([]string{"install", "uninstall", "install-broker", "uninstall-broker"}, args[1]) {
-			return command{}, usageError("usage: glov host install|uninstall|install-broker|uninstall-broker")
+			return command{}, usageError("usage: glov host install|uninstall|install-broker|uninstall-broker|upgrade")
 		}
 		cmd := command{name: "service " + args[1]}
 		if args[1] != "install" {
@@ -1160,6 +1182,44 @@ func parseHarness(args []string) (command, error) {
 	cmd.vm = rest[0]
 	if args[0] == "add" {
 		cmd.harnesses = []string{rest[1]}
+	}
+	return cmd, nil
+}
+
+// upgradeOptions are glov host upgrade's.
+type upgradeOptions struct {
+	check, force, dryRun, json, yes, noInstall bool
+	// version is --version: a release tag, v optional.
+	version string
+}
+
+func parseUpgrade(args []string) (command, error) {
+	const use = "usage: glov host upgrade [--check] [--version TAG] [--force] [--dry-run] [--json] [--yes] [--no-install] [--cache DIR]"
+	cmd := command{name: "service upgrade"}
+	o := &cmd.upgrade
+	rest, y := flag(args, "y")
+	rest, o.yes = flag(rest, "yes")
+	o.yes = o.yes || y
+	rest, o.check = flag(rest, "check")
+	rest, o.force = flag(rest, "force")
+	rest, o.dryRun = flag(rest, "dry-run")
+	rest, o.json = flag(rest, "json")
+	rest, o.noInstall = flag(rest, "no-install")
+	pos, err := options(rest, map[string]func(string) error{
+		"version": func(v string) error { o.version = v; return nil },
+		"cache":   func(v string) error { cmd.cache = v; return nil },
+	})
+	if err != nil {
+		return command{}, usageError(err.Error() + "; " + use)
+	}
+	if len(pos) > 0 {
+		return command{}, usageError(use)
+	}
+	if o.check && (o.force || o.dryRun || o.noInstall || cmd.cache != "") {
+		return command{}, usageError("--check only reports: it takes --version and --json")
+	}
+	if o.noInstall && cmd.cache != "" {
+		return command{}, usageError("--cache goes to glov host install, which --no-install skips")
 	}
 	return cmd, nil
 }

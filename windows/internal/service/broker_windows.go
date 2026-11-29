@@ -84,7 +84,7 @@ func InstallBroker(srcDir string, out io.Writer) error {
 			return err
 		}
 	}
-	if err := copyBinaries(srcDir, BrokerInstallDir(), []string{"glov-broker.exe"}); err != nil {
+	if err := copyBinaries(srcDir, BrokerInstallDir(), []string{BrokerBinary}); err != nil {
 		if existing {
 			if serr := s.Start(); serr != nil {
 				return fmt.Errorf("%w; glov-broker did not start again either: %v", err, serr)
@@ -99,7 +99,7 @@ func InstallBroker(srcDir string, out io.Writer) error {
 	// Exists after a previous install; anything else shows when it is used.
 	_ = eventlog.InstallAsEventCreate(BrokerName, eventlog.Error|eventlog.Warning|eventlog.Info)
 
-	exe := filepath.Join(BrokerInstallDir(), "glov-broker.exe")
+	exe := filepath.Join(BrokerInstallDir(), BrokerBinary)
 	if existing {
 		cfg, err := s.Config()
 		if err != nil {

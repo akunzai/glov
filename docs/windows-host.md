@@ -55,10 +55,27 @@ Then, back in the normal PowerShell:
 & $glov host install
 ```
 
-To upgrade, run the same steps with the newer release, skipping `host install-broker` unless the release notes say
-glov-broker changed. Name a tag
-(`gh release download v0.2.0 -R akunzai/glov ...`) to pick a release other than the latest. The download folder
-can be deleted afterwards: `glov host install` copies what it needs.
+To upgrade, in a normal PowerShell:
+
+```powershell
+glov host upgrade --check   # ask GitHub Releases, change nothing
+glov host upgrade           # download, check the SHA-256, unpack, and run its glov host install
+```
+
+`glov host upgrade` fetches releases over HTTPS without `gh` (`GITHUB_TOKEN` or `GH_TOKEN`, if set, goes only to
+`api.github.com`, never to the asset downloads). On a console it asks first, and elsewhere (a script, an agent, `--json`) it
+refuses without `--yes`: glovd restarts, which cuts off running `exec` jobs and share syncs, while VMs keep running. `--version <tag>` picks another release, `--dry-run` shows the
+plan, `--json` prints the result for scripts (`--check` exits 0 either way; read `update_available`), and
+`--no-install` only unpacks the release and prints where. glov-broker needs elevation, so the upgrade never replaces
+it: when the release's `glov-broker.exe` differs from the installed one, it prints the `host install-broker` command
+to run from an elevated PowerShell. A development build (`dev`, `-dirty`, or run from `.build`) is never replaced;
+`mise run windows:install` installs those. Management commands also check at most once a day on a console and print
+one line to stderr when a newer release exists; `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
+
+You can also upgrade by hand: run the steps above with the newer release, skipping `host install-broker` unless the
+release notes say glov-broker changed. Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a
+release other than the latest. The download folder can be deleted afterwards: `glov host install` copies what it
+needs, `glov-broker.exe` included, so the installed `glov host install-broker` works later.
 
 glov runs in two parts:
 
