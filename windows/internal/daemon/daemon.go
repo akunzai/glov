@@ -47,7 +47,8 @@ type Daemon struct {
 	Provision func(ctx context.Context, vm provision.VM, progress func(string)) error
 	// ResizeDisk grows a stopped VM's disk to size bytes.
 	ResizeDisk func(disk string, size uint64) error
-	// MergeDisk writes a differencing disk into its parent (a template).
+	// MergeDisk writes a differencing disk into its parent (a template or
+	// a snapshot).
 	MergeDisk func(child string) error
 	// VMs runs VMs.
 	VMs Runner
@@ -198,6 +199,18 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 	})
 	s.Handle(api.MethodVMFreeze, func(p api.VMParams) (api.VMInfo, error) {
 		return d.freeze(caller, p)
+	})
+	s.Handle(api.MethodSnapshotList, func(p api.VMParams) (api.SnapshotList, error) {
+		return d.snapshotListVM(caller, p)
+	})
+	s.Handle(api.MethodSnapshotCreate, func(p api.SnapshotParams) (api.SnapshotList, error) {
+		return d.snapshotCreate(caller, p)
+	})
+	s.Handle(api.MethodSnapshotRevert, func(p api.SnapshotParams) (api.VMInfo, error) {
+		return d.snapshotRevert(caller, p)
+	})
+	s.Handle(api.MethodSnapshotDelete, func(p api.SnapshotParams) (api.SnapshotList, error) {
+		return d.snapshotDelete(caller, p)
 	})
 	s.Handle(api.MethodVMHarnessAdd, func(p api.HarnessAddParams) (api.HarnessAdded, error) {
 		return d.harnessAdd(caller, p)

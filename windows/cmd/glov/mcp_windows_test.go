@@ -102,7 +102,7 @@ func TestMCPListsTheToolsThisEditionHas(t *testing.T) {
 	}
 	slices.Sort(names)
 	want := []string{"copy_from_vm", "copy_to_vm", "egress_allow", "egress_list", "egress_log", "egress_remove",
-		"exec", "exec_kill", "exec_read", "exec_start", "file_read", "file_write", "share_sync", "vm_configure", "vm_list", "vm_reboot", "vm_start", "vm_status", "vm_stop", "vm_wait"}
+		"exec", "exec_kill", "exec_read", "exec_start", "file_read", "file_write", "share_sync", "snapshot_create", "snapshot_delete", "snapshot_list", "snapshot_revert", "vm_configure", "vm_list", "vm_reboot", "vm_start", "vm_status", "vm_stop", "vm_wait"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}

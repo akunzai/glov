@@ -317,6 +317,30 @@ func run(cmd command) error {
 		}
 	case "trust list", "trust add", "trust remove":
 		return runTrust(ctx, c, cmd)
+	case "snapshot list", "snapshot create", "snapshot delete":
+		method := map[string]string{"snapshot list": api.MethodSnapshotList, "snapshot create": api.MethodSnapshotCreate, "snapshot delete": api.MethodSnapshotDelete}[cmd.name]
+		var params any = api.VMParams{VM: cmd.vm}
+		if cmd.name != "snapshot list" {
+			params = api.SnapshotParams{VM: cmd.vm, Name: cmd.names[0]}
+		}
+		var l api.SnapshotList
+		if err := call(ctx, c, method, params, &l); err != nil {
+			return err
+		}
+		switch cmd.name {
+		case "snapshot create":
+			fmt.Println("created snapshot", cmd.names[0])
+		case "snapshot delete":
+			fmt.Println("deleted snapshot", cmd.names[0])
+		default:
+			fmt.Println(l.Describe())
+		}
+	case "snapshot revert":
+		var vm api.VMInfo
+		if err := call(ctx, c, api.MethodSnapshotRevert, api.SnapshotParams{VM: cmd.vm, Name: cmd.names[0]}, &vm); err != nil {
+			return err
+		}
+		fmt.Println(vm.Describe())
 	default:
 		return fmt.Errorf("unhandled command %q", cmd.name)
 	}
@@ -329,7 +353,7 @@ const createWaitTimeout = 900
 
 // longCommands run without glov's 30 s limit.
 var longCommands = map[string]bool{"agent": true, "vm land": true, "vm create": true, "vm console": true, "vm stop": true, "vm reboot": true, "vm wait": true, "exec": true, "cp": true, "ssh": true, "share sync": true, "share status": true,
-	"guest update": true, "stats": true, "harness install": true, "harness add": true,
+	"guest update": true, "stats": true, "snapshot delete": true, "harness install": true, "harness add": true,
 	// A browser or device-code sign-in in the guest takes as long as the user does.
 	"secret login": true, "secret logout": true}
 

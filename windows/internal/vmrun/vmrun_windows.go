@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -134,7 +135,7 @@ func (m *Manager) Start(spec Spec) error {
 	// glovd may have reset the data directory's ACLs since, so grant
 	// again on every start. The grant is glovd's, made as the user, so it
 	// reaches only files the user may change.
-	for _, p := range []string{spec.Disk, spec.Template, spec.BaseDisk} {
+	for _, p := range slices.Concat([]string{spec.Disk}, spec.Snapshots, []string{spec.Template, spec.BaseDisk}) {
 		if p == "" {
 			continue
 		}

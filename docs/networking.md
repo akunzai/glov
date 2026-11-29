@@ -112,8 +112,10 @@ turns cloud-init off, so later boots do not wait for a network. What differs:
   `glov vm create <vm> --harness claude` (repeatable; also `codex`, `antigravity`) writes the
   placeholders and prints the secrets each harness needs, then `glov vm harness install <vm>`. The provisioning
   script creates the user `glov` (no password, sudo without one), writes the profiles' environment and files, and
-  signs that user in on `tty1`; the serial console `ttyS0` stays a plain login prompt. There are no snapshots: `glov
-  vm harness install` freezes the VM as a template instead ([below](#harness-template-and-tasks-on-a-windows-host)).
+  signs that user in on `tty1`; the serial console `ttyS0` stays a plain login prompt. `glov vm harness install`
+  freezes the VM as a template ([below](#harness-template-and-tasks-on-a-windows-host)); `glov snapshot create` of
+  the stopped VM adds named disk-only snapshots on top of it, each with its egress settings, which `glov snapshot
+  revert` restores as `glov vm reset` restores the template's.
 
 ### Harness template and tasks on a Windows host
 

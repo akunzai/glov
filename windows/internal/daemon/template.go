@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -66,6 +67,14 @@ func (d *Daemon) freeze(caller string, p api.VMParams) (api.VMInfo, error) {
 		return api.VMInfo{}, err
 	}
 	defer unlock()
+	if len(r.Snapshots) > 0 {
+		// Freezing merges the disk into its parent, which may be a snapshot.
+		names := make([]string, len(r.Snapshots))
+		for i, sn := range r.Snapshots {
+			names[i] = sn.Name
+		}
+		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s has snapshots (%s): glov snapshot delete them before glov vm harness install", r.Name, strings.Join(names, ", "))
+	}
 	if r.Project != nil {
 		// Its work is on the disk: a reset would lose it.
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is the VM of %s, which is never frozen", r.Name, r.Project.Path)
@@ -124,30 +133,54 @@ func (d *Daemon) reset(caller string, p api.VMParams) (api.VMInfo, error) {
 		return api.VMInfo{}, err
 	}
 	r.Disk++
-	e := cloneEgress(&r.Template.Egress)
-	// A secret revoked since the freeze stays revoked.
-	var current []string
-	if r.Egress != nil {
-		current = r.Egress.Secrets
+	r.Head = ""
+	e := restoredEgress(r.Name, r.Template.Egress, r.Egress)
+	r.Egress = &e
+	if err := d.Store.Save(r); err != nil {
+		return api.VMInfo{}, err
 	}
-	e.Secrets = slices.DeleteFunc(e.Secrets, func(n string) bool { return !slices.Contains(current, n) })
+	slog.Info("VM reset to its template", "vm", r.Name)
+	return d.info(r), nil
+}
+
+// newChild replaces disk with an empty differencing disk on template.
+func (d *Daemon) newChild(disk, template string, size uint64) error {
+	if err := os.Remove(disk); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := d.NewDisk(disk, template, size); err != nil {
+		return fmt.Errorf("start a disk on the template: %w (the VM has no disk until glov vm reset succeeds)", err)
+	}
+	return nil
+}
+
+// restoredEgress is the egress settings saved with a template or snapshot,
+// as reverting to it restores them: the restrictions made since stay.
+func restoredEgress(vm string, saved store.Egress, current *store.Egress) store.Egress {
+	e := cloneEgress(&saved)
+	// A secret revoked since it was saved stays revoked.
+	var granted []string
+	if current != nil {
+		granted = current.Secrets
+	}
+	e.Secrets = slices.DeleteFunc(e.Secrets, func(n string) bool { return !slices.Contains(granted, n) })
 	if len(e.Secrets) == 0 {
 		e.Secrets = nil
 	}
 	// Likewise a VM restricted since stays restricted, and a tmpfs secret
 	// the owner no longer lets it hold while open stays withheld.
-	e.Open = e.Open && r.Egress != nil && r.Egress.Open
+	e.Open = e.Open && current != nil && current.Open
 	if !e.Open {
 		e.PlainSecrets = nil
 	}
-	// A certificate removed since stays removed: the template disk still
+	// A certificate removed since stays removed: the saved disk still
 	// holds it, and the next trust sync takes it out of the guest.
 	// A repository removed since stays out of reach too.
 	var trusted []egress.Trust
 	var repos []string
-	if r.Egress != nil {
-		e.PlainSecrets = slices.DeleteFunc(e.PlainSecrets, func(n string) bool { return !slices.Contains(r.Egress.PlainSecrets, n) })
-		trusted, repos = r.Egress.Trust, r.Egress.Repos
+	if current != nil {
+		e.PlainSecrets = slices.DeleteFunc(e.PlainSecrets, func(n string) bool { return !slices.Contains(current.PlainSecrets, n) })
+		trusted, repos = current.Trust, current.Repos
 	}
 	e.Trust = slices.DeleteFunc(e.Trust, func(t egress.Trust) bool { return !slices.Contains(trusted, t) })
 	if len(e.Trust) == 0 {
@@ -166,16 +199,16 @@ func (d *Daemon) reset(caller string, p api.VMParams) (api.VMInfo, error) {
 	// frozen before a logout does not undo it. The guest is switched to
 	// match at its next Guest Service session.
 	e.Subscriptions = nil
-	if r.Egress != nil {
-		e.Subscriptions = slices.Clone(r.Egress.Subscriptions)
+	if current != nil {
+		e.Subscriptions = slices.Clone(current.Subscriptions)
 	}
 	for _, h := range e.Subscriptions {
 		prof, err := namedProfile(h)
 		if err != nil || prof.Subscription == nil {
 			continue
 		}
-		for _, n := range subscriptionNames(r.Name, prof) {
-			if slices.Contains(current, n) && !slices.Contains(e.Secrets, n) {
+		for _, n := range subscriptionNames(vm, prof) {
+			if slices.Contains(granted, n) && !slices.Contains(e.Secrets, n) {
 				e.Secrets = append(e.Secrets, n)
 			}
 		}
@@ -185,21 +218,5 @@ func (d *Daemon) reset(caller string, p api.VMParams) (api.VMInfo, error) {
 			}
 		}
 	}
-	r.Egress = &e
-	if err := d.Store.Save(r); err != nil {
-		return api.VMInfo{}, err
-	}
-	slog.Info("VM reset to its template", "vm", r.Name)
-	return d.info(r), nil
-}
-
-// newChild replaces disk with an empty differencing disk on template.
-func (d *Daemon) newChild(disk, template string, size uint64) error {
-	if err := os.Remove(disk); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := d.NewDisk(disk, template, size); err != nil {
-		return fmt.Errorf("start a disk on the template: %w (the VM has no disk until glov vm reset succeeds)", err)
-	}
-	return nil
+	return e
 }

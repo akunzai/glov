@@ -71,6 +71,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 			d.syncHarnessMode(owner, name, false)
 		}
 	}
+	s.Snapshots = d.chain(r)
 	if r.Template != nil {
 		s.Template = filepath.Join(dir, TemplateFile)
 	}
