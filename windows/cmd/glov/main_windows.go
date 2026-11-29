@@ -47,7 +47,7 @@ func daemonVersion() error {
 func main() {
 	cmd, err := parse(os.Args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "glov: %v\n\n%s", err, usage)
+		fmt.Fprintf(os.Stderr, "glov: %v\n%s", err, usageHint(os.Args[1:], err))
 		os.Exit(exitUsage)
 	}
 	notice := startNotice(os.Args[1:])
@@ -64,7 +64,11 @@ func main() {
 func run(cmd command) error {
 	switch cmd.name {
 	case "help":
-		fmt.Print(usage)
+		page := ""
+		if len(cmd.names) > 0 {
+			page = cmd.names[0]
+		}
+		fmt.Print(helpPage(page))
 		return nil
 	case "version":
 		fmt.Printf("glov %s (protocol %d)\n", version, api.ProtocolVersion)

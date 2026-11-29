@@ -133,7 +133,8 @@ glov exec ubuntu -- uname -a
 claude mcp add glov -- glov mcp           # or point any MCP client at `glov mcp`
 ```
 
-`--no-start` leaves the new VM stopped. `glov help` lists the commands. `glov guide` prints the agent skill, which covers the Windows edition's pitfalls.
+`--no-start` leaves the new VM stopped. `glov help` lists the command groups and common commands; `glov help <group>` lists a group's commands and
+`glov help <group> <command>` shows one command's options, as does `--help` after it. `glov guide` prints the agent skill, which covers the Windows edition's pitfalls.
 
 ## Shares
 
