@@ -71,7 +71,12 @@ func (stubRunner) Usage(string) (vmrun.Usage, error) { return vmrun.Usage{}, vmr
 // <data>\sessions\<vm>, and returns an RPC client, home directory, and image cache directory.
 func projectDaemon(t *testing.T) (*rpc.Client, string, string) {
 	t.Helper()
-	local := t.TempDir()
+	// Canonicalize TempDir so 8.3 short paths (such as RUNNER~1 on GitHub Actions)
+	// match the canonical paths share.Check compares against glovd's data directory.
+	local, err := share.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("LOCALAPPDATA", local)
 	t.Setenv("GLOV_HOME", "")
 
