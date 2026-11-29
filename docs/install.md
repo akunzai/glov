@@ -29,7 +29,8 @@ Linux guests need no manual download either: `glov vm create --engine vz` fetche
 ## Install a release
 
 Each release has a macOS arm64 archive with `glov`, `glovd`, `glov-image` and the Guest Services, and its SHA-256
-file (the Windows x64 archive is in [Windows host](windows-host.md#install-a-release)). Unpack it under your home folder and install the daemon; nothing here asks for `sudo`:
+file (the Windows x64 archive is in [Windows host](windows-host.md#install-a-release)). Unpack it under your home folder and install the daemon; nothing here asks for `sudo`. `~/.local/bin` must be on your
+`PATH`:
 
 ```sh
 cd "$(mktemp -d)"
@@ -37,15 +38,16 @@ gh release download -R akunzai/glov -p 'glov-*-macos-arm64.tar.gz*'
 shasum -a 256 -c glov-*-macos-arm64.tar.gz.sha256
 mkdir -p ~/.local/opt/glov ~/.local/bin
 tar -xzf glov-*-macos-arm64.tar.gz -C ~/.local/opt/glov --strip-components 1
-ln -sf ~/.local/opt/glov/glov ~/.local/bin/glov   # ~/.local/bin must be on PATH
+ln -sf ~/.local/opt/glov/glov ~/.local/bin/glov
 glov host install
 ```
 
-To upgrade an existing release installation, run:
+To upgrade an existing release installation, check GitHub Releases without changing anything, then upgrade. The
+upgrade verifies SHA-256, swaps `~/.local/opt/glov` and runs `glov host install`:
 
 ```sh
-glov host upgrade --check   # check GitHub Releases without changing anything
-glov host upgrade           # verify SHA-256, swap ~/.local/opt/glov, and run glov host install
+glov host upgrade --check
+glov host upgrade
 ```
 
 `glov host upgrade` fetches releases over HTTPS without requiring `gh` (if `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent only to `api.github.com` metadata requests, never to asset downloads), asks once before interrupting running Linux VMs or jobs, and passes `--version <tag>` when you want a specific release. Management commands also check at most once every 24 hours on an interactive terminal and print a one-line notice to stderr when a newer release exists (set `GLOV_SKIP_UPDATE_CHECK=1` to mute it).
@@ -67,25 +69,29 @@ tools/build.sh
 The build includes Windows and Linux arm64 Guest Services, with version and SHA-256 manifests, next to the host binaries. Python 3 writes the manifests. Use `tools/build.sh debug` for a debug build; plain `swift build` only builds the host, without the Guest Services or `glov-image`, which Linux guests need. `tools/package.sh` builds the release archive and its SHA-256 file into `.build/dist/`, as the release workflow does for a `v<VERSION>` tag.
 
 Both builds produce `glov` next to `glovd`. The examples below assume `glov` is on your `PATH`.
-A symbolic link keeps it pointing at the latest build (it replaces the link to a release, if any):
+A symbolic link keeps it pointing at the latest build (it replaces the link to a release, if any); `~/.local/bin` must
+be on your `PATH`:
 
 ```sh
-mkdir -p ~/.local/bin && ln -sf "$PWD/.build/release/glov" ~/.local/bin/glov   # ~/.local/bin must be on PATH
+mkdir -p ~/.local/bin && ln -sf "$PWD/.build/release/glov" ~/.local/bin/glov
 ```
 
-The `vm`, `share` and `snapshot` commands accept `ls` for `list` and `rm` for `delete`/`remove`:
+The `vm`, `share` and `snapshot` commands accept `ls` for `list` and `rm` for `delete`/`remove`; `vm rm` asks for
+confirmation, just like `vm delete`:
 
 ```sh
 glov vm ls
 glov share ls win11
 glov snapshot ls win11
-glov vm rm win11  # asks for confirmation, just like vm delete
+glov vm rm win11
 ```
 
 ## Run the daemon
 
+`glov host install` installs a LaunchAgent that starts `glovd` now and at login:
+
 ```sh
-glov host install     # LaunchAgent: starts glovd now and at login
+glov host install
 glov vm list
 ```
 
