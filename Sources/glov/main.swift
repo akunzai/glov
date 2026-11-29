@@ -18,8 +18,26 @@ if let word = arguments.first, ProjectAgent.harness(for: word) != nil,
 if arguments.first == "view" {
     View.main(Array(arguments.dropFirst()))
 } else {
+    let notice: Task<String?, Never>? = {
+        guard remoteDaemon == nil else { return nil }
+        let version = GlovVersion.string
+        let exePath = UpgradeCommand.resolvedExecutablePath()
+        let env = ProcessInfo.processInfo.environment
+        guard UpdateCheck.shouldRunNotice(
+            arguments: arguments, environment: env, isStderrTTY: isatty(STDERR_FILENO) == 1, version: version, executablePath: exePath)
+        else { return nil }
+        let layout = SelfUpgrade.classifyInstall(executablePath: exePath, version: version)
+        let statePath = UpdateCheck.statePath(environment: env)
+        let fetcher = SelfUpgrade.GitHubReleaseFetcher(userAgent: "glov/\(version)", environment: env)
+        return Task {
+            await UpdateCheck.checkNotice(currentVersion: version, layout: layout, statePath: statePath, fetcher: fetcher)
+        }
+    }()
     Task {
         await Glov.main(arguments)  // exits the process itself on failure or --help
+        if let line = await notice?.value {
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
         exit(0)
     }
     dispatchMain()

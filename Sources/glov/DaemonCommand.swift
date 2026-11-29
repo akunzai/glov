@@ -5,8 +5,8 @@ import GlovDaemonAPI
 
 struct DaemonCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "host", abstract: "Set up this Mac: install or remove the glovd LaunchAgent, build Windows install media.",
-        subcommands: [Install.self, Uninstall.self, MediaCommand.self])
+        commandName: "host", abstract: "Set up this Mac: install, upgrade or remove the glovd LaunchAgent, build Windows install media.",
+        subcommands: [Install.self, Uninstall.self, UpgradeCommand.self, MediaCommand.self])
 
     struct Install: AsyncParsableCommand {
         static let configuration = CommandConfiguration(

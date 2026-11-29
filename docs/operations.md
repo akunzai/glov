@@ -13,7 +13,7 @@ glov vm guest update win11 --force # allow interruption of running managed jobs
 ```
 
 The target is the build shipped with the running daemon, not the newest online release. After rebuilding, run
-`glov host install` again to refresh that distribution. Missing bundles, stopped VMs and unavailable Guest Services produce an
+`glov host install` again to refresh that distribution, or run `glov host upgrade` on a release installation ([Install a release](install.md#install-a-release)). Missing bundles, stopped VMs and unavailable Guest Services produce an
 `unknown` result, never `up-to-date`. Checks do not copy or run the target binary in the guest.
 
 Updates require a running VM and a ready Guest Service. Running managed jobs block an update and their IDs are listed; wait for them,
