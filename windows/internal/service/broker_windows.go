@@ -23,7 +23,7 @@ import (
 )
 
 // BrokerName is glov-broker's service name, also its event log source.
-const BrokerName = "glov-broker"
+const BrokerName = broker.ServiceName
 
 // LegacyName is the LocalSystem glovd service earlier builds installed,
 // which install-broker removes.
@@ -48,9 +48,7 @@ func BrokerInstallDir() string { return filepath.Join(programFilesGlov(), "broke
 
 // BrokerDataDir holds the broker's VM ID owners and its log; only SYSTEM
 // and administrators can open it.
-func BrokerDataDir() string {
-	return filepath.Join(knownFolder(windows.FOLDERID_ProgramData, "ProgramData"), "glov-broker")
-}
+func BrokerDataDir() string { return broker.DataDir() }
 
 // legacyDataDir is where the legacy glovd kept its VMs.
 func legacyDataDir() string {

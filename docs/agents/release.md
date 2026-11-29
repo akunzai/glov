@@ -17,13 +17,17 @@ The notes start with an **Upgrade** section that a user can follow without readi
 
 - The exact commands for macOS and Windows, with the tag named (`gh release download v<VERSION> ...`), or
   `glov host upgrade` when the previous release already has it.
-- Whether glov-broker changed. When it did, the elevated `glov host install-broker` step; when it did not, say
-  `glov host install` alone is enough. To tell, diff what the broker is built from against the previous tag:
+- Whether glov-broker changed, and whether an elevated `glov host install-broker` step is **not needed**, **optional**
+  (non-breaking `broker.Revision` bump; existing broker still works), or **required** (`broker.MinProtocol` increased).
+  `cmd/glov-broker` is decoupled to its narrow packages (`broker`, `hcs`, `rpc`, `winsec`, `proto`), so diff its
+  dependencies and check `windows/internal/broker/protocol.go`:
 
   ```sh
   GOOS=windows GOARCH=amd64 go -C windows list -deps -f '{{.Dir}}' ./cmd/glov-broker | grep "$PWD/" \
     | sed "s#$PWD/##" | xargs git diff --stat v<PREVIOUS> HEAD -- windows/go.mod windows/go.sum
   ```
+
+  When glov-broker did not change functionally, say `glov host install` alone is enough.
 
 - `glov vm guest update <vm>` when the Guest Service changed.
 

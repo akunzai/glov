@@ -29,10 +29,9 @@ type Client struct {
 	Broker Hello
 }
 
-// Dial connects to the broker at impersonation level, which it needs to
-// open the caller's disks as the caller, refuses a pipe LocalSystem does
-// not own, and checks the broker's protocol.
-func Dial(ctx context.Context) (*Client, error) {
+// dialRaw connects to the broker pipe, verifies LocalSystem owns it, and
+// exchanges Hello without enforcing MinProtocol.
+func dialRaw(ctx context.Context) (*Client, error) {
 	c, err := winio.DialPipeAccessImpLevel(ctx, PipeName, windows.GENERIC_READ|windows.GENERIC_WRITE, winio.PipeImpLevelImpersonation)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, winio.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
@@ -49,9 +48,32 @@ func Dial(ctx context.Context) (*Client, error) {
 		return nil, err
 	}
 	cl := &Client{rpc: rpc.New(c, nil)}
-	if err := cl.rpc.Call(ctx, MethodHello, Hello{Protocol: Protocol}, &cl.Broker); err != nil {
+	if err := cl.rpc.Call(ctx, MethodHello, Hello{Protocol: Protocol, Revision: Revision}, &cl.Broker); err != nil {
 		cl.Close()
 		return nil, fmt.Errorf("glov-broker: %w", err)
+	}
+	return cl, nil
+}
+
+// Probe asks the running broker for its Hello metadata without enforcing
+// MinProtocol, so glov host upgrade can inspect an older running broker.
+func Probe(ctx context.Context) (Hello, error) {
+	cl, err := dialRaw(ctx)
+	if err != nil {
+		return Hello{}, err
+	}
+	h := cl.Broker
+	cl.Close()
+	return h, nil
+}
+
+// Dial connects to the broker at impersonation level, which it needs to
+// open the caller's disks as the caller, refuses a pipe LocalSystem does
+// not own, and checks the broker's protocol.
+func Dial(ctx context.Context) (*Client, error) {
+	cl, err := dialRaw(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if cl.Broker.Protocol < MinProtocol {
 		cl.Close()

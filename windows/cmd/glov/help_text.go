@@ -31,9 +31,10 @@ unpacks it and runs its glov host install (not with
 --no-install), asking first on a console; elsewhere,
 or with --json, it needs --yes: glovd restarts,
 cutting off running exec jobs and share syncs; VMs
-keep running. It prints the
-elevated glov host install-broker to run when the
-release's glov-broker changed. --version installs
+keep running. Routine upgrades need no elevation; it
+prints an optional or required elevated glov host
+install-broker only when glov-broker is missing or its
+protocol or revision changed. --version installs
 that tag, --force the same version again, --dry-run
 shows the plan. Refused for a development build.
 Management commands also check once a day on a

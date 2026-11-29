@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/service"
 	"github.com/akunzai/glov/windows/internal/upgrade"
 	"github.com/akunzai/glov/windows/internal/winsec"
@@ -145,9 +146,9 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 		return err
 	}
 	os.Remove(archive)
-	newBroker := filepath.Join(stage, "glov-broker.exe")
-	installed := filepath.Join(service.BrokerInstallDir(), "glov-broker.exe")
-	chk.BrokerChanged = !sameContent(newBroker, installed)
+	newBroker := filepath.Join(stage, service.BrokerBinary)
+	bs := checkBrokerUpdate(ctx, newBroker)
+	chk.BrokerUpdate, chk.BrokerUpdateReason = bs.Update, bs.Reason
 
 	if o.noInstall {
 		keep = true
@@ -157,8 +158,8 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 			return printJSON(chk)
 		}
 		fmt.Printf("unpacked glov %s in %s; install it with:\n  & '%s' host install%s\n", chk.LatestTag, stage, filepath.Join(stage, "glov.exe"), cacheArg(cache))
-		if chk.BrokerChanged {
-			fmt.Printf("and, as its glov-broker differs from the installed one, from an elevated PowerShell:\n  & '%s' host install-broker\n", filepath.Join(stage, "glov.exe"))
+		if note := upgrade.FormatBrokerNotice(chk, filepath.Join(stage, "glov.exe"), true); note != "" {
+			fmt.Print(note)
 		}
 		return nil
 	}
@@ -188,7 +189,7 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 	// glov host install puts glov-broker.exe beside glov.exe in BinDir;
 	// an older release, without that, has it only in the unpacked folder.
 	brokerFrom := filepath.Join(service.BinDir(), "glov.exe")
-	if chk.BrokerChanged && !sameContent(newBroker, filepath.Join(service.BinDir(), "glov-broker.exe")) {
+	if chk.BrokerUpdate != upgrade.BrokerUpdateNone && !sameContent(newBroker, filepath.Join(service.BinDir(), service.BrokerBinary)) {
 		keep = true
 		brokerFrom = filepath.Join(stage, "glov.exe")
 	}
@@ -196,10 +197,41 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 		return printJSON(chk)
 	}
 	fmt.Printf("upgraded glov to %s in %s\n", chk.LatestTag, service.BinDir())
-	if chk.BrokerChanged {
-		fmt.Printf("glov-broker differs from the installed one (%s); upgrade it from an elevated PowerShell:\n  & '%s' host install-broker\n", installed, brokerFrom)
+	if note := upgrade.FormatBrokerNotice(chk, brokerFrom, false); note != "" {
+		fmt.Print(note)
 	}
 	return nil
+}
+
+// checkBrokerUpdate compares the running glov-broker (via non-elevated
+// MethodHello) against the unpacked release's glov-broker (--info).
+func checkBrokerUpdate(ctx context.Context, newBrokerExe string) upgrade.BrokerStatus {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	h, probeErr := broker.Probe(probeCtx)
+	cancel()
+
+	var running *upgrade.BrokerInfo
+	switch {
+	case probeErr == nil:
+		running = &upgrade.BrokerInfo{Protocol: h.Protocol, Revision: h.Revision, Version: h.Version}
+	case errors.Is(probeErr, broker.ErrNotInstalled):
+		running = nil
+	default:
+		return upgrade.BrokerStatus{Update: upgrade.BrokerUpdateRequired, Reason: probeErr.Error()}
+	}
+
+	infoCtx, infoCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer infoCancel()
+	out, err := exec.CommandContext(infoCtx, newBrokerExe, "--info").Output()
+	if err != nil {
+		// Older releases predate --info and speak protocol 1 with baseline revision 1.
+		return upgrade.CompareBroker(running, upgrade.BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1})
+	}
+	var target upgrade.BrokerInfo
+	if err := json.Unmarshal(out, &target); err != nil {
+		return upgrade.CompareBroker(running, upgrade.BrokerInfo{Protocol: 1, MinProtocol: 1, Revision: 1})
+	}
+	return upgrade.CompareBroker(running, target)
 }
 
 func cacheArg(cache string) string {
