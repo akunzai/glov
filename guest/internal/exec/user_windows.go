@@ -24,9 +24,9 @@ type userChild struct {
 	stdout, stderr *os.File
 }
 
-func (c *userChild) Pid() int          { return c.pid }
-func (c *userChild) Stdout() io.Reader { return c.stdout }
-func (c *userChild) Stderr() io.Reader { return c.stderr }
+func (c *userChild) Pid() int              { return c.pid }
+func (c *userChild) Stdout() io.ReadCloser { return c.stdout }
+func (c *userChild) Stderr() io.ReadCloser { return c.stderr }
 
 func (c *userChild) Wait() int {
 	windows.WaitForSingleObject(c.process, windows.INFINITE)
@@ -43,8 +43,6 @@ func (c *userChild) Kill() error {
 }
 
 func (c *userChild) Close() {
-	c.stdout.Close()
-	c.stderr.Close()
 	windows.CloseHandle(c.process)
 	if c.job != 0 {
 		windows.CloseHandle(c.job)

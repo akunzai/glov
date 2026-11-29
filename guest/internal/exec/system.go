@@ -10,17 +10,17 @@ import (
 // sysChild is a process started with os/exec in the Guest Service's own account.
 type sysChild struct {
 	cmd     *osexec.Cmd
-	stdout  io.Reader
-	stderr  io.Reader
+	stdout  io.ReadCloser
+	stderr  io.ReadCloser
 	kill    func() error
 	release func()
 }
 
-func (c *sysChild) Pid() int          { return c.cmd.Process.Pid }
-func (c *sysChild) Stdout() io.Reader { return c.stdout }
-func (c *sysChild) Stderr() io.Reader { return c.stderr }
-func (c *sysChild) Kill() error       { return c.kill() }
-func (c *sysChild) Close()            { c.release() }
+func (c *sysChild) Pid() int              { return c.cmd.Process.Pid }
+func (c *sysChild) Stdout() io.ReadCloser { return c.stdout }
+func (c *sysChild) Stderr() io.ReadCloser { return c.stderr }
+func (c *sysChild) Kill() error           { return c.kill() }
+func (c *sysChild) Close()                { c.release() }
 
 func (c *sysChild) Wait() int {
 	c.cmd.Wait() // an error here is just a non-zero exit, carried by ExitCode
@@ -36,29 +36,53 @@ func startSystem(p StartParams) (child, io.WriteCloser, error) {
 	return launch(cmd, p.Stdin)
 }
 
-// launch starts cmd with piped stdio. The caller has set Path, Args, Dir, Env
-// and, for another account, SysProcAttr.Credential.
+// launch starts cmd with explicit OS pipes rather than Cmd.StdoutPipe/StderrPipe
+// so Wait returns as soon as the direct child exits even if a descendant keeps
+// stdout or stderr open.
 func launch(cmd *osexec.Cmd, withStdin bool) (child, io.WriteCloser, error) {
-	var in io.WriteCloser
+	var pipes []*os.File
+	closeAll := func() {
+		for _, f := range pipes {
+			_ = f.Close()
+		}
+	}
+	var inR, inW *os.File
 	if withStdin {
-		w, err := cmd.StdinPipe()
+		var err error
+		inR, inW, err = os.Pipe()
 		if err != nil {
 			return nil, nil, err
 		}
-		in = w
+		pipes = append(pipes, inR, inW)
+		cmd.Stdin = inR
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
+		closeAll()
 		return nil, nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	pipes = append(pipes, outR, outW)
+	errR, errW, err := os.Pipe()
 	if err != nil {
+		closeAll()
 		return nil, nil, err
 	}
+	pipes = append(pipes, errR, errW)
+
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 	configure(cmd)
 	if err := cmd.Start(); err != nil {
+		closeAll()
 		return nil, nil, err
 	}
+	_ = outW.Close()
+	_ = errW.Close()
+	var in io.WriteCloser
+	if inR != nil {
+		_ = inR.Close()
+		in = inW
+	}
 	kill, release := attach(cmd)
-	return &sysChild{cmd, stdout, stderr, kill, release}, in, nil
+	return &sysChild{cmd, outR, errR, kill, release}, in, nil
 }

@@ -100,8 +100,7 @@ change.
   request overlays it; `cwd` defaults to the user's home directory. `as: "system"` runs as root with the Guest Service's own
   environment.
 - A process ended by `exec.kill` exits with code 1 on Windows. On Linux each child leads its own process group and
-  `exec.kill` sends SIGKILL to the group; a process ended by a signal reports `128 + signal` (137 for `exec.kill`). `exec.exit` waits until both output streams reach EOF,
-  so a grandchild that keeps stdout open delays it until the grandchild exits or `exec.kill` ends the tree.
+  `exec.kill` sends SIGKILL to the group; a process ended by a signal reports `128 + signal` (137 for `exec.kill`). Once the direct child exits, `exec.exit` waits for both output streams to reach EOF or up to 150 ms when a background descendant still holds stdout or stderr open; any output written afterward is drained and discarded so the descendant stays alive without a broken pipe, and `exec.exit` remains the last notification for that `pid`.
 - `power.reboot` restarts Windows (`ExitWindowsEx` with `EWX_REBOOT | EWX_FORCEIFHUNG`) after the reply: a restart, so
   never a Fast Startup shutdown, and the QEMU process stays the same. The Linux Guest Service answers -32601: the host
   reboots a Linux guest by stopping it with ACPI and starting it again (`glov vm reboot`), which works whether or not its

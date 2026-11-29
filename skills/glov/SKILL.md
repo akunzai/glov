@@ -22,6 +22,7 @@ description: glov CLI gotchas. Use when running commands or moving files in a Wi
 - Poll a trivial command (`glov exec <vm> --as user -- cmd.exe /d /c exit 0`) before the first `--as user` run, waiting on its exit code (see `glov exec --help`) until it succeeds or a deadline passes.
 - Run `glov host install` and `glov vm guest update` only between runs: each cuts off running `exec` jobs.
 - For jobs longer than the calling process, use the MCP tools `exec_start` / `exec_read` (`glov mcp`): the daemon owns the job.
+- `glov exec` returns when the direct command exits and discards later output from background programs it started; redirect their stdout and stderr to a log file to keep it, or to `NUL` / `/dev/null` (`Start-Process -RedirectStandardOutput` / `-RedirectStandardError`, or `>/dev/null 2>&1`) on an older Guest Service before `glov vm guest update`.
 - Cancelling the host-side `glov exec` can leave its guest process running: find and stop leftovers in the guest before the next run.
 
 ## Files
