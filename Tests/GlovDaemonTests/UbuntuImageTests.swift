@@ -119,6 +119,7 @@ struct UbuntuSignatureTests {
         let calls = calls
         m.imageTool = { "/fake/glov-image" }
         m.log = { _ in }
+        m.freeSpace = { _ in 100 << 30 }
         m.download = { url, path in
             calls.add("download", [url.absoluteString, FileManager.default.fileExists(atPath: path) ? "resume" : "new"])
             let bytes: Data

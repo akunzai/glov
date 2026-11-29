@@ -52,6 +52,7 @@ import Testing
         let calls = calls
         m.findTool = { "/fake/" + $0 }
         m.log = { _ in }
+        m.freeSpace = { _ in 100 << 30 }
         m.download = { url, path in
             calls.add("download", [url.absoluteString, path, FileManager.default.fileExists(atPath: path) ? "resume" : "new"])
             if failDownload { throw MediaError("connection reset") }
