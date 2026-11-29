@@ -147,11 +147,13 @@ public enum Snapshots {
             p.standardOutput = out
             p.standardError = err
             p.standardInput = FileHandle.nullDevice
+            let exited = DispatchSemaphore(value: 0)
+            p.terminationHandler = { _ in exited.signal() }
             try p.run()
             // qemu-img prints little; reading stderr after stdout cannot fill a pipe here.
             let data = out.fileHandleForReading.readDataToEndOfFile()
             let errData = err.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
+            exited.wait()
             guard p.terminationStatus == 0 else {
                 let text = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                 throw SnapshotError.failed(text.isEmpty ? "\((exe as NSString).lastPathComponent) exited with status \(p.terminationStatus)" : text)

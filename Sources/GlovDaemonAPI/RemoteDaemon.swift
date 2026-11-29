@@ -119,9 +119,11 @@ private final class SSHTunnel: @unchecked Sendable {
                 query.standardInput = FileHandle.nullDevice
                 query.standardOutput = output
                 query.standardError = log
+                let exited = DispatchSemaphore(value: 0)
+                query.terminationHandler = { _ in exited.signal() }
                 try query.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
-                query.waitUntilExit()
+                exited.wait()
                 guard query.terminationStatus == 0 else { throw SSHFailure(message: diagnostics(logPath)) }
                 root = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
             }

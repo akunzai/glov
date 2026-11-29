@@ -31,23 +31,33 @@ import Testing
         try await runToExit(sign)
         #expect(sign.terminationStatus == 0)
         let p = Process()
+        let (exited, exit) = AsyncStream<Void>.makeStream()
+        p.terminationHandler = { _ in exit.yield(); exit.finish() }
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = ["30"]
         try p.run()
-        defer { p.terminate(); p.waitUntilExit() }
-        // Deleted before it has finished loading, the process is killed; QEMU has long been running when Homebrew deletes it.
-        try await Task.sleep(for: .milliseconds(500))
-        try FileManager.default.removeItem(atPath: exe)
-        #expect(p.isRunning)
+        defer { p.terminate() }
+        func stopAndReap() async { p.terminate(); for await _ in exited {} }
+        do {
+            // Deleted before it has finished loading, the process is killed; QEMU has long been running when Homebrew deletes it.
+            try await Task.sleep(for: .milliseconds(500))
+            try FileManager.default.removeItem(atPath: exe)
+            #expect(p.isRunning)
 
-        let config = VMConfig(name: "t", directory: dir, firmwareCode: "/x", tpm: false)
-        try "\(p.processIdentifier)\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
-        #expect(VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) == p.processIdentifier)
+            let config = VMConfig(name: "t", directory: dir, firmwareCode: "/x", tpm: false)
+            try "\(p.processIdentifier)\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
+            #expect(VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) == p.processIdentifier)
 
-        guard let vm = try? VirtualMachine(config: config) else { return }
-        await #expect(throws: GlovError.self) { try await vm.start() }
-        // Stopping a VM this actor never started must not drop another live QEMU's pid file.
-        await vm.stop(timeout: .zero)
-        #expect(FileManager.default.fileExists(atPath: config.pidFilePath))
+            if let vm = try? VirtualMachine(config: config) {
+                await #expect(throws: GlovError.self) { try await vm.start() }
+                // Stopping a VM this actor never started must not drop another live QEMU's pid file.
+                await vm.stop(timeout: .zero)
+                #expect(FileManager.default.fileExists(atPath: config.pidFilePath))
+            }
+            await stopAndReap()
+        } catch {
+            await stopAndReap()
+            throw error
+        }
     }
 }
