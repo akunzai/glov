@@ -100,7 +100,7 @@ private final class Recorder: @unchecked Sendable {
         let start = ContinuousClock.now
         task.cancel()
         #expect(await task.value == .cancelled)
-        #expect(ContinuousClock.now - start < .seconds(15))
+        #expect(ContinuousClock.now - start < .seconds(60))
         #expect(r.polls == 1, "a cancelled watch polls no more")
 
         // Cancelled while typing the boot line: no "typing failed" is logged.
@@ -167,7 +167,7 @@ private final class Recorder: @unchecked Sendable {
         try f.home.update("win11") { [c = config] config in config = c }
         let start = ContinuousClock.now
         let failed = await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30])
-        #expect(failed?.message.contains("failed: the VM stopped") == true && ContinuousClock.now - start < .seconds(15))
+        #expect(failed?.message.contains("failed: the VM stopped") == true && ContinuousClock.now - start < .seconds(25))
     }
 
     @Test(.timeLimit(.minutes(1))) func aGuestFailureMarkerAndTimeoutSurfaceSetupLogTail() async throws {

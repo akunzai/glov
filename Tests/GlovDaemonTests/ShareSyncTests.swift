@@ -247,11 +247,10 @@ import Testing
         await a.setSyncWatchForTesting(interval: .milliseconds(20), stall: .seconds(30))
         f.fake.syncStatus = ["busy": false, "files": 0, "bytes": 0, "seconds": 0]
         f.fake.holdManifest = true
-        let start = ContinuousClock.now
+        // No wall-clock bound: a starved runner took 14 s for three 20 ms polls. The stall limit is 30 s and the message differs, so the text proves the fast path.
         let error = await f.failure(Method.shareSync, ["vm": "win11", "share": "proj"])
         #expect(error?.message.contains("the guest is not listing, yet its listing never reached the host") == true, "\(String(describing: error))")
         #expect(error?.message.contains("glov vm reboot win11") == true)
-        #expect(ContinuousClock.now - start < .seconds(10))
         #expect(await a.syncing.isEmpty)
     }
 

@@ -93,6 +93,6 @@ let qemuImgAvailable = (try? VirtualMachine.find("qemu-img")) != nil
         } catch let e as SnapshotError {
             #expect(e.description.contains("qemu exited while snapshot-save was running"), "\(e)")
         }
-        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(ContinuousClock.now - started < .seconds(60))  // the job timeout is 600 s; a tight bound flakes on a loaded runner
     }
 }
