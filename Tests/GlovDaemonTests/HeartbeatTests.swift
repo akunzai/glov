@@ -159,10 +159,14 @@ private struct Rig {
         var n = UInt32(5).bigEndian
         r.fake.rawWrite(Data(bytes: &n, count: 4) + Data("nope!".utf8))
         await eventually { r.log.contains("dropped a 5-byte frame from the Guest Service that is not JSON") }
-        await #expect(throws: GuestServiceError.self) {
-            try await r.agent.channel.request("test.delay", ["ms": 300], timeout: .milliseconds(50))
+        // Hold the reply instead of racing a wall-clock delay against the timeout: on a loaded runner the
+        // cooperative pool can stall past a fixed sleep and deliver the answer before the timeout fires.
+        await #expect(throws: GuestServiceError.timeout("test.hold")) {
+            try await r.agent.channel.request("test.hold", timeout: .milliseconds(50))
         }
-        await eventually { r.log.contains("-byte answer to test.delay (request ") && r.log.contains("which no longer waits for it") }
+        await eventually { r.fake.hasHeldReply }
+        r.fake.releaseHeldReplies()
+        await eventually { r.log.contains("-byte answer to test.hold (request ") && r.log.contains("which no longer waits for it") }
         #expect(!r.log.contains("answer to guest.info"))
         #expect(await r.agent.status().state == "ready")
 

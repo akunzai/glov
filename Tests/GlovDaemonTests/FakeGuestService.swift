@@ -26,6 +26,7 @@ final class FakeGuestService: @unchecked Sendable {
     private var _stdin: [Int: Data] = [:]
     /// Processes replacing a file from their stdin (`sh -c '... cat > "$1.glov~"; mv ...' sh <path> <mode>`), by pid.
     private var _writers: [Int: String] = [:]
+    private var _heldReplies: [() -> Void] = []
     private var nextPid = 100
     /// Every write goes out on this serial queue, in call order: tests call `notify` from async code, where a blocking
     /// write would hold a cooperative thread, and the Guest Service's own threads must not overtake those writes.
@@ -51,6 +52,13 @@ final class FakeGuestService: @unchecked Sendable {
     var files: [String: Data] { get { lock.withLock { _files } } set { lock.withLock { _files = newValue } } }
     var dirs: Set<String> { get { lock.withLock { _dirs } } set { lock.withLock { _dirs = newValue } } }
     func stdin(_ pid: Int) -> Data { lock.withLock { _stdin[pid] ?? Data() } }
+    var hasHeldReply: Bool { lock.withLock { !_heldReplies.isEmpty } }
+
+    /// Releases every reply held by `test.hold` so it arrives after the caller has already stopped waiting.
+    func releaseHeldReplies() {
+        let replies = lock.withLock { defer { _heldReplies = [] }; return _heldReplies }
+        for send in replies { send() }
+    }
 
     init(socketPath: String) throws {
         // SO_NOSIGPIPE cannot be set on an accepted socket whose peer already left, and a write to it would kill the tests.
@@ -155,6 +163,9 @@ final class FakeGuestService: @unchecked Sendable {
         case "guest.info": respond(fd, id, result: info)
         case "test.fail": respond(fd, id, error: (3, "denied"))
         case "test.silent": break
+        case "test.hold":
+            let value = p["value"] ?? .null
+            lock.withLock { _heldReplies.append { [self] in respond(fd, id, result: ["value": value]) } }
         case "test.delay":
             let ms = int(p["ms"]), value = p["value"] ?? .null
             Thread.detachNewThread { [self] in
