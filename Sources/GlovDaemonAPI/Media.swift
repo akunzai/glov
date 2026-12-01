@@ -21,7 +21,8 @@ public enum Heartbeat {
     static func whileRunning<T>(_ what: String, log: @escaping (String) -> Void, every: Duration = .seconds(30), _ body: () throws -> T) rethrows -> T {
         log(what)
         let start = ContinuousClock.now
-        let timer = DispatchSource.makeTimerSource(queue: .global())
+        // Serial queues overcommit; `.global()` does not and can starve the timer under load.
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "glov.heartbeat"))
         let interval = Int(every.components.seconds)
         timer.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
         nonisolated(unsafe) let note = log
