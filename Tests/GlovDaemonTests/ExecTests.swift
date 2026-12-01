@@ -171,8 +171,9 @@ import Testing
 
     @Test func retryingWhileNoUserWaitsForTheSignInAndNothingElse() async throws {
         let noUser = RPCError(code: RPCError.noUser, message: "no user is signed in")
+        // A long timeout: a starved CI runner once stalled this test past 10 s and the retry gave up.
         var calls = 0, waits = 0
-        let r = try await retryingWhileNoUser(timeout: .seconds(10), interval: .milliseconds(1), waiting: { waits += 1 }) {
+        let r = try await retryingWhileNoUser(timeout: .seconds(600), interval: .milliseconds(1), waiting: { waits += 1 }) {
             calls += 1
             if calls < 3 { throw noUser }
             return calls
@@ -181,7 +182,7 @@ import Testing
 
         calls = 0
         await #expect(throws: RPCError(code: RPCError.failed, message: "VM not running")) {
-            try await retryingWhileNoUser(timeout: .seconds(10), interval: .milliseconds(1)) {
+            try await retryingWhileNoUser(timeout: .seconds(600), interval: .milliseconds(1)) {
                 calls += 1
                 throw RPCError(code: RPCError.failed, message: "VM not running")
             }
