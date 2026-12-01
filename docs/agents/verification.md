@@ -19,6 +19,10 @@ skipped without `go` on PATH; `mise run diskimage:test` covers the helper's own 
 socket paths must stay under 104 bytes), never the default root. A change outside the Swift package is verified by the end-to-end check
 under Checks, or reported under Not verified.
 
+A test gives a wait a short timeout only when the timeout itself is under test; every other wait for something to
+happen (a reply, a reconnect, a state change) gets 10 s or more. The macOS CI runner can be starved for seconds, so a
+2 s budget for a fake that answers in milliseconds still fails there; a passing test ends on the event, not the timeout.
+
 <!-- drift:forge github -->
 <!-- drift:entrypoint-cmd tools/verify.sh -->
 
