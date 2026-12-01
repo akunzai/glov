@@ -26,6 +26,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/daemon"
+	"github.com/akunzai/glov/windows/internal/keepawake"
 	"github.com/akunzai/glov/windows/internal/rpc"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/winsec"
@@ -91,7 +92,9 @@ const (
 //
 // cache, if not empty, is an absolute local path for the image cache instead
 // of <home>\cache. Empty on an upgrade keeps the cache directory the
-// previous install set.
+// previous install set. GLOV_KEEP_AWAKE=0 in the environment has glovd let
+// the host idle-sleep while VMs run, =1 undoes that, and unset keeps the
+// previous install's setting.
 func Install(srcDir, cache string, out io.Writer) error {
 	if winsec.Elevated() {
 		return errors.New("run glov host install from a non-elevated shell: glovd runs as you, and the files an elevated glovd made would belong to Administrators, which glov-broker refuses to boot")
@@ -112,6 +115,7 @@ func Install(srcDir, cache string, out io.Writer) error {
 	if cache == "" {
 		cache = cacheFlag(prev)
 	}
+	keepAwake := keepAwakeSetting(os.Getenv(keepawake.EnvKey), prev)
 	if err := checkVMsInCache(Home(), cmp.Or(cache, defaultCache())); err != nil {
 		return err
 	}
@@ -134,7 +138,7 @@ func Install(srcDir, cache string, out io.Writer) error {
 		return err
 	}
 	exe := filepath.Join(BinDir(), "glovd.exe")
-	if err := setRunCommand(commandLine(exe, cache)); err != nil {
+	if err := setRunCommand(commandLine(exe, cache, keepAwake)); err != nil {
 		return err
 	}
 	added, err := addToPath(BinDir())
@@ -150,6 +154,9 @@ func Install(srcDir, cache string, out io.Writer) error {
 	fmt.Fprintf(out, "glovd installed in %s and running; data in %s, images in %s\n", BinDir(), Home(), cmp.Or(cache, defaultCache()))
 	if added {
 		fmt.Fprintf(out, "added %s to your PATH: open a new terminal to use glov from it\n", BinDir())
+	}
+	if !keepAwake {
+		fmt.Fprintf(out, "note: %s=0: the host may idle-sleep while VMs run; %s=1 glov host install keeps it awake again\n", keepawake.EnvKey, keepawake.EnvKey)
 	}
 	brokerNote(out)
 	return nil
@@ -375,17 +382,36 @@ func checkCachePath(dir string) error {
 	return nil
 }
 
-func args(cache string) []string {
-	if cache == "" {
-		return nil
+// NoKeepAwakeFlag tells glovd to let the host idle-sleep while VMs run on AC
+// power. The Run value carries no environment, so GLOV_KEEP_AWAKE=0 at
+// install becomes this flag.
+const NoKeepAwakeFlag = "--no-keep-awake"
+
+func args(cache string, keepAwake bool) []string {
+	var a []string
+	if cache != "" {
+		a = append(a, "--cache", cache)
 	}
-	return []string{"--cache", cache}
+	if !keepAwake {
+		a = append(a, NoKeepAwakeFlag)
+	}
+	return a
+}
+
+// keepAwakeSetting is GLOV_KEEP_AWAKE from the installing shell, env; unset,
+// it keeps the previous command line's, so glov host upgrade from any shell
+// does not drop the setting.
+func keepAwakeSetting(env, prevCmdLine string) bool {
+	if env != "" {
+		return keepawake.Enabled(func(string) string { return env })
+	}
+	return !slices.Contains(decompose(prevCmdLine), NoKeepAwakeFlag)
 }
 
 // commandLine quotes exe and its arguments for the Run key.
-func commandLine(exe, cache string) string {
+func commandLine(exe, cache string, keepAwake bool) string {
 	s := windows.EscapeArg(exe)
-	for _, a := range args(cache) {
+	for _, a := range args(cache, keepAwake) {
 		s += " " + windows.EscapeArg(a)
 	}
 	return s
@@ -393,19 +419,26 @@ func commandLine(exe, cache string) string {
 
 // cacheFlag returns the --cache argument of an installed command line.
 func cacheFlag(cmdLine string) string {
-	if cmdLine == "" {
-		return ""
-	}
-	a, err := windows.DecomposeCommandLine(cmdLine)
-	if err != nil {
-		return ""
-	}
+	a := decompose(cmdLine)
 	for i, s := range a {
 		if s == "--cache" && i+1 < len(a) {
 			return a[i+1]
 		}
 	}
 	return ""
+}
+
+// decompose splits an installed command line into its arguments; nil if it
+// is empty or cannot be read.
+func decompose(cmdLine string) []string {
+	if cmdLine == "" {
+		return nil
+	}
+	a, err := windows.DecomposeCommandLine(cmdLine)
+	if err != nil {
+		return nil
+	}
+	return a
 }
 
 // addToPath appends dir to the user's PATH unless it is there already, and
