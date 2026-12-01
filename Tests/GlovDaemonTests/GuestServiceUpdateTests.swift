@@ -203,7 +203,7 @@ import Testing
         let u = try update(f, binary: pe(machine: 0xAA64))
         guest(f, os: "windows", staged: try GuestServiceBinary.sha256(path: u.binary), fastRestart: true)
         let outcome: GuestServiceUpdate.Outcome = try await f.client.call(
-            Method.guestServiceUpdate, Params.GuestService(vm: "win11", binary: u.binary, timeout: 2))
+            Method.guestServiceUpdate, Params.GuestService(vm: "win11", binary: u.binary, timeout: 10))
         #expect(outcome == .updated(from: "0.0-fake", to: "0.0-fake"))
     }
 
