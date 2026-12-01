@@ -6,8 +6,15 @@ public enum LaunchAgent {
 
     public static var plistPath: String { NSHomeDirectory() + "/Library/LaunchAgents/\(label).plist" }
 
-    public static func plist(executable: String, home: GlovHome) throws -> Data {
-        let dict: [String: Any] = [
+    /// Settings glovd reads from its environment. The installing shell's value wins; without one the `installed` plist's is
+    /// kept, so `glov host upgrade` from any shell does not drop a setting.
+    static let passedEnvironment = ["GLOV_KEEP_AWAKE"]
+
+    public static func plist(
+        executable: String, home: GlovHome, environment: [String: String] = ProcessInfo.processInfo.environment,
+        installed: Data? = nil
+    ) throws -> Data {
+        var dict: [String: Any] = [
             "Label": label,
             "ProgramArguments": [executable, "--home", home.path],
             "RunAtLoad": true,
@@ -19,6 +26,10 @@ public enum LaunchAgent {
             "StandardOutPath": home.logPath,
             "StandardErrorPath": home.logPath,
         ]
+        let previous = installed.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let kept = (previous?["EnvironmentVariables"] as? [String: String]) ?? [:]
+        let passed = kept.merging(environment) { $1 }.filter { passedEnvironment.contains($0.key) }
+        if !passed.isEmpty { dict["EnvironmentVariables"] = passed }
         return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
     }
 

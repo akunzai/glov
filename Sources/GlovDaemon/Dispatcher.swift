@@ -93,6 +93,14 @@ public actor Dispatcher {
 
     func guestServiceForTesting(_ name: String) -> VMGuestService? { agents[name] }
 
+    /// Whether any VM runs now, however it was started or stopped.
+    public func anyVMRunning() async -> Bool {
+        for vm in machines.values {
+            if await vm.isRunning { return true }
+        }
+        return false
+    }
+
     /// Every guest's clock may have stood still while the Mac slept.
     public func hostWoke() async {
         for agent in agents.values { await agent.hostWoke() }

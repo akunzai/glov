@@ -44,7 +44,9 @@ struct DaemonCommand: AsyncParsableCommand {
                 }
                 try FileManager.default.createDirectory(
                     atPath: (LaunchAgent.plistPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                try LaunchAgent.plist(executable: daemon, home: home).write(to: URL(fileURLWithPath: LaunchAgent.plistPath))
+                try LaunchAgent.plist(
+                    executable: daemon, home: home, installed: FileManager.default.contents(atPath: LaunchAgent.plistPath)
+                ).write(to: URL(fileURLWithPath: LaunchAgent.plistPath))
                 _ = try await launchctl(["bootout", "gui/\(getuid())/\(LaunchAgent.label)"])  // reload cleanly if already loaded
                 // bootout returns before launchd has let go of the service, and a bootstrap in that window fails with
                 // "Bootstrap failed: 5: Input/output error"; retry for a few seconds.
