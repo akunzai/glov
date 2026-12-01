@@ -41,3 +41,17 @@ balloon holds, which the guest itself counts as used) and available, the system 
 numbers, with the reason the guest's are missing. `glov vm start` warns when the VMs would reserve more
 than 2/3 of the Mac's memory or the Mac is already under memory pressure; a guest that stops answering under memory pressure
 says so in `vm status`. A VM's Guest Service needs updating (`glov vm guest update`) before it reports the guest's numbers.
+
+## Keep the Mac awake while VMs run
+
+While any VM runs and the Mac is on AC power, `glovd` keeps the Mac from idle-sleeping, like `caffeinate -i`. A loaded Mac
+that idle-sleeps hot can loop in Thermal Emergency Sleep, each network dark wake resuming the VMs at full load before it has
+cooled. The display still sleeps, closing the lid still sleeps the Mac, and on battery nothing is held. `glovd` checks every
+30 seconds, so plugging in, unplugging or the last VM stopping takes effect within that time.
+
+```sh
+pmset -g assertions | grep glov   # PreventUserIdleSystemSleep named: "glov: VM running on AC power"
+```
+
+To turn it off, run `GLOV_KEEP_AWAKE=0 glov host install`. The LaunchAgent keeps the setting across later installs and
+upgrades; `GLOV_KEEP_AWAKE=1 glov host install` turns it back on.

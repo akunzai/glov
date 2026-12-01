@@ -25,6 +25,17 @@ struct Glovd: AsyncParsableCommand {
         DaemonLog.write("glovd listening on \(home.socketPath)")
         let wake = HostWake { Task { await dispatcher.hostWoke() } }
         if !wake.start() { DaemonLog.write("note: cannot watch for the Mac waking; guest clocks are set only after a snapshot restore") }
+        if KeepAwake.isEnabled() {
+            let keepAwake = KeepAwake()
+            Task {
+                while true {
+                    await keepAwake.update(anyVMRunning: await dispatcher.anyVMRunning())
+                    try? await Task.sleep(for: .seconds(30))
+                }
+            }
+        } else {
+            DaemonLog.write("note: \(KeepAwake.environmentKey)=0; the Mac may idle-sleep while VMs run")
+        }
         if !VZConfiguration.hasVirtualizationEntitlement {
             DaemonLog.write("note: \(GlovError.missingVirtualizationEntitlement); QEMU VMs are unaffected")
         }
