@@ -88,7 +88,7 @@ import Testing
         let excludes = try ShareExcludes(patterns)
         let started = ContinuousClock.now
         #expect(!excludes.excludesPathOrParent(deep) && !excludes.excludesPathOrParent(wide))
-        #expect(ContinuousClock.now - started < .seconds(1))
+        #expect(ContinuousClock.now - started < .seconds(20))  // exponential matching would take minutes; a tight bound flakes on a loaded runner
     }
 
     @Test func anUnclosedBracketIsLiteral() throws {

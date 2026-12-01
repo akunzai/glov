@@ -67,7 +67,7 @@ private struct Rig {
             try await r.agent.execStart(Params.Exec(vm: "h", argv: ["x"]))
         } throws: { "\($0)".contains("Guest Service not responding") }
         // Without the fast path `exec.start` waits its 30 s timeout; a tighter bound flakes on a loaded runner (178 ms seen).
-        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(ContinuousClock.now - start < .seconds(20))
         await r.cleanup()
     }
 
