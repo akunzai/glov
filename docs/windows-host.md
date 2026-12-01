@@ -107,6 +107,14 @@ Signing out of Windows ends `glovd`, and glov-broker shuts your VMs down unless 
 session (a disconnected Remote Desktop one counts), where `glov` starts `glovd` again. Windows shutting down stops
 every user's VMs. Sign in and `glov vm start` them again.
 
+While any VM runs and the PC is on AC power, `glovd` keeps it from idle-sleeping: `powercfg /requests` (elevated) lists
+`glov: VM running on AC power` under `SYSTEM` from `glovd.exe`. The display still turns off, closing the lid, the
+power button and Start > Sleep still sleep the PC, and on battery nothing is held. `glovd` checks every 30 seconds, so
+plugging in, unplugging or the last VM stopping takes effect within that time. The request is `glovd`'s, so while
+`glovd` is not running (ended, or after `glov host uninstall`) VMs keep running without it until a `glov` command
+starts `glovd` again. `GLOV_KEEP_AWAKE=0 glov host install` turns it off, kept across upgrades as `--no-keep-awake` in
+the sign-in command; `GLOV_KEEP_AWAKE=1 glov host install` turns it back on.
+
 Earlier builds ran `glovd` as a SYSTEM service with its data in `%ProgramData%\glov`. Nothing is migrated: copy out
 what the old VMs hold, run `glov host install-broker` (which removes that service), create the VMs again and store
 the secrets again. Delete `%ProgramData%\glov` from an elevated shell once you no longer need it.

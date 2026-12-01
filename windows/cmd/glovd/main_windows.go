@@ -3,7 +3,7 @@
 // keeps their VMs, secrets and egress proxies in their glov home, and has
 // glov-broker make the HCS calls a user cannot.
 //
-//	glovd [--data DIR] [--cache DIR] [--pipe PATH]
+//	glovd [--data DIR] [--cache DIR] [--pipe PATH] [--no-keep-awake]
 //
 // It is built as a GUI program, so starting it opens no console window.
 package main
@@ -26,6 +26,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/daemon"
 	"github.com/akunzai/glov/windows/internal/egress"
+	"github.com/akunzai/glov/windows/internal/keepawake"
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/service"
@@ -46,6 +47,7 @@ func main() {
 	data := fs.String("data", service.Home(), "data directory (the glov home)")
 	cache := fs.String("cache", "", "image cache directory (default: the data directory's cache folder)")
 	pipe := fs.String("pipe", api.Pipe(me), "control pipe")
+	noKeepAwake := fs.Bool(service.NoKeepAwakeFlag[2:], false, "let the host idle-sleep while VMs run on AC power (as "+keepawake.EnvKey+"=0)")
 	fs.Parse(os.Args[1:])
 	if *cache == "" {
 		*cache = filepath.Join(*data, "cache")
@@ -55,6 +57,8 @@ func main() {
 	}
 	images := &baseimage.Cache{Dir: *cache, Client: http.DefaultClient}
 	host := &broker.Conn{}
+	vms := vmrun.NewManager(host)
+	keepAwake := !*noKeepAwake && keepawake.Enabled(os.Getenv)
 	d := &daemon.Daemon{
 		Owner: me, Store: store.Store{Root: *data}, Cache: *cache, Version: version,
 		Prepare: func(ctx context.Context, distro string, progress func(string)) (daemon.Image, error) {
@@ -86,7 +90,7 @@ func main() {
 		},
 		ResizeDisk:  vhdx.Resize,
 		MergeDisk:   vhdx.Merge,
-		VMs:         vmrun.NewManager(host),
+		VMs:         vms,
 		GuestBinary: readGuest,
 		HostMemory:  vmrun.HostMemory,
 		Secrets:     &secret.Store{Dir: filepath.Join(*data, "secrets"), Values: &secret.Files{Dir: filepath.Join(*data, "secrets")}},
@@ -96,7 +100,11 @@ func main() {
 	defer stop()
 	ctx, quit := context.WithCancel(ctx)
 	d.Quit = quit
-	if err := run(ctx, d, me, *data, *cache, *pipe); err != nil {
+	var awake func(context.Context)
+	if keepAwake {
+		awake = func(ctx context.Context) { keepawake.Run(ctx, keepawake.New(keepawake.System{}), vms.AnyRunning) }
+	}
+	if err := run(ctx, d, me, *data, *cache, *pipe, awake); err != nil {
 		fatal(err)
 	}
 }
@@ -125,8 +133,9 @@ func fatal(err error) {
 
 // run checks the data and cache directories, opens the control pipe and
 // serves until ctx ends. Both directories stay pinned while it runs, so
-// the paths it checked cannot be swapped for others.
-func run(ctx context.Context, d *daemon.Daemon, me, data, cache, pipe string) error {
+// the paths it checked cannot be swapped for others. awake, if not nil,
+// keeps the host awake while VMs run until ctx ends.
+func run(ctx context.Context, d *daemon.Daemon, me, data, cache, pipe string, awake func(context.Context)) error {
 	for _, dir := range []string{data, cache} {
 		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 			if err := winsec.CreateDataDir(dir, me); err != nil {
@@ -159,6 +168,13 @@ func run(ctx context.Context, d *daemon.Daemon, me, data, cache, pipe string) er
 	// VMs outlive glovd; track the ones still running.
 	d.Adopt()
 	slog.Info("glovd started", "version", version, "owner", d.Owner, "data", data, "cache", cache)
+	if awake != nil {
+		awakeCtx, stopAwake := context.WithCancel(ctx)
+		defer stopAwake()
+		go awake(awakeCtx)
+	} else {
+		slog.Info("note: keeping the host awake is off (" + keepawake.EnvKey + "=0); it may idle-sleep while VMs run")
+	}
 	err = d.Serve(ctx, ln)
 	slog.Info("glovd stopped")
 	if errors.Is(err, context.Canceled) {

@@ -20,7 +20,7 @@ func TestParseFeatureState(t *testing.T) {
 }
 
 func TestCommandLineQuotesTheHomePath(t *testing.T) {
-	got := commandLine(`C:\Users\A B\AppData\Local\glov\bin\glovd.exe`, "")
+	got := commandLine(`C:\Users\A B\AppData\Local\glov\bin\glovd.exe`, "", true)
 	if got != `"C:\Users\A B\AppData\Local\glov\bin\glovd.exe"` {
 		t.Fatalf("commandLine = %s", got)
 	}
@@ -29,7 +29,7 @@ func TestCommandLineQuotesTheHomePath(t *testing.T) {
 // glovd inherited the shell's working directory and kept it in use: the
 // unpacked release glov host install ran from could not be deleted.
 func TestGlovdRunsInItsOwnFolder(t *testing.T) {
-	line := commandLine(`C:\Users\A B\AppData\Local\glov\bin\glovd.exe`, `D:\glov cache`)
+	line := commandLine(`C:\Users\A B\AppData\Local\glov\bin\glovd.exe`, `D:\glov cache`, true)
 	cmd, err := glovdCommand(line)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestGlovdRunsInItsOwnFolder(t *testing.T) {
 
 func TestCacheDirSurvivesTheCommandLine(t *testing.T) {
 	for _, cache := range []string{`D:\glov cache`, `E:\c`, ""} {
-		line := commandLine(`C:\Users\a\AppData\Local\glov\bin\glovd.exe`, cache)
+		line := commandLine(`C:\Users\a\AppData\Local\glov\bin\glovd.exe`, cache, false)
 		if got := cacheFlag(line); got != cache {
 			t.Errorf("cacheFlag(%s) = %q, want %q", line, got, cache)
 		}
@@ -112,5 +112,27 @@ func TestInDir(t *testing.T) {
 func TestPreShutdownTimeoutOutlastsTheGuestsShutdown(t *testing.T) {
 	if PreShutdownTimeout < broker.DefaultStopTimeout+20*time.Second {
 		t.Errorf("PreShutdownTimeout %s leaves too little room after broker.DefaultStopTimeout %s to turn hung VMs off", PreShutdownTimeout, broker.DefaultStopTimeout)
+	}
+}
+
+func TestKeepAwakeFollowsTheShellElseTheInstalledCommandLine(t *testing.T) {
+	exe := `C:\Users\a\AppData\Local\glov\bin\glovd.exe`
+	on, off := commandLine(exe, `D:\c`, true), commandLine(exe, `D:\c`, false)
+	if !strings.HasSuffix(off, " "+NoKeepAwakeFlag) || strings.Contains(on, NoKeepAwakeFlag) {
+		t.Fatalf("on = %s, off = %s", on, off)
+	}
+	for _, c := range []struct {
+		env, prev string
+		want      bool
+	}{
+		{"", "", true}, {"", on, true}, {"", off, false},
+		{"0", on, false}, {"1", off, true}, {"0", "", false},
+	} {
+		if got := keepAwakeSetting(c.env, c.prev); got != c.want {
+			t.Errorf("keepAwakeSetting(%q, %s) = %v, want %v", c.env, c.prev, got, c.want)
+		}
+	}
+	if cacheFlag(off) != `D:\c` {
+		t.Errorf("cacheFlag(%s) = %q", off, cacheFlag(off))
 	}
 }

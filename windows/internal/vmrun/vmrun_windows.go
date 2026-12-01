@@ -299,6 +299,14 @@ func (m *Manager) Running(id string) bool {
 	return ok
 }
 
+// AnyRunning reports whether any VM runs, however it was started; a VM drops
+// out within pollInterval of stopping by itself.
+func (m *Manager) AnyRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.vms) > 0
+}
+
 // Info is the VM's state for vm.status: "running" with its Guest Service, or
 // "stopped".
 func (m *Manager) Info(id string) (string, *api.GuestService) {
