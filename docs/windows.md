@@ -126,3 +126,23 @@ glov share remove win11 proj        # files already synced stay in the guest
   share added without `--ro`. Two shares may not overlap, on the host or in the guest, so a `rw` share cannot open a
   `ro` one to writes. `vm create --share NAME,HOST,GUEST[,ro][,exclude=PATTERN]...` adds shares at creation.
 - Linux (VZ) VMs get live mounts instead, below; `share sync` and `--exclude` are refused for them.
+
+## Windows Defender exclusions for builds
+
+Heavy builds and test runs in a Windows guest (for example MSBuild, Roslyn, and .NET test hosts) trigger real-time
+scanning in Windows Defender (`MsMpEng`), which can consume substantial CPU and slow builds down. `glov vm stats`
+reports Mac-side `%CPU` where 100% is one core (up to 600% for a 6-vCPU VM) alongside the guest's own load; if `MsMpEng`
+is taking most of the guest's CPU, adding more vCPUs will not help.
+
+Excluding paths narrows antivirus coverage, so glov leaves Defender's defaults unchanged. If you accept that trade-off
+for a trusted workspace, exclude the guest build folder (and optionally package caches or build tools) without turning
+real-time protection off:
+
+```sh
+glov exec win11 -- powershell -NoProfile -Command \
+  'Add-MpPreference -ExclusionPath "C:\work\proj"'
+```
+
+`glov exec` runs as LocalSystem by default, so `Add-MpPreference` needs no elevation and takes effect immediately
+without a reboot. Run `Get-MpPreference | Select-Object ExclusionPath, ExclusionProcess` in the guest to inspect the
+active exclusions.
