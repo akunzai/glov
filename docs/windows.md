@@ -146,3 +146,8 @@ glov exec win11 -- powershell -NoProfile -Command \
 `glov exec` runs as LocalSystem by default, so `Add-MpPreference` needs no elevation and takes effect immediately
 without a reboot. Run `Get-MpPreference | Select-Object ExclusionPath, ExclusionProcess` in the guest to inspect the
 active exclusions.
+
+The guest is Windows on Arm64, so x64 MSBuild, Roslyn, and .NET test hosts run under emulation. Prefer the native
+toolchain (`MSBuild\Current\Bin\arm64\MSBuild.exe` from Visual Studio Build Tools and the arm64 .NET SDK in
+`C:\Program Files\dotnet`); a .NET Framework solution built and tested about 35-45% faster this way. Defender process
+exclusions match by name, so an exclusion for `testhost.net48.exe` does not cover `testhost.net48.arm64.exe`.
