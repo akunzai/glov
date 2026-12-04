@@ -15,7 +15,6 @@ public func runViewer(vm: String, client: DaemonClient, logFps: Bool, readOnly: 
         app.applicationIconImage = AppIcon.image(.plain)
         let controller = ViewerController(vm: vm, client: client, logFps: logFps, readOnly: readOnly)
         app.delegate = controller
-        app.activate()
         app.run()
     }
 }
@@ -186,6 +185,9 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
             nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.updatePaused() } }
         }
         window.makeKeyAndOrderFront(nil)
+        // `glov view` runs as a child of the terminal, which never yields activation, so the cooperative
+        // `activate()` is ignored and the window opens behind it; only the deprecated forced form brings it forward.
+        NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeFirstResponder(screen)
         refreshBanner()
         Task { await sendLoop() }
