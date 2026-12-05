@@ -20,7 +20,7 @@ struct GuestServiceFixture {
     /// With `running`, the VM's Mac process is `pid` (none by default) and its system disk `disk`.
     init(
         agentControl: Bool = true, agent: Bool = true, allowlist: [String]? = nil, waitForGuestService: Bool = true, guestServiceDirectory: String? = nil, running: Bool = false,
-        pid: Int32? = nil, disk: String? = nil, installTiming: InstallTiming = .windows
+        pid: Int32? = nil, disk: String? = nil, installTiming: InstallTiming = .windows, engines: [VMConfig.Engine: any VMEngine]? = nil
     ) async throws {
         home = GlovHome(path: try shortTempDir())
         try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
@@ -29,7 +29,8 @@ struct GuestServiceFixture {
             guestService: agent, agentControl: agentControl, hostPathAllowlist: allowlist))
         config = try home.loadConfig("win11")
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
-        dispatcher = Dispatcher(home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services")
+        dispatcher = Dispatcher(
+            home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services", engines: engines)
         server = try DaemonServer(home: home, dispatcher: dispatcher)
         server.start()
         if running { await dispatcher.attachMachineForTesting(FixtureMachine(config: config, processID: pid)) }
@@ -72,4 +73,20 @@ actor FixtureMachine: Machine {
     init(config: VMConfig, processID: Int32? = nil) { self.config = config; self.processID = processID }
     func guestIsRunning() async -> Bool { isRunning }
     func stop(timeout: Duration) async { isRunning = false }
+}
+
+/// A VM engine whose machines are `FixtureMachine`s (or what `start` makes); it has no snapshots.
+struct FixtureEngine: VMEngine {
+    var runsInDaemon = false
+    var reboot = RebootStrategy.guest
+    var start: @Sendable (VMConfig) async throws -> any Machine = { FixtureMachine(config: $0) }
+
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch { Launch(machine: try await start(config), attached: false) }
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+    func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo] { [] }
+    func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
+    func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
+    func revertSnapshot(
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+    ) async throws -> SnapshotRevert { throw GlovError.unsupported("no snapshots") }
 }

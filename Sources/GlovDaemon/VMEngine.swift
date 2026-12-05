@@ -1,9 +1,22 @@
+import Foundation
 import GlovCore
+import GlovDaemonAPI
 
 /// What a VM engine does differently from the other, behind one interface: the dispatcher picks the engine of a VM by
 /// its `engine` and never asks again. An engine holds no state: the dispatcher keeps the running machines, their locks
 /// and Guest Services, and passes the VM's running machine (`running`, nil when it is stopped) to each call.
 protocol VMEngine: Sendable {
+    /// Starts the stopped VM of `config`, straight into the live snapshot `loadSnapshot` if given, or attaches to its
+    /// machine when that kept running across a daemon restart.
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch
+    /// The machine of `config`'s VM attached as the daemon starts, when it kept running across the restart; nil when it
+    /// did not, or when the engine's VMs end with the daemon (`runsInDaemon`).
+    func reattach(_ config: VMConfig) async throws -> (any Machine)?
+    /// Whether the engine's VMs run inside the daemon and end with it: the daemon powers them off when it stops.
+    var runsInDaemon: Bool { get }
+    /// How `vm.reboot` restarts the guest.
+    var reboot: RebootStrategy { get }
+
     func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo]
     /// A live snapshot of a running VM, a disk-only one of a stopped VM.
     func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws
@@ -14,6 +27,21 @@ protocol VMEngine: Sendable {
     func revertSnapshot(
         _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert
+}
+
+/// A started machine.
+struct Launch {
+    var machine: any Machine
+    /// The machine was already running (it outlived the daemon that started it) and was attached, not booted.
+    var attached: Bool
+}
+
+/// How `vm.reboot` restarts a guest.
+enum RebootStrategy: Equatable {
+    /// The guest restarts itself on request through its Guest Service (`power.reboot`), in the same machine.
+    case guest
+    /// The host stops the machine with ACPI and starts it again, which needs no answering Guest Service.
+    case host
 }
 
 /// How a snapshot revert ends.
@@ -27,8 +55,34 @@ enum SnapshotRevert: Equatable {
     case start(keepGuestService: Bool)
 }
 
-/// QEMU keeps snapshots inside the qcow2 disk.
+/// QEMU runs each VM in its own process, which outlives the daemon, and keeps snapshots inside the qcow2 disk.
 struct QEMUEngine: VMEngine {
+    let home: GlovHome
+    var runsInDaemon: Bool { false }
+    var reboot: RebootStrategy { .guest }
+
+    /// A Windows install starts its 60-minute limit when the installer first boots, recorded in vm.json.
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
+        let vm = try VirtualMachine(config: config)
+        if try await vm.attach() { return Launch(machine: vm, attached: true) }
+        if let refusal = WindowsInstall.refusal(config.name, config.install) { throw GlovError.unsupported(refusal) }
+        try await vm.start(loadSnapshot: loadSnapshot)
+        if config.install != nil {
+            // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
+            let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+            do { _ = try home.update(config.name) { config in config.install?.started = started } } catch {
+                await vm.stop(timeout: .zero)
+                throw error
+            }
+        }
+        return Launch(machine: vm, attached: false)
+    }
+
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? {
+        let vm = try VirtualMachine(config: config)
+        return try await vm.attach() ? vm : nil
+    }
+
     private func running(_ machine: (any Machine)?) async -> VirtualMachine? {
         if let vm = machine as? VirtualMachine, await vm.isRunning { return vm }
         return nil
@@ -71,9 +125,29 @@ struct QEMUEngine: VMEngine {
     }
 }
 
-/// Virtualization.framework keeps snapshots as clones under the VM's snapshots directory (`VZSnapshots`), each with
-/// the egress settings of an isolated VM.
+/// Virtualization.framework runs each VM inside the daemon, and keeps snapshots as clones under the VM's snapshots
+/// directory (`VZSnapshots`), each with the egress settings of an isolated VM.
 struct VZEngine: VMEngine {
+    let home: GlovHome
+    let secrets: SecretBroker
+    /// The egress proxy's certificate authority, loaded (or made) at the first start of an isolated VM.
+    let tls = EgressTLSSource()
+    var runsInDaemon: Bool { true }
+    /// A guest that rebooted itself would stay in the same VZ process.
+    var reboot: RebootStrategy { .host }
+
+    /// An isolated VM reaches the network only through its egress proxy, made here.
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
+        let gate = config.isolated
+            ? EgressGate(proxy: EgressProxy(config: config, home: home, tls: try await tls.get(home), secrets: secrets)) : nil
+        let vm = VZMachine(config: config, egress: gate?.accept)
+        try await vm.start(restoring: loadSnapshot)
+        return Launch(machine: vm, attached: false)
+    }
+
+    /// A VZ guest ran inside the previous daemon and ended with it.
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+
     private func running(_ machine: (any Machine)?) async -> VZMachine? {
         if let vm = machine as? VZMachine, await vm.isRunning { return vm }
         return nil
@@ -112,5 +186,16 @@ struct VZEngine: VMEngine {
         if found.live { return .start(keepGuestService: false) }
         try VZSnapshots.revertStopped(config, name: snapshot)
         return .reverted
+    }
+}
+
+/// Loads the egress proxy's TLS authority once and keeps it for the daemon's lifetime.
+actor EgressTLSSource {
+    private var tls: EgressTLS?
+    func get(_ home: GlovHome) throws -> EgressTLS {
+        if let tls { return tls }
+        let loaded = try EgressTLS(ca: try EgressCA.loadOrCreate(home: home))
+        tls = loaded
+        return loaded
     }
 }
