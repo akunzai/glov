@@ -28,7 +28,8 @@ import Testing
         let dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
         await dispatcher.startGuestService(config)
         defer { Task { await dispatcher.stopGuestServiceForTesting("box") } }
-        for _ in 0..<400 where await dispatcher.guestServiceForTesting("box")?.isReady != true { try await Task.sleep(for: .milliseconds(25)) }
+        let agent = try #require(await dispatcher.guestServiceForTesting("box"))
+        let initialGen = await agent.waitForReconciliation()
         func call(_ method: String, _ params: some Encodable) async throws {
             let r = await dispatcher.handle(.init(id: 1, method: method, params: try JSONValue(encoding: params)))
             #expect(r.error == nil, "\(method): \(String(describing: r.error))")
@@ -46,5 +47,12 @@ import Testing
         #expect(file(GitSignIn.signInsPath) == "")
         #expect(file(GitSignIn.gitConfigPath) == "[core]\n\teditor = vim\n")
         #expect(fake.files[Self.ghHosts] == nil)
+
+        // A grant added while disconnected reconciles on the next session.
+        try await call(Method.secretGrant, Params.SecretGrant(vm: "box", names: ["gh"]))
+        fake.files[GitSignIn.signInsPath] = nil
+        fake.dropConnection()
+        _ = await agent.waitForReconciliation(after: initialGen)
+        #expect(file(GitSignIn.signInsPath) == "github.com github gh\n")
     }
 }

@@ -28,8 +28,9 @@ import Testing
         #expect(throws: ProvisionError.self) { try configurator.configure(config, diskSize: "16G") }
 
         let updated = try configurator.configure(config, cpus: 6, memory: "8G", diskSize: "64G")
-        #expect(updated.cpus == 6)
-        #expect(updated.memory == "8G")
+        #expect(!updated.grewQEMUDisk)
+        #expect(updated.config.cpus == 6)
+        #expect(updated.config.memory == "8G")
         let size = try FileManager.default.attributesOfItem(atPath: disk)[.size] as? UInt64
         #expect(size == (64 << 30))
     }
@@ -60,18 +61,22 @@ import Testing
 
         // Refuse shrinking below 100 GiB.
         #expect(throws: ProvisionError.self) { try configurator.configure(config, diskSize: "80G") }
-        #expect(!FileManager.default.fileExists(atPath: VMConfigurator.pendingPartitionResizePath(dir)))
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
 
         // Refuse resizing when snapshots exist.
         snapshotsJSON = #"[{"name":"clean","date-sec":1700000000,"vm-state-size":0}]"#
         #expect(throws: ProvisionError.self) { try configurator.configure(config, diskSize: "150G") }
-        #expect(!FileManager.default.fileExists(atPath: VMConfigurator.pendingPartitionResizePath(dir)))
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
 
-        // Grow to 150 GiB when no snapshots exist.
+        // Unchanged size reports no QEMU disk growth.
         snapshotsJSON = "[]"
+        let unchanged = try configurator.configure(config, diskSize: "100G")
+        #expect(!unchanged.grewQEMUDisk)
+
+        // Grow to 150 GiB when no snapshots exist; VMConfigurator reports growth without writing markers itself.
         let updated = try configurator.configure(config, cpus: 8, memory: "16G", diskSize: "150G")
-        #expect(updated.cpus == 8 && updated.memory == "16G")
-        #expect(FileManager.default.fileExists(atPath: VMConfigurator.pendingPartitionResizePath(dir)))
+        #expect(updated.config.cpus == 8 && updated.config.memory == "16G" && updated.grewQEMUDisk)
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
         #expect(calls.list.contains { $0.0 == "qemu-img" && $0.1 == ["resize", disk, String(150 << 30)] })
     }
 
@@ -103,8 +108,8 @@ import Testing
         let win = VMConfig(name: "win", directory: "/vm/win", engine: .qemu, memory: "8G", firmwareCode: "/fw/code.fd")
         let lin = VMConfig(name: "lin", directory: "/vm/lin", engine: .vz, memory: "4G", firmwareCode: "", tpm: false)
         let configurator = VMConfigurator()
-        #expect(try configurator.configure(win, balloon: true).balloon)
-        #expect(try !configurator.configure(win, balloon: false).balloon)
+        #expect(try configurator.configure(win, balloon: true).config.balloon)
+        #expect(try !configurator.configure(win, balloon: false).config.balloon)
         #expect(throws: ProvisionError.self) { try configurator.configure(lin, balloon: true) }
     }
 
@@ -151,17 +156,20 @@ import Testing
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
         let dir = f.home.directory(of: "win11")
-        let marker = VMConfigurator.pendingPartitionResizePath(dir)
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let gen = await agent.waitForReconciliation()
+        let marker = PendingGuestWork.partitionResize.path(in: dir)
         FileManager.default.createFile(atPath: marker, contents: Data())
         let ranResize = Box("no")
         f.fake.script = { argv in
-            if argv.first == "powershell.exe", argv.last == VMConfigurator.windowsResizePartitionScript {
+            if argv.first == "powershell.exe", argv.last == PendingGuestWork.windowsResizePartitionScript {
                 ranResize.value = "yes"
             }
             return [.exit(0)]
         }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: marker) }
+        await agent.waitForReconciliation(after: gen)
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
         #expect(ranResize.value == "yes")
     }
 
@@ -199,17 +207,17 @@ import Testing
         let setResult = try #require(try setResp.result?.decode(Results.DNS.self))
         #expect(setResult == .init(vm: "win", servers: ["1.1.1.1", "2606:4700:4700::1111"], applied: false))
         #expect(try home.loadConfig("win").dns == ["1.1.1.1", "2606:4700:4700::1111"])
-        #expect(!FileManager.default.fileExists(atPath: VMConfigurator.pendingDNSResetPath(home.directory(of: "win"))))
+        #expect(!PendingGuestWork.isPending(.dnsReset, in: home.directory(of: "win")))
 
         let resetResp = try await callDNS("win", [])
         let resetResult = try #require(try resetResp.result?.decode(Results.DNS.self))
         #expect(resetResult == .init(vm: "win", servers: [], applied: false))
         #expect(try home.loadConfig("win").dns == nil)
-        #expect(FileManager.default.fileExists(atPath: VMConfigurator.pendingDNSResetPath(home.directory(of: "win"))))
+        #expect(PendingGuestWork.isPending(.dnsReset, in: home.directory(of: "win")))
 
         let setAgain = try await callDNS("win", ["8.8.8.8"])
         #expect(try setAgain.result?.decode(Results.DNS.self).servers == ["8.8.8.8"])
-        #expect(!FileManager.default.fileExists(atPath: VMConfigurator.pendingDNSResetPath(home.directory(of: "win"))))
+        #expect(!PendingGuestWork.isPending(.dnsReset, in: home.directory(of: "win")))
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -224,9 +232,12 @@ import Testing
             return [.exit(0)]
         }
 
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let gen0 = await agent.waitForReconciliation()
+
         // Unconfigured VM (dns == nil, no reset marker) leaves guest DNS untouched across sessions.
         f.fake.dropConnection()
-        _ = try await f.client.call(Method.vmWait, Params.Wait(vm: "win11", state: "guest-ready", timeout: 10), as: Results.VMInfo.self)
+        let gen1 = await agent.waitForReconciliation(after: gen0)
         #expect(commands.withLock { $0.isEmpty })
 
         // Live set updates immediately and persists for future sessions.
@@ -236,21 +247,23 @@ import Testing
 
         let countBeforeReconnect = commands.withLock { $0.count }
         f.fake.dropConnection()
-        await eventually { commands.withLock { $0.count } > countBeforeReconnect }
+        let gen2 = await agent.waitForReconciliation(after: gen1)
+        #expect(commands.withLock { $0.count } > countBeforeReconnect)
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript(["1.1.1.1", "8.8.8.8"]))
 
         // Live reset restores DHCP and clears the reset marker.
         let resetResult = try await f.client.call(Method.vmDNS, Params.DNS(vm: "win11", servers: []), as: Results.DNS.self)
         #expect(resetResult == .init(vm: "win11", servers: [], applied: true))
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript([]))
-        #expect(!FileManager.default.fileExists(atPath: VMConfigurator.pendingDNSResetPath(f.config.directory)))
+        #expect(!PendingGuestWork.isPending(.dnsReset, in: f.config.directory))
 
         // Pending reset marker when disconnected runs once on reconnect and is removed.
-        let marker = VMConfigurator.pendingDNSResetPath(f.config.directory)
+        let marker = PendingGuestWork.dnsReset.path(in: f.config.directory)
         FileManager.default.createFile(atPath: marker, contents: Data())
         let countBeforeResetReconnect = commands.withLock { $0.count }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: marker) }
+        await agent.waitForReconciliation(after: gen2)
+        #expect(!PendingGuestWork.isPending(.dnsReset, in: f.config.directory))
         #expect(commands.withLock { $0.count } == countBeforeResetReconnect + 1)
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript([]))
     }
@@ -273,11 +286,11 @@ import Testing
             try configurator.configure(win, removeForwardHostPorts: [9999])
         }
 
-        let added = try configurator.configure(win, addForwards: [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)])
+        let added = try configurator.configure(win, addForwards: [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)]).config
         #expect(added.portForwards == [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)])
 
         // Adding the exact same mapping is idempotent.
-        let idempotent = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 80)])
+        let idempotent = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 80)]).config
         #expect(idempotent.portForwards == added.portForwards)
 
         // Same host port mapped to a different guest port fails.
@@ -286,7 +299,7 @@ import Testing
         }
 
         // Removing and re-adding the same host port in one call works.
-        let replaced = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 8080)], removeForwardHostPorts: [8080])
+        let replaced = try configurator.configure(added, addForwards: [.init(host: 8080, guest: 8080)], removeForwardHostPorts: [8080]).config
         #expect(replaced.portForwards == [.init(host: 8443, guest: 443), .init(host: 8080, guest: 8080)])
     }
 
@@ -347,7 +360,7 @@ import Testing
         #expect(!stopped.applied && !stopped.restartRequired && (1024...65535).contains(stopped.port))
         #expect(try home.loadConfig("win").sshPort == stopped.port)
         #expect(FileManager.default.fileExists(atPath: stopped.keyPath))
-        #expect(FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(home.directory(of: "win"))))
+        #expect(PendingGuestWork.isPending(.sshSetup, in: home.directory(of: "win")))
 
         // Re-running without --ssh-port keeps the assigned port and key.
         let keyData = try Data(contentsOf: URL(fileURLWithPath: stopped.keyPath))
@@ -373,15 +386,18 @@ import Testing
         let explicitPort = try WindowsProvisioner.freePort()
         let failed = await f.failure(Method.vmSSH, ["vm": "win11", "port": .int(explicitPort)])
         #expect(failed?.message.contains("saved SSH port \(explicitPort)") == true)
-        let sshMarker = VMConfigurator.pendingSSHSetupPath(f.config.directory)
+        let sshMarker = PendingGuestWork.sshSetup.path(in: f.config.directory)
         #expect(FileManager.default.fileExists(atPath: sshMarker))
 
         // Configure DNS as well, then allow SSH setup to succeed on reconnect.
+        let sshAgent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let beforeSSHReconnect = await sshAgent.waitForReconciliation()
         try f.home.update("win11") { $0.dns = ["1.1.1.1"] }
         sshExit.withLock { $0 = 0 }
         commands.withLock { $0.removeAll() }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: sshMarker) }
+        await sshAgent.waitForReconciliation(after: beforeSSHReconnect)
+        #expect(!FileManager.default.fileExists(atPath: sshMarker))
         let ran = commands.withLock { $0 }
         #expect(ran.count == 2)
         #expect(ran[0].contains("Set-DnsClientServerAddress") && ran[1].contains("glov-setup-openssh-server.ps1"))

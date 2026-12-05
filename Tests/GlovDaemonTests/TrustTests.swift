@@ -1,5 +1,6 @@
 import Foundation
 import GlovCore
+import Synchronization
 import Testing
 
 @testable import GlovDaemon
@@ -75,7 +76,7 @@ import Testing
             try env.write(toFile: path, atomically: true, encoding: .utf8)
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "set -e\n" + VMGuestService.nodeTrustFix(environment: path)]
+            p.arguments = ["-c", "set -e\n" + GuestReconciler.nodeTrustFix(environment: path)]
             try await runToExit(p)
             #expect(p.terminationStatus == 0)
             return try String(contentsOfFile: path, encoding: .utf8)
@@ -89,10 +90,44 @@ import Testing
     }
 
     @Test func theGuestScriptWritesEachCertificateAndRebuildsOnlyOnAChange() {
-        let script = VMGuestService.trustScript([.init(name: "corp", certificate: "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n")])
-        #expect(script.hasPrefix("set -e\n" + VMGuestService.nodeTrustFix()))
+        let script = GuestReconciler.trustScript([.init(name: "corp", certificate: "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n")])
+        #expect(script.hasPrefix("set -e\n" + GuestReconciler.nodeTrustFix()))
         #expect(script.contains("d=/usr/local/share/ca-certificates/glov-trust;"))
         #expect(script.contains("cat > \"$t/corp.crt\" <<'GLOV_PEM'\n-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\nGLOV_PEM\n"))
         #expect(script.contains("diff -r -q") && script.contains("update-ca-certificates --fresh"))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func liveAndSessionTrustReconcilesCertificatesOnRunningAndReconnectedLinuxGuests() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
+        try home.create(VMConfig(
+            name: "box", directory: home.directory(of: "box"), firmwareCode: home.path + "/code.fd", tpm: false,
+            isolated: true, egress: .init()))
+        let config = try home.loadConfig("box")
+        let fake = try FakeGuestService(socketPath: config.guestSocketPath)
+        defer { fake.stop() }
+        fake.os = "linux"
+        let scripts = Mutex<[String]>([])
+        fake.script = { argv in
+            if argv.first == "sh", argv.count >= 3 { scripts.withLock { $0.append(argv[2]) } }
+            return [.out("stdout", "changed\n"), .exit(0)]
+        }
+
+        let dispatcher = Dispatcher(home: home)
+        await dispatcher.startGuestService(config)
+        defer { Task { await dispatcher.stopGuestServiceForTesting("box") } }
+        let agent = try #require(await dispatcher.guestServiceForTesting("box"))
+        let gen = await agent.waitForReconciliation()
+        #expect(scripts.withLock { $0.count } == 1)
+
+        let pem = try caPEM()
+        #expect(try await call(dispatcher, Method.trustAdd, Params.Trust(vm: "box", name: "corp", certificate: pem)).error == nil)
+        #expect(scripts.withLock { $0.last }?.contains("corp.crt") == true)
+
+        fake.dropConnection()
+        _ = await agent.waitForReconciliation(after: gen)
+        #expect(scripts.withLock { $0.last }?.contains("corp.crt") == true)
     }
 }
