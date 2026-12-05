@@ -15,6 +15,10 @@ _Avoid_: Guest agent
 The resident glov service inside a guest that carries out requests from the host.
 _Avoid_: Agent, guest agent
 
+**Restored egress**:
+The egress settings a VM gets back when it is reverted to a snapshot (or, on a Windows host, reset to its template):
+the snapshot's, except that nothing taken away since comes back, and a revert through `glov mcp` widens nothing.
+
 **VM engine**:
 The hypervisor backend that runs a VM: QEMU or Virtualization.framework on macOS, the Host Compute Service on Windows.
 _Avoid_: Engine, hypervisor

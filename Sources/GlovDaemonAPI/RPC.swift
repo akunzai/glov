@@ -414,10 +414,12 @@ public enum Params {
     }
 
     /// `snapshot.create`, `snapshot.revert` and `snapshot.delete`; `name` is 1 to 64 characters of `A-Za-z0-9._-`.
+    /// `mcp` marks a revert relayed by `glov mcp`: it gives back no host, private host or MCP edits the VM lacks now.
     public struct Snapshot: Codable, Sendable {
         public var vm: String
         public var name: String
-        public init(vm: String, name: String) { self.vm = vm; self.name = name }
+        public var mcp: Bool?
+        public init(vm: String, name: String, mcp: Bool? = nil) { self.vm = vm; self.name = name; self.mcp = mcp }
     }
 
     /// `share` is a share name, optionally followed by `/<subdir>` to sync one directory of it.

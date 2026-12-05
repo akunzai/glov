@@ -378,7 +378,7 @@ public actor Dispatcher {
             let p = try params.decode(Params.Snapshot.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                try await self.revertSnapshot(name, p.name)
+                try await self.revertSnapshot(name, p.name, mcp: p.mcp == true)
                 return try JSONValue(encoding: await self.info(name))
             }
         case Method.snapshotDelete:
@@ -946,8 +946,8 @@ public actor Dispatcher {
         try await Snapshots.deleteStopped(config, name: snapshot)
     }
 
-    private func revertSnapshot(_ name: String, _ snapshot: String) async throws {
-        if try home.loadConfig(name).engine == .vz { return try await revertVZSnapshot(name, snapshot) }
+    private func revertSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
+        if try home.loadConfig(name).engine == .vz { return try await revertVZSnapshot(name, snapshot, mcp: mcp) }
         if let vm = await runningVM(name) {
             // snapshot-load into a running guest aborts QEMU, so the running machine is discarded (it is being
             // replaced anyway) and QEMU is started afresh straight into the snapshot.
@@ -971,32 +971,17 @@ public actor Dispatcher {
 
     /// Like QEMU: a live snapshot restarts (or starts) the guest into it, a disk-only one needs the VM stopped and leaves it so.
     ///
-    /// An isolated VM first gets back the egress policy it had when the snapshot was taken, so a reverted guest never runs
-    /// under what a later task was allowed; a refused revert leaves the policy alone. Its secret grants are those of the
-    /// snapshot that it still has, so a revert never grants back a secret revoked since. Its subscriptions are vm.json's
-    /// as they are now, with their tokens' grants and runtime hosts: signing in and out is the owner's on the Mac, so a
-    /// template snapshot taken before a `glov secret login` keeps it, and one taken before a logout does not undo it.
-    /// The guest is switched to match at its next Guest Service session.
-    private func revertVZSnapshot(_ name: String, _ snapshot: String) async throws {
+    /// An isolated VM first gets its restored egress (`VMConfig.Egress.restored`); a refused revert leaves the policy
+    /// alone. The guest is switched to match at its next Guest Service session.
+    private func revertVZSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
         let config = try home.loadConfig(name)
         let found = try VZSnapshots.find(config, snapshot)
         let running = await runningVZ(name)
         if running != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
         if let egress = VZSnapshots.savedEgress(config, snapshot) {  // the caller holds the VM's lock
+            let profiles = harnessProfiles
             try home.update(name) { config in
-                let current = Set(config.egress?.secrets ?? [])
-                var restored = egress
-                restored.secrets = egress.secrets?.filter(current.contains)
-                if restored.secrets?.isEmpty == true { restored.secrets = nil }
-                restored.subscriptions = config.egress?.subscriptions
-                for p in self.harnessProfiles where restored.subscriptions?.contains(p.name) == true {
-                    guard let sub = p.subscription else { continue }
-                    for n in sub.secrets.map({ p.secretName(vm: name, $0.name) }) where current.contains(n) && restored.secrets?.contains(n) != true {
-                        restored.secrets = (restored.secrets ?? []) + [n]
-                    }
-                    for host in sub.runtime where !restored.allow.contains(host) { restored.allow.append(host) }
-                }
-                config.egress = restored
+                config.egress = .restored(vm: name, saved: egress, current: config.egress, profiles: profiles, mcp: mcp)
             }
         }
         if let vm = running {
