@@ -134,7 +134,9 @@ public actor VMGuestService {
         self.init(config: config, channel: GuestChannel(socketPath: config.guestSocketPath, log: DaemonLog.vm(config.name)), guestServiceDirectory: guestServiceDirectory)
     }
 
-    public init(config: VMConfig, channel: GuestChannel, guestServiceDirectory: String = GuestServiceDistribution.directory) {
+    /// `defaultOS` is the guest OS to assume before the Guest Service has said (its VM engine's `guestOS`).
+    public init(config: VMConfig, channel: GuestChannel, guestServiceDirectory: String = GuestServiceDistribution.directory, defaultOS: String = "windows") {
+        self.defaultOS = defaultOS
         self.guestServiceDirectory = guestServiceDirectory
         self.config = config
         self.channel = channel
@@ -378,7 +380,7 @@ public actor VMGuestService {
     }
 
     /// The guest OS to assume before the Guest Service has said.
-    private var defaultOS: String { config.engine == .vz ? "linux" : "windows" }
+    private let defaultOS: String
 
     /// Asks a Windows Guest Service to restart the guest; it answers before the guest goes down.
     func requestReboot() async throws { _ = try await channel.request("power.reboot") }

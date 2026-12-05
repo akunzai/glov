@@ -534,7 +534,7 @@ public actor Dispatcher {
 
     private func setDNS(_ name: String, servers: [String]) async throws -> Results.DNS {
         let current = try home.loadConfig(name)
-        guard current.engine == .qemu else { throw ProvisionError("--dns is for QEMU (Windows) VMs") }
+        if let refusal = engine(current).refusal(.dns, vm: name) { throw refusal }
         let canonical = servers.isEmpty ? [] : try VMConfig.parseDNS(servers, allowAuto: false)
         let home = home
         _ = try await Blocking.run {
@@ -559,9 +559,7 @@ public actor Dispatcher {
 
     private func configureSSH(_ name: String, port requestedPort: Int?) async throws -> Results.SSH {
         let current = try home.loadConfig(name)
-        guard current.engine == .qemu else {
-            throw ProvisionError("--ssh is for QEMU (Windows) VMs; VZ VMs already support glov ssh over vsock")
-        }
+        if let refusal = engine(current).refusal(.sshForward, vm: name) { throw refusal }
         guard current.install == nil else {
             throw ProvisionError("VM \(name) has an unfinished Windows install")
         }
@@ -598,7 +596,7 @@ public actor Dispatcher {
     /// virtio-balloon, saving the choice in vm.json for every start, and reports it.
     private func balloon(_ name: String, size: String?, auto: Bool) async throws -> Results.Balloon {
         var config = try home.loadConfig(name)
-        guard config.engine == .qemu else { throw config.engine.unsupported("vm balloon") }
+        if let refusal = engine(config).refusal(.balloon, vm: name) { throw refusal }
         guard let configured = config.memoryBytes else { throw ProvisionError("cannot read VM \(name)'s memory \(config.memory)") }
         var fixed: UInt64?
         if let size {
@@ -943,9 +941,7 @@ public actor Dispatcher {
     func openSSH(_ reference: String) async throws -> Int32 {
         let name = try resolve(reference)
         let config = try home.loadConfig(name)
-        guard config.engine == .vz else {
-            throw RPCError(code: RPCError.failed, message: "VM \(name) is a QEMU VM: glov ssh reaches it through its forwarded sshPort")
-        }
+        if let refusal = engine(config).refusal(.sshRelay, vm: name) { throw refusal }
         guard let vm = machines[name] as? any VsockMachine, await vm.isRunning else {
             throw RPCError(code: RPCError.failed, message: "VM \(name) is not running; start it with glov vm start \(name)")
         }
@@ -1008,22 +1004,14 @@ public actor Dispatcher {
         var subjects: [StatsCollector.Subject] = []
         for (name, vm) in running {
             let config = vm.config
-            var pid = await vm.processID
-            var problem: String?
-            if pid == nil, config.engine == .vz {
-                let held = config.disk ?? config.firmwareVars
-                pid = MacResources.process(holding: held)
-                if pid == nil { problem = "no Virtualization.framework process holds \(held) open" }
-            } else if pid == nil {
-                problem = "no qemu process"
-            }
+            let (pid, problem) = await engine(config).process(of: vm)
             let agent = agents[name], enabled = config.guestService
             var subject = StatsCollector.Subject(config: config, pid: pid, macProblem: problem) {
                 guard let agent else { return (nil, enabled ? "Guest Service is not connected" : "Guest Service is disabled") }
                 return await agent.guestStats()
             }
             // The device is the running VM's; the mode is vm.json's, which `vm balloon` changes while the VM runs.
-            if config.engine == .qemu, config.balloon, let qemu = vm as? VirtualMachine {
+            if config.balloon, let qemu = vm as? VirtualMachine {
                 let saved = (try? home.loadConfig(name)) ?? config
                 subject.balloonMode = saved.balloonAuto ? "auto" : saved.balloonTarget != nil ? "fixed" : nil
                 subject.balloon = { try? await QMPBalloon(vm: qemu).actual() }
@@ -1034,7 +1022,7 @@ public actor Dispatcher {
     }
 
     private func unavailableGuestService(config: VMConfig?, state: String, reason: String) async -> Results.GuestServiceStatus {
-        let os = config?.engine == .vz ? "linux" : "windows"
+        let os = config.map { engine($0).guestOS } ?? "windows"
         let version = try? await Blocking.run { [guestServiceDirectory] in try GuestServiceDistribution.target(os: os, directory: guestServiceDirectory).version }
         return .init(state: state, os: os, update: .init(state: "unknown", targetVersion: version, problem: reason))
     }
@@ -1043,14 +1031,8 @@ public actor Dispatcher {
     func startGuestService(_ config: VMConfig) async {
         await stopGuestService(config.name)
         guard config.guestService else { return }
-        let agent: VMGuestService
-        if config.engine == .vz {
-            guard let vm = machines[config.name] as? VZMachine else { return }
-            // A vsock connect fails until the Guest Service listens, which takes a boot (and on first boot, cloud-init).
-            agent = VMGuestService(config: config, channel: GuestChannel(maxRetryInterval: .seconds(2), log: DaemonLog.vm(config.name)) { try await vm.connect() }, guestServiceDirectory: guestServiceDirectory)
-        } else {
-            agent = VMGuestService(config: config, guestServiceDirectory: guestServiceDirectory)
-        }
+        guard let channel = engine(config).guestChannel(config, machine: machines[config.name]) else { return }
+        let agent = VMGuestService(config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS)
         let name = config.name
         await agent.setTmpfsSecrets { [weak self] in await self?.tmpfsSecretValues(name) ?? nil }
         await agent.setHarnessMode { [weak self] in await self?.harnessMode(name) ?? nil }
@@ -1062,7 +1044,7 @@ public actor Dispatcher {
                 return config.egress?.trust ?? []
             }
         }
-        if config.engine == .qemu {
+        if engine(config).refusal(.dns, vm: config.name) == nil {
             await agent.setDNS { [weak self] in
                 guard let config = try? self?.home.loadConfig(name) else { return nil }
                 return config.dns
@@ -1281,7 +1263,7 @@ public actor Dispatcher {
         let name = try resolve(p.vm)
         try requireControl(name)
         let config = try home.loadConfig(name)
-        if config.engine == .vz { throw RPCError(code: RPCError.failed, message: "share sync: " + VMConfig.Share.liveMount) }
+        if let refusal = engine(config).refusal(.shareSync, vm: name) { throw refusal }
         let (shareName, subdir) = try ShareReference.parse(p.share)
         let share = try config.share(shareName)
         if config.install != nil {
