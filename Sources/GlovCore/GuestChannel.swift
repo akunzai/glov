@@ -308,11 +308,12 @@ public actor GuestChannel {
                 try? await self.clock.sleep(for: self.probeInterval)
             }
         }
-        // On a fixed cadence, so a hang is noticed within heartbeatMisses * heartbeatInterval + heartbeatTimeout.
+        // On a fixed cadence, so a hang is noticed within heartbeatMisses * heartbeatInterval + heartbeatTimeout. Without
+        // a session it asks again instead: a new boot's guest.ready brings one guest.info, whose answer can come too late.
         let heartbeat = Task {
             while !Task.isCancelled {
                 let start = self.clock.now
-                if info != nil { await beat() }
+                if info != nil { await beat() } else { try? await establish() }
                 try? await self.clock.sleep(until: start + self.heartbeatInterval)
             }
         }
