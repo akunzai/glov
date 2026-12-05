@@ -122,7 +122,7 @@ public actor GuestChannel {
     public private(set) var unresponsive = false
     /// Why the Guest Service is connected but unusable (for example a newer protocol, or no reply), if so.
     public var problem: String? {
-        if unresponsive { return "no reply from the Guest Service for \((ContinuousClock.now - lastFrame).components.seconds) s" }
+        if unresponsive { return "no reply from the Guest Service for \((clock.now - lastFrame).components.seconds) s" }
         return protocolProblem
     }
     public var isReady: Bool { info != nil && !unresponsive }
@@ -146,17 +146,19 @@ public actor GuestChannel {
     private var misses = 0
     /// Frames received so far, and when the last one came: any frame counts as a heartbeat reply.
     private var received = 0
-    private var lastFrame = ContinuousClock.now
+    private var lastFrame: ContinuousClock.Instant
+    /// Times heartbeats, retries and request timeouts.
+    private let clock: any GlovClock
 
     /// The QEMU virtio-serial chardev socket: it accepts as soon as QEMU runs, so retries stay at `retryInterval`.
     public init(
         socketPath: String, retryInterval: Duration = .milliseconds(500), probeInterval: Duration = .seconds(5),
         heartbeatInterval: Duration = .seconds(5), heartbeatTimeout: Duration = .seconds(3), heartbeatMisses: Int = 2,
-        log: @escaping Log = { _ in }
+        clock: any GlovClock = .system, log: @escaping Log = { _ in }
     ) {
         self.init(
             retryInterval: retryInterval, probeInterval: probeInterval, heartbeatInterval: heartbeatInterval, heartbeatTimeout: heartbeatTimeout,
-            heartbeatMisses: heartbeatMisses, log: log
+            heartbeatMisses: heartbeatMisses, clock: clock, log: log
         ) { try await Blocking.run { try UnixSocket.connect(path: socketPath) } }
     }
 
@@ -165,8 +167,10 @@ public actor GuestChannel {
     public init(
         retryInterval: Duration = .milliseconds(500), maxRetryInterval: Duration? = nil, probeInterval: Duration = .seconds(5),
         heartbeatInterval: Duration = .seconds(5), heartbeatTimeout: Duration = .seconds(3), heartbeatMisses: Int = 2,
-        log: @escaping Log = { _ in }, connector: @escaping Connector
+        clock: any GlovClock = .system, log: @escaping Log = { _ in }, connector: @escaping Connector
     ) {
+        self.clock = clock
+        lastFrame = clock.now
         self.connector = connector
         self.log = log
         self.retryInterval = retryInterval
@@ -246,7 +250,7 @@ public actor GuestChannel {
         let frame = GuestFraming.encode(try encoder.encode(JSONValue.object(message)))
         guard frame.count - 4 <= GuestFraming.maxFrame else { throw GuestServiceError.protocolViolation("request larger than 1 MiB") }
         let timer = Task {
-            try? await Task.sleep(for: timeout)
+            try? await self.clock.sleep(for: timeout)
             self.fail(id, GuestServiceError.timeout("\(method)"))
         }
         defer { timer.cancel() }
@@ -276,9 +280,9 @@ public actor GuestChannel {
                 setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
                 await session(fd)
                 delay = retryInterval
-                if !stopped { try? await Task.sleep(for: delay) }
+                if !stopped { try? await clock.sleep(for: delay) }
             } else {
-                if !stopped { try? await Task.sleep(for: delay) }
+                if !stopped { try? await clock.sleep(for: delay) }
                 delay = min(delay * 2, maxRetryInterval)
             }
         }
@@ -293,18 +297,18 @@ public actor GuestChannel {
             for _ in 0..<6 where !Task.isCancelled {
                 if isReady { return }
                 try? await establish()
-                try? await Task.sleep(for: self.probeInterval)
+                try? await self.clock.sleep(for: self.probeInterval)
             }
         }
         // On a fixed cadence, so a hang is noticed within heartbeatMisses * heartbeatInterval + heartbeatTimeout.
         let heartbeat = Task {
             while !Task.isCancelled {
-                let start = ContinuousClock.now
+                let start = self.clock.now
                 if info != nil { await beat() }
-                try? await Task.sleep(until: start + self.heartbeatInterval, clock: .continuous)
+                try? await self.clock.sleep(until: start + self.heartbeatInterval)
             }
         }
-        lastFrame = .now
+        lastFrame = clock.now
         for await frame in GuestFraming.frames(fd: fd, onEnd: { owner.close() }) { handle(frame) }
         probing.cancel()
         heartbeat.cancel()
@@ -361,7 +365,7 @@ public actor GuestChannel {
 
     private func handle(_ frame: Data) {
         received += 1
-        lastFrame = .now
+        lastFrame = clock.now
         misses = 0
         guard let message = try? JSONDecoder().decode(JSONValue.self, from: frame) else {
             log("dropped a \(frame.count)-byte frame from the Guest Service that is not JSON")
