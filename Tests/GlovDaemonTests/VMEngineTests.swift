@@ -21,6 +21,12 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         return Launch(machine: FixtureMachine(config: config), attached: false)
     }
     func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+    var guestOS: String { "windows" }
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? { nil }
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
+        GuestChannel(socketPath: config.guestSocketPath, log: DaemonLog.vm(config.name))
+    }
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) { (await machine.processID, nil) }
 
     private func record(_ call: String, _ running: (any Machine)?) { lock.withLock { _calls.append(call + (running == nil ? " stopped" : " running")) } }
 
@@ -101,5 +107,23 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         await d.stopInProcessVMs(timeout: .zero)
         let qemuRuns = await qemu.isRunning, vzRuns = await vz.isRunning
         #expect(qemuRuns && !vzRuns)
+    }
+
+    @Test func eachEngineRefusesOnlyTheFeaturesOfTheOther() throws {
+        let home = GlovHome(path: "/nonexistent")
+        let qemu = QEMUEngine(home: home), vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        let features: [EngineFeature] = [.dns, .sshForward, .balloon, .shareSync, .sshRelay]
+        #expect(features.filter { qemu.refusal($0, vm: "w") != nil } == [.sshRelay])
+        #expect(features.filter { vz.refusal($0, vm: "u") != nil } == [.dns, .sshForward, .balloon, .shareSync])
+        #expect("\(try #require(vz.refusal(.balloon, vm: "u")))".contains("not supported for VZ (Linux) VMs"))
+        #expect([qemu.guestOS, vz.guestOS] == ["windows", "linux"])
+    }
+
+    @Test func aVZVMWithoutAVsockMachineGetsNoGuestServiceChannel() {
+        let config = VMConfig(name: "u", directory: "/nonexistent/u", engine: .vz, firmwareCode: "", tpm: false)
+        let home = GlovHome(path: "/nonexistent")
+        let vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        #expect(vz.guestChannel(config, machine: nil) == nil)
+        #expect(vz.guestChannel(config, machine: FixtureMachine(config: config)) == nil)
     }
 }

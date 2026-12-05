@@ -16,6 +16,15 @@ protocol VMEngine: Sendable {
     var runsInDaemon: Bool { get }
     /// How `vm.reboot` restarts the guest.
     var reboot: RebootStrategy { get }
+    /// The guest OS the engine runs (`windows` or `linux`), as told before its Guest Service reports one.
+    var guestOS: String { get }
+    /// Why the engine's VMs lack `feature`, as the error to answer with; nil when they have it.
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)?
+    /// The channel to the Guest Service of `config`'s VM, whose machine is `machine`; nil when there is no machine that
+    /// can carry one. The channel connects (and reconnects) by itself while the guest boots.
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel?
+    /// The Mac process that runs `machine`, or why none was found.
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?)
 
     func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo]
     /// A live snapshot of a running VM, a disk-only one of a stopped VM.
@@ -27,6 +36,20 @@ protocol VMEngine: Sendable {
     func revertSnapshot(
         _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert
+}
+
+/// What only one engine's VMs have.
+enum EngineFeature {
+    /// `--dns`: DNS servers set in the guest (QEMU).
+    case dns
+    /// `--ssh`: an SSH port forwarded from the Mac (QEMU).
+    case sshForward
+    /// `vm balloon`: guest memory handed back to macOS (QEMU).
+    case balloon
+    /// `share sync`: a share mirrored into the guest on request (QEMU); VZ shares are live mounts.
+    case shareSync
+    /// `glov ssh` through the Guest Service's SSH relay over vsock (VZ).
+    case sshRelay
 }
 
 /// A started machine.
@@ -60,6 +83,22 @@ struct QEMUEngine: VMEngine {
     let home: GlovHome
     var runsInDaemon: Bool { false }
     var reboot: RebootStrategy { .guest }
+    var guestOS: String { "windows" }
+
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? {
+        guard feature == .sshRelay else { return nil }
+        return RPCError(code: RPCError.failed, message: "VM \(name) is a QEMU VM: glov ssh reaches it through its forwarded sshPort")
+    }
+
+    /// The virtio-serial channel (`guestSocketPath`).
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
+        GuestChannel(socketPath: config.guestSocketPath, log: DaemonLog.vm(config.name))
+    }
+
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) {
+        let pid = await machine.processID
+        return (pid, pid == nil ? "no qemu process" : nil)
+    }
 
     /// A Windows install starts its 60-minute limit when the installer first boots, recorded in vm.json.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
@@ -135,6 +174,31 @@ struct VZEngine: VMEngine {
     var runsInDaemon: Bool { true }
     /// A guest that rebooted itself would stay in the same VZ process.
     var reboot: RebootStrategy { .host }
+    var guestOS: String { "linux" }
+
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? {
+        switch feature {
+        case .dns: ProvisionError("--dns is for QEMU (Windows) VMs")
+        case .sshForward: ProvisionError("--ssh is for QEMU (Windows) VMs; VZ VMs already support glov ssh over vsock")
+        case .balloon: VMConfig.Engine.vz.unsupported("vm balloon")
+        case .shareSync: RPCError(code: RPCError.failed, message: "share sync: " + VMConfig.Share.liveMount)
+        case .sshRelay: nil
+        }
+    }
+
+    /// A vsock connection, which fails until the Guest Service listens: that takes a boot (and on first boot, cloud-init).
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
+        guard let vm = machine as? any VsockMachine else { return nil }
+        return GuestChannel(maxRetryInterval: .seconds(2), log: DaemonLog.vm(config.name)) { try await vm.connect(port: VZConfiguration.guestServicePort) }
+    }
+
+    /// The machine runs in this process, so it is found by the disk (or UEFI store) it holds open.
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) {
+        if let pid = await machine.processID { return (pid, nil) }
+        let held = machine.config.disk ?? machine.config.firmwareVars
+        if let pid = MacResources.process(holding: held) { return (pid, nil) }
+        return (nil, "no Virtualization.framework process holds \(held) open")
+    }
 
     /// An isolated VM reaches the network only through its egress proxy, made here.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {

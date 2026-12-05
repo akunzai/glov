@@ -348,6 +348,10 @@ private struct LaunchedQEMU: VMEngine {
 
     var runsInDaemon: Bool { qemu.runsInDaemon }
     var reboot: RebootStrategy { qemu.reboot }
+    var guestOS: String { qemu.guestOS }
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? { qemu.refusal(feature, vm: name) }
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? { qemu.guestChannel(config, machine: machine) }
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) { await qemu.process(of: machine) }
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
         let launch = try await qemu.start(config, loadSnapshot: loadSnapshot)
         machines.set(config.name, launch.machine as? VirtualMachine)

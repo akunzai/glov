@@ -75,7 +75,8 @@ actor FixtureMachine: Machine {
     func stop(timeout: Duration) async { isRunning = false }
 }
 
-/// A VM engine whose machines are `FixtureMachine`s (or what `start` makes); it has no snapshots.
+/// A VM engine whose machines are `FixtureMachine`s (or what `start` makes), talking to their Guest Service as QEMU
+/// does; it has every feature and no snapshots.
 struct FixtureEngine: VMEngine {
     var runsInDaemon = false
     var reboot = RebootStrategy.guest
@@ -83,6 +84,12 @@ struct FixtureEngine: VMEngine {
 
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch { Launch(machine: try await start(config), attached: false) }
     func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+    var guestOS: String { "windows" }
+    func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? { nil }
+    func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
+        GuestChannel(socketPath: config.guestSocketPath, log: DaemonLog.vm(config.name))
+    }
+    func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) { (await machine.processID, nil) }
     func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo] { [] }
     func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
     func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
