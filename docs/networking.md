@@ -579,8 +579,11 @@ git -C ~/src/proj fetch ~/tasks/t1/.git/result.bundle HEAD:refs/heads/t1
   taking its snapshot, or pass a stricter mode per run.
 - `glov vm harness install` takes the install hosts away again even when interrupted (Ctrl-C, a closed terminal or
   pipe); check `glov egress list` before `snapshot create`, since the snapshot keeps the allowlist it is taken with.
-- A revert restores the snapshot's allowlist, but of its secret grants only those the VM still has: a secret revoked
-  since stays revoked, and one granted since is dropped. Grant it again after the revert if the task needs it.
+- A revert restores the snapshot's allowlist, but never what was taken away since: of its secret grants only those the
+  VM still has stay (one granted since is dropped; grant it again after the revert if the task needs it), a VM
+  restricted since with `--egress restricted` stays restricted, and a certificate removed with `glov vm trust remove`
+  or a repository removed with `glov secret repos` stays out. A revert through `glov mcp` also gives back no host,
+  private host or MCP edits the VM lacks now.
 - The clone is the guest's; the working repo on the Mac is never shared. Never run git inside the clone on the Mac:
   the guest can write its hooks and config. Fetching its bundle from the working repo reads only the bundle file.
 - An MCP client has `snapshot_revert`, `vm_start`, `vm_status`, `vm_stop` and `exec` (with `"as": "user"` and `cwd`)

@@ -1,0 +1,68 @@
+{
+  "about": "Restored egress (GLOSSARY.md): the egress settings a VM gets back from a snapshot. Read by Tests/GlovCoreTests/RestoredEgressTests.swift and windows/internal/daemon/restoredegress_test.go, so both editions keep one rule. current null is a VM with no egress settings now.",
+  "cases": [
+    {
+      "name": "a secret revoked since stays revoked, one granted since is dropped",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": ["example.com"], "secrets": ["npm", "github"]},
+      "current": {"allow": ["example.com"], "secrets": ["github", "pypi"]},
+      "restored": {"allow": ["example.com"], "secrets": ["github"]}
+    },
+    {
+      "name": "a VM restricted since stays restricted and withholds its tmpfs secrets",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": [], "secrets": ["npm"], "open": true, "plainSecrets": ["npm"]},
+      "current": {"allow": [], "secrets": ["npm"]},
+      "restored": {"allow": [], "secrets": ["npm"]}
+    },
+    {
+      "name": "a VM still open keeps only the tmpfs secrets the owner still lets it hold",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": [], "secrets": ["npm", "pypi"], "open": true, "plainSecrets": ["npm", "pypi"]},
+      "current": {"allow": [], "secrets": ["npm", "pypi"], "open": true, "plainSecrets": ["pypi"]},
+      "restored": {"allow": [], "secrets": ["npm", "pypi"], "open": true, "plainSecrets": ["pypi"]}
+    },
+    {
+      "name": "a certificate and a repository removed since stay out",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": [], "repos": ["github.com/o/a", "github.com/o/b"], "trust": [{"name": "corp", "certificate": "A"}, {"name": "lab", "certificate": "B"}]},
+      "current": {"allow": [], "repos": ["github.com/o/a"], "trust": [{"name": "lab", "certificate": "B"}]},
+      "restored": {"allow": [], "repos": ["github.com/o/a"], "trust": [{"name": "lab", "certificate": "B"}]}
+    },
+    {
+      "name": "the subscriptions are today's, with their granted tokens and runtime hosts",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": ["api.anthropic.com"], "secrets": ["github", "iso.claude.token"], "subscriptions": ["claude"]},
+      "current": {"allow": ["github.com"], "secrets": ["github", "iso.codex.access", "iso.codex.refresh"], "subscriptions": ["codex"]},
+      "restored": {"allow": ["api.anthropic.com", "auth.openai.com", "chatgpt.com"], "secrets": ["github", "iso.codex.access", "iso.codex.refresh"], "subscriptions": ["codex"]}
+    },
+    {
+      "name": "a VM with no egress settings now gets the allowlist back and nothing that was taken away",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": ["example.com"], "mcpEdits": true, "secrets": ["npm"], "open": true, "plainSecrets": ["npm"], "repos": ["github.com/o/a"], "trust": [{"name": "corp", "certificate": "A"}], "subscriptions": ["claude"]},
+      "current": null,
+      "restored": {"allow": ["example.com"], "mcpEdits": true}
+    },
+    {
+      "name": "the owner's revert gives back the allowlist, private hosts and MCP edits of the snapshot",
+      "vm": "iso", "mcp": false,
+      "saved": {"allow": ["example.com", "nas.lan"], "mcpEdits": true, "privateAllow": ["nas.lan"]},
+      "current": {"allow": ["added.example"]},
+      "restored": {"allow": ["example.com", "nas.lan"], "mcpEdits": true, "privateAllow": ["nas.lan"]}
+    },
+    {
+      "name": "an MCP revert gives back no host, private host or MCP edits the VM lacks now",
+      "vm": "iso", "mcp": true,
+      "saved": {"allow": ["example.com", "nas.lan", "old.lan"], "mcpEdits": true, "privateAllow": ["nas.lan", "old.lan"]},
+      "current": {"allow": ["example.com", "nas.lan", "added.example"], "privateAllow": ["nas.lan"]},
+      "restored": {"allow": ["example.com", "nas.lan"], "privateAllow": ["nas.lan"]}
+    },
+    {
+      "name": "an MCP revert keeps the runtime hosts of a subscription the VM has now",
+      "vm": "iso", "mcp": true,
+      "saved": {"allow": []},
+      "current": {"allow": ["auth.openai.com", "chatgpt.com"], "secrets": ["iso.codex.access"], "subscriptions": ["codex"]},
+      "restored": {"allow": ["auth.openai.com", "chatgpt.com"], "secrets": ["iso.codex.access"], "subscriptions": ["codex"]}
+    }
+  ]
+}

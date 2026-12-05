@@ -142,7 +142,7 @@ enum MCPTools {
             "Snapshot the VM's system disk before a risky step. A running VM gets a live snapshot (memory, devices and TPM included, the guest keeps running); a stopped VM a disk-only one. UEFI variables are covered on vz VMs only.",
             ["name": snapshotName], required: ["vm", "name"]),
         tool("snapshot_revert",
-            "Revert the VM to a snapshot. A live snapshot resumes the guest where it was (starting a stopped VM) and the Guest Service reconnects: vm_wait guest-ready, and the guest clock is corrected; commands running in the guest are lost. A disk-only snapshot needs the VM stopped (vm_stop) and leaves it stopped. UEFI variables are reverted on vz VMs only.",
+            "Revert the VM to a snapshot. A live snapshot resumes the guest where it was (starting a stopped VM) and the Guest Service reconnects: vm_wait guest-ready, and the guest clock is corrected; commands running in the guest are lost. A disk-only snapshot needs the VM stopped (vm_stop) and leaves it stopped. UEFI variables are reverted on vz VMs only. An isolated VM gets its egress settings back too (secrets, certificates and repositories removed since stay removed, a VM restricted since stays restricted); it never gives back hosts, private hosts or MCP edits the VM lacks now.",
             ["name": snapshotName], required: ["vm", "name"]),
         tool("snapshot_delete", "Delete a snapshot.", ["name": snapshotName], required: ["vm", "name"]),
         tool("share_sync",
@@ -180,8 +180,9 @@ enum MCPTools {
         guard let method = methods[name] else { return .init(content: [text("unknown tool \(name)")], isError: true) }
         do {
             var args = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(arguments ?? [:]))
-            // The daemon refuses an MCP client's policy change unless the VM opted in; the client cannot unset this.
-            if name == "egress_allow" || name == "egress_remove", case .object(var fields) = args {
+            // The daemon refuses an MCP client's policy change unless the VM opted in, and narrows its revert to what
+            // the VM has now; the client cannot unset this.
+            if ["egress_allow", "egress_remove", "snapshot_revert"].contains(name), case .object(var fields) = args {
                 fields["mcp"] = .bool(true)
                 args = .object(fields)
             }

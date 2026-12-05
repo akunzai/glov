@@ -113,6 +113,48 @@ private struct MixedFixture {
         #expect(try f.home.loadConfig("iso").egress?.allow == ["api.anthropic.com", "github.com"])
     }
 
+    @Test func revertingAnIsolatedVMKeepsTheRestrictionsMadeSinceItsSnapshot() async throws {
+        let f = try MixedFixture()
+        defer { f.cleanup() }
+        let dir = f.home.directory(of: "iso")
+        let ca = VMConfig.Egress.Trust(name: "corp", certificate: "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n")
+        let taken = VMConfig.Egress(
+            allow: ["example.com"], secrets: ["npm"], repos: ["github.com/o/a", "github.com/o/b"], trust: [ca], open: true, plainSecrets: ["npm"])
+        try f.home.create(VMConfig(name: "iso", directory: dir, engine: .vz, disk: dir + "/disk.img", firmwareCode: "", tpm: false, isolated: true, egress: taken))
+        try Data("disk".utf8).write(to: URL(fileURLWithPath: dir + "/disk.img"))
+        try Data("vars".utf8).write(to: URL(fileURLWithPath: try f.home.loadConfig("iso").firmwareVars))
+        _ = try await f.client.call(Method.snapshotCreate, ["vm": "iso", "name": "ready"])
+
+        // Since the snapshot the owner restricted the VM, removed its certificate and one repository.
+        try f.home.update("iso") {
+            $0.egress?.open = nil
+            $0.egress?.plainSecrets = nil
+            $0.egress?.trust = nil
+            $0.egress?.repos = ["github.com/o/a"]
+        }
+        _ = try await f.client.call(Method.snapshotRevert, ["vm": "iso", "name": "ready"])
+        #expect(try f.home.loadConfig("iso").egress == .init(allow: ["example.com"], secrets: ["npm"], repos: ["github.com/o/a"]))
+    }
+
+    @Test func anMCPRevertGivesBackNoHostsOrMCPEditsTheVMLacksNow() async throws {
+        let f = try MixedFixture()
+        defer { f.cleanup() }
+        let dir = f.home.directory(of: "iso")
+        let taken = VMConfig.Egress(allow: ["example.com", "lan.test"], mcpEdits: true, privateAllow: ["lan.test"])
+        try f.home.create(VMConfig(name: "iso", directory: dir, engine: .vz, disk: dir + "/disk.img", firmwareCode: "", tpm: false, isolated: true, egress: taken))
+        try Data("disk".utf8).write(to: URL(fileURLWithPath: dir + "/disk.img"))
+        try Data("vars".utf8).write(to: URL(fileURLWithPath: try f.home.loadConfig("iso").firmwareVars))
+        _ = try await f.client.call(Method.snapshotCreate, ["vm": "iso", "name": "ready"])
+
+        try f.home.update("iso") { $0.egress = .init(allow: ["example.com", "added.test"]) }
+        _ = try await f.client.call(Method.snapshotRevert, ["vm": "iso", "name": "ready", "mcp": true])
+        #expect(try f.home.loadConfig("iso").egress == .init(allow: ["example.com"]))
+
+        // The owner's own revert restores the snapshot's allowlist as before.
+        _ = try await f.client.call(Method.snapshotRevert, ["vm": "iso", "name": "ready"])
+        #expect(try f.home.loadConfig("iso").egress == taken)
+    }
+
     @Test func screenAndInputToolsReachAStoppedVZVMLikeAQEMUOne() async throws {
         let f = try MixedFixture()
         defer { f.cleanup() }

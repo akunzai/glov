@@ -53,7 +53,7 @@ jobs:
             if [ "$listed" -lt "$total" ]; then all; exit 0; fi
           fi
           if grep -qE '^guest/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo guest=true; else echo guest=false; fi >> "$GITHUB_OUTPUT"
-          if grep -qE '^(guest|windows|skills|diskimage)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^VERSION$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
+          if grep -qE '^(guest|windows|skills|diskimage|testdata)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^VERSION$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
           # Markdown under docs/ or at the root alone skips the Swift tests. Tests read skills/ and the page
           # HerdrView's warning links to (docs/isolated-harness-vms.md), so those still run them.
           docs='^docs/.+\.md$|^[^/]+\.md$'
