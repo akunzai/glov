@@ -8,8 +8,9 @@ enum PendingGuestWork: String, Sendable, Equatable, CaseIterable {
     case dnsReset = "reset-dns"
     case sshSetup = "setup-ssh"
 
-    static let windowsResizePartitionScript =
-        "$s=(Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ((Get-Partition -DriveLetter C).Size -lt $s) { Resize-Partition -DriveLetter C -Size $s }"
+    static let windowsResizePartitionScript = #"""
+        $ErrorActionPreference = 'Stop'; $c = Get-Partition -DriveLetter C; $disk = Get-Disk -Number $c.DiskNumber; $s = (Get-PartitionSupportedSize -DriveLetter C).SizeMax; if (($disk.Size - ($c.Offset + $s)) -gt 16MB) { $after = @(Get-Partition -DiskNumber $c.DiskNumber | Where-Object { $_.Offset -ge ($c.Offset + $c.Size) } | Sort-Object PartitionNumber -Descending); $blocked = @($after | Where-Object { $_.Type -ne 'Recovery' -and ([string]$_.GptType).ToLowerInvariant() -ne '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' }); if ($blocked.Count -gt 0) { $desc = ($blocked | ForEach-Object { "partition $($_.PartitionNumber) ($($_.Type))" }) -join ', '; Write-Error "cannot expand C: past $desc"; exit 1 }; if ($after.Count -gt 0) { $ErrorActionPreference = 'Continue'; & reagentc /disable 2>&1 | Out-Null; foreach ($p in $after) { $dp = @("select disk $($c.DiskNumber)", "select partition $($p.PartitionNumber)", 'delete partition override') | & diskpart 2>&1; if ($LASTEXITCODE -ne 0) { Write-Error (($dp | Out-String).Trim()); exit 1 } }; $ErrorActionPreference = 'Stop'; Update-HostStorageCache | Out-Null; $s = (Get-PartitionSupportedSize -DriveLetter C).SizeMax } }; if ($c.Size -lt $s) { Resize-Partition -DriveLetter C -Size $s; $c = Get-Partition -DriveLetter C }; $rem = $disk.Size - ($c.Offset + $c.Size); if ($rem -gt 16MB) { Write-Error "C: remained at $($c.Size) bytes with $([math]::Round($rem / 1MB)) MiB unallocated"; exit 1 }; exit 0
+        """#.trimmingCharacters(in: .whitespacesAndNewlines)
 
     func path(in directory: String) -> String {
         directory + "/" + rawValue
@@ -406,10 +407,11 @@ public actor GuestReconciler {
         guard PendingGuestWork.isPending(.partitionResize, in: vmDirectory) else { return nil }
         do {
             let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", PendingGuestWork.windowsResizePartitionScript], timeout: 30))
+                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", PendingGuestWork.windowsResizePartitionScript], timeout: 120))
             guard !Task.isCancelled else { return nil }
-            if r.code == 0 {
+            if r.exited, r.code == 0 {
                 PendingGuestWork.clear(.partitionResize, in: vmDirectory)
+                DaemonLog.write("\(vmName): expanded Windows system partition")
                 return nil
             }
             let problem = "cannot expand Windows system partition: \(failure("Resize-Partition", r))"
