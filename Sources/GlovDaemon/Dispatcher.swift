@@ -36,6 +36,8 @@ public actor Dispatcher {
     private var egressTLSCache: EgressTLS?
     /// Starts a VZ VM again during `vm.reboot` in place of `startVM` (tests, which cannot boot one).
     private var restartForTesting: (@Sendable (String) async throws -> Void)?
+    /// The VM engines, by the engine a VM's config names.
+    private let engines: [VMConfig.Engine: any VMEngine]
 
     public init(home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory) {
         self.init(
@@ -45,8 +47,9 @@ public actor Dispatcher {
 
     init(
         home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory,
-        secrets: SecretBroker? = nil
+        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine] = [.qemu: QEMUEngine(), .vz: VZEngine()]
     ) {
+        self.engines = engines
         self.secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
@@ -904,12 +907,6 @@ public actor Dispatcher {
 
     func machineForTesting(_ name: String) async -> VirtualMachine? { await runningVM(name) }
 
-    /// The running VZ machine of `name`, if any.
-    private func runningVZ(_ name: String) async -> VZMachine? {
-        if let vm = machines[name] as? VZMachine, await vm.isRunning { return vm }
-        return nil
-    }
-
     /// Powers off every VM that runs inside this process (VZ), which would otherwise die with it. QEMU VMs keep running.
     public func stopInProcessVMs(timeout: Duration) async {
         await withTaskGroup(of: Void.self) { group in
@@ -917,85 +914,59 @@ public actor Dispatcher {
         }
     }
 
-    // Snapshots: QEMU keeps them inside the qcow2 disk, VZ as clones under the VM's snapshots directory (VZSnapshots).
+    /// The engine that runs `config`'s VM.
+    private func engine(_ config: VMConfig) -> any VMEngine {
+        guard let engine = engines[config.engine] else { preconditionFailure("no VM engine for \(config.engine)") }
+        return engine
+    }
+
+    /// The machine of `name` while it runs.
+    private func machineIfRunning(_ name: String) async -> (any Machine)? {
+        if let vm = machines[name], await vm.isRunning { return vm }
+        return nil
+    }
 
     private func listSnapshots(_ name: String) async throws -> [SnapshotInfo] {
         let config = try home.loadConfig(name)
-        if config.engine == .vz { return try VZSnapshots.list(config) }
-        if let vm = await runningVM(name) { return try await vm.listSnapshots() }
-        return try await Snapshots.listStopped(config)
+        return try await engine(config).listSnapshots(config, running: await machineIfRunning(name))
     }
 
     private func createSnapshot(_ name: String, _ snapshot: String) async throws {
-        if let vm = await runningVZ(name) {
-            // A live snapshot saves the guest's memory, tmpfs included.
-            if await agents[name]?.holdsTmpfsSecrets == true {
-                throw RPCError(code: RPCError.failed, message: "VM \(name) was given tmpfs secrets since it booted, and a live snapshot would save them: stop it (glov vm stop \(name)) to take a disk-only snapshot")
-            }
-            return try await vm.createSnapshot(snapshot)
-        }
-        if let vm = await runningVM(name) { return try await vm.createSnapshot(snapshot) }
         let config = try home.loadConfig(name)
-        if config.engine == .vz { try VZSnapshots.createStopped(config, name: snapshot) } else { try await Snapshots.createStopped(config, name: snapshot) }
+        let running = await machineIfRunning(name)
+        // A live snapshot saves the guest's memory, tmpfs included.
+        if running != nil, await agents[name]?.holdsTmpfsSecrets == true {
+            throw RPCError(code: RPCError.failed, message: "VM \(name) was given tmpfs secrets since it booted, and a live snapshot would save them: stop it (glov vm stop \(name)) to take a disk-only snapshot")
+        }
+        try await engine(config).createSnapshot(snapshot, of: config, running: running)
     }
 
     private func deleteSnapshot(_ name: String, _ snapshot: String) async throws {
         let config = try home.loadConfig(name)
-        if config.engine == .vz { return try VZSnapshots.delete(config, name: snapshot) }
-        if let vm = await runningVM(name) { return try await vm.deleteSnapshot(snapshot) }
-        try await Snapshots.deleteStopped(config, name: snapshot)
+        try await engine(config).deleteSnapshot(snapshot, of: config, running: await machineIfRunning(name))
     }
 
+    /// An isolated VM first gets its restored egress (`VMConfig.Egress.restored`), when its engine saved egress
+    /// settings with the snapshot; the guest is switched to match at its next Guest Service session.
     private func revertSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
-        if try home.loadConfig(name).engine == .vz { return try await revertVZSnapshot(name, snapshot, mcp: mcp) }
-        if let vm = await runningVM(name) {
-            // snapshot-load into a running guest aborts QEMU, so the running machine is discarded (it is being
-            // replaced anyway) and QEMU is started afresh straight into the snapshot.
-            try await vm.requireLiveSnapshot(snapshot)
-            try await Snapshots.requireMachine(try home.loadConfig(name), name: snapshot)
-            await vm.stop(timeout: .zero)
-            consoles[name] = nil
-            try await startVM(name, loadSnapshot: snapshot, keepGuestService: true)
-            return
-        }
         let config = try home.loadConfig(name)
-        let known = try await Snapshots.listStopped(config)
-        guard let found = known.first(where: { $0.name == snapshot }) else { throw SnapshotError.notFound(snapshot, known: known.map(\.name)) }
-        if found.live {
-            try await Snapshots.requireMachine(config, name: snapshot)
-            try await startVM(name, loadSnapshot: snapshot)
-        } else {
-            try await Snapshots.revertStopped(config, name: snapshot)
-        }
-    }
-
-    /// Like QEMU: a live snapshot restarts (or starts) the guest into it, a disk-only one needs the VM stopped and leaves it so.
-    ///
-    /// An isolated VM first gets its restored egress (`VMConfig.Egress.restored`); a refused revert leaves the policy
-    /// alone. The guest is switched to match at its next Guest Service session.
-    private func revertVZSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
-        let config = try home.loadConfig(name)
-        let found = try VZSnapshots.find(config, snapshot)
-        let running = await runningVZ(name)
-        if running != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
-        if let egress = VZSnapshots.savedEgress(config, snapshot) {  // the caller holds the VM's lock
-            let profiles = harnessProfiles
-            try home.update(name) { config in
-                config.egress = .restored(vm: name, saved: egress, current: config.egress, profiles: profiles, mcp: mcp)
+        let running = await machineIfRunning(name)
+        if running != nil { consoles[name] = nil }  // the guest is about to run from the snapshot
+        let home = home, profiles = harnessProfiles
+        let outcome = try await engine(config).revertSnapshot(snapshot, of: config, running: running) { saved in
+            _ = try home.update(name) { config in
+                config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
             }
         }
-        if let vm = running {
-            // VZ restores only into a stopped machine. The same actor is restarted, so the Guest Service channel's vsock connector stays valid.
-            await vm.stop(timeout: .zero)
-            consoles[name] = nil
-            try await vm.start(restoring: snapshot)
+        switch outcome {
+        case .reverted: break
+        case .resumed:
             if let agent = agents[name] { await agent.guestRestored() } else {
                 await startGuestService(config)
                 await agents[name]?.expectTimeSync()
             }
-            return
+        case .start(let keepGuestService): try await startVM(name, loadSnapshot: snapshot, keepGuestService: keepGuestService)
         }
-        if found.live { try await startVM(name, loadSnapshot: snapshot) } else { try VZSnapshots.revertStopped(config, name: snapshot) }
     }
 
     private func ok() throws -> JSONValue { try JSONValue(encoding: Results.OK()) }
