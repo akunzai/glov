@@ -146,6 +146,9 @@ public actor GuestChannel {
     private let heartbeatTimeout: Duration
     private let heartbeatMisses: Int
     private var misses = 0
+    /// Bumped whenever `info` is cleared (`endSession` or `guest.ready`), so stale in-flight `guest.info` replies
+    /// cannot reinstate the ended session.
+    private var readyGeneration: UInt64 = 0
     /// Frames received so far, and when the last one came: any frame counts as a heartbeat reply.
     private var received = 0
     private var lastFrame: ContinuousClock.Instant
@@ -336,11 +339,14 @@ public actor GuestChannel {
         protocolProblem = nil
         unresponsive = false
         misses = 0
+        readyGeneration &+= 1
     }
 
     /// Asks `guest.info` and adopts the answer: as a new session unless it continues the current one's boot.
     private func establish() async throws {
+        let generation = readyGeneration
         let result = try await send("guest.info", nil, timeout: heartbeatTimeout)
+        guard readyGeneration == generation else { return }
         let adopted = try JSONDecoder().decode(GuestInfo.self, from: JSONEncoder().encode(result))
         guard adopted.protocolVersion <= Self.protocolVersion else {
             protocolProblem = "the Guest Service speaks protocol \(adopted.protocolVersion), this host knows \(Self.protocolVersion): update glov"
@@ -401,6 +407,7 @@ public actor GuestChannel {
                 log("Guest Service sent guest.ready")
                 info = nil
                 unresponsive = false
+                readyGeneration &+= 1
                 Task { try? await self.establish() }
             case "exec.output":
                 if case .int(let pid)? = params["pid"], case .string(let stream)? = params["stream"], case .string(let b64)? = params["data"],
