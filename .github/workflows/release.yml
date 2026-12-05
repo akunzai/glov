@@ -1,7 +1,7 @@
 name: Release
 
-# A tag v<VERSION> builds the release archives and opens a draft release with them; the notes follow
-# docs/agents/release.md (upgrade commands first) and the owner publishes it. `gh release download` only sees published releases.
+# A tag v<VERSION> builds the release archives and publishes the release with them; follow
+# docs/agents/release.md to prepend the upgrade commands to the generated notes.
 on:
   push:
     tags: ['v*']
@@ -73,4 +73,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes --title "glov $TAG" dist/*
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$TAG" dist/*
