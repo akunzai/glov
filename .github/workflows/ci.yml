@@ -53,19 +53,20 @@ jobs:
             if [ "$listed" -lt "$total" ]; then all; exit 0; fi
           fi
           if grep -qE '^guest/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo guest=true; else echo guest=false; fi >> "$GITHUB_OUTPUT"
-          if grep -qE '^(guest|windows|skills|diskimage|testdata)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^VERSION$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
-          # Markdown under docs/ or at the root alone skips the Swift tests. Tests read skills/ and the page
-          # HerdrView's warning links to (docs/isolated-harness-vms.md), so those still run them.
-          docs='^docs/.+\.md$|^[^/]+\.md$'
-          if [ -z "$files" ] || grep -vE "$docs" <<< "$files" | grep -q . || grep -qxF 'docs/isolated-harness-vms.md' <<< "$files"; then echo host=true; else echo host=false; fi >> "$GITHUB_OUTPUT"
+          if grep -qE '^(guest|windows|skills|diskimage|testdata)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
+          # Markdown docs and VERSION alone skip the Swift tests (test_version.py runs in `references`, and tag pushes
+          # run full release builds). Tests read skills/ and the page HerdrView links to (docs/isolated-harness-vms.md).
+          skip_host='^docs/.+\.md$|^[^/]+\.md$|^VERSION$'
+          if [ -z "$files" ] || grep -vE "$skip_host" <<< "$files" | grep -q . || grep -qxF 'docs/isolated-harness-vms.md' <<< "$files"; then echo host=true; else echo host=false; fi >> "$GITHUB_OUTPUT"
 
-  # A tracked file must not cite an issue or pull request by number; runs for every change, whatever it touches.
+  # Runs on every change regardless of files touched: reference hygiene and VERSION / build-label validation.
   references:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - run: python3 -B -m unittest discover -s tools/tests -p 'test_check_*.py' -v
+      - run: python3 -B -m unittest discover -s tools/tests -p 'test_version.py' -v
       - run: python3 -B tools/check-issue-references.py
 
   host:
