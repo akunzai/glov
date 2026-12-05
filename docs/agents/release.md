@@ -1,15 +1,15 @@
 # Releasing
 
-How an agent prepares a `v<VERSION>` release. The owner publishes it.
+How an agent cuts a `v<VERSION>` release.
 
 1. Open a pull request that sets `VERSION` to the new version (label it `skip-changelog`); the tag must equal it (`release.yml` checks).
 2. Before pushing the release tag, verify as `verification.md` says: CI already checks `glov claude` project VM
    creation and Windows archive packaging on pull requests; run any live Windows HCS `glov claude` check locally from
    `tools/package-windows.ps1` before tagging.
 3. After the pull request merges and verification passes, push a signed tag `v<VERSION>` on that commit. The release
-   workflow builds both archives and opens a draft with notes generated from `.github/release.yml` (categorized by pull
+   workflow builds both archives and publishes the release with notes generated from `.github/release.yml` (categorized by pull
    request labels, excluding `skip-changelog`).
-4. Prepend the **Upgrade** section (and brief highlights if needed) to the generated categorized changelog (`gh release edit v<VERSION> --notes-file <file>`), then hand the draft to the owner.
+4. Prepend the **Upgrade** section (and brief highlights if needed) to the generated categorized changelog (`gh release edit v<VERSION> --notes-file <file>`).
 
 ## Release notes
 
