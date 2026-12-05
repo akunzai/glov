@@ -29,87 +29,79 @@ private final class Recorder: @unchecked Sendable {
         #expect(throws: Never.self) { for c in #"fs0:\efi\boot\bootaa64.efi"# { _ = try Input.qcodes(for: c) } }
     }
 
-    @Test func aFirstStartTypesTheBootLineAndFinishesWhenTheGuestIsDone() async {
-        let r = Recorder()
-        let start = ContinuousClock.now
-        let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { true }, poll: { r.poll() >= 3 ? .finished : .pending }, log: { _ in })
-        #expect(outcome == .finished)
+    /// A watch on `clock` with the real timing, as a task: tests move its time on by hand, so nothing is waited out.
+    private func watching(
+        _ clock: ManualClock, started: Date? = nil, timing: InstallTiming = .windows, typeBoot: Bool, send: @escaping @Sendable (WindowsInstall.Step) async throws -> Void = { _ in },
+        isRunning: @escaping @Sendable () async -> Bool = { true }, poll: @escaping @Sendable () async -> WindowsInstall.PollResult,
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) -> Task<WindowsInstall.Outcome, Never> {
+        let started = started ?? clock.date
+        return Task {
+            await WindowsInstall.watch(started: started, timing: timing, typeBoot: typeBoot, clock: clock, send: send, isRunning: isRunning, poll: poll, log: log)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFirstStartTypesTheBootLineAndFinishesWhenTheGuestIsDone() async {
+        let r = Recorder(), clock = ManualClock()
+        let start = clock.now
+        let watch = watching(clock, typeBoot: true, send: { r.add($0) }, poll: { r.poll() >= 3 ? .finished : .pending })
+        await clock.runSleeps(4)  // the boot delay, the CD key delay, then two polls
+        #expect(await watch.value == .finished)
         #expect(r.steps == [.type(#"fs0:\efi\boot\bootaa64.efi"#), .key("enter"), .key("space")])
-        #expect(ContinuousClock.now - start >= .milliseconds(80), "the boot delay and the CD key delay are waited out")
+        #expect(clock.now - start == .seconds(30) + .milliseconds(1500) + .seconds(4), "the boot delay and the CD key delay are waited out")
     }
 
-    @Test func aReattachedInstallTypesNothing() async {
+    @Test(.timeLimit(.minutes(1))) func aReattachedInstallTypesNothing() async {
         let r = Recorder()
-        let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: false, send: { r.add($0) }, isRunning: { true }, poll: { .finished }, log: { _ in })
-        #expect(outcome == .finished && r.steps.isEmpty)
+        let watch = watching(ManualClock(), typeBoot: false, send: { r.add($0) }, poll: { .finished })
+        #expect(await watch.value == .finished && r.steps.isEmpty)
     }
 
-    @Test func aFailureMarkerEndsTheWatchAtOnce() async {
-        let r = Recorder()
-        var slow = fast
-        slow.timeout = .seconds(600)
-        let outcome = await WindowsInstall.watch(
-            started: Date(), timing: slow, typeBoot: false, send: { _ in }, isRunning: { true },
-            poll: { r.poll() >= 2 ? .failed("setup.ps1 failed at OpenSSH: DNS failed") : .pending }, log: { _ in })
-        #expect(outcome == .failed("setup.ps1 failed at OpenSSH: DNS failed"))
+    @Test(.timeLimit(.minutes(1))) func aFailureMarkerEndsTheWatchAtOnce() async {
+        let r = Recorder(), clock = ManualClock()
+        let watch = watching(clock, typeBoot: false, poll: { r.poll() >= 2 ? .failed("setup.ps1 failed at OpenSSH: DNS failed") : .pending })
+        await clock.runSleeps(1)
+        #expect(await watch.value == .failed("setup.ps1 failed at OpenSSH: DNS failed"))
         #expect(r.polls == 2)
     }
 
-    @Test func theLimitRunsFromTheFirstStart() async {
-        let outcome = await WindowsInstall.watch(
-            started: Date().addingTimeInterval(-29.9), timing: fast, typeBoot: false, send: { _ in }, isRunning: { true }, poll: { .pending },
-            log: { _ in })
-        #expect(outcome == .timedOut)
+    @Test(.timeLimit(.minutes(1))) func theLimitRunsFromTheFirstStart() async {
+        let clock = ManualClock()
+        let watch = watching(clock, started: clock.date.addingTimeInterval(-3599), typeBoot: false, poll: { .pending })
+        await clock.runSleeps(1)
+        #expect(await watch.value == .timedOut)
         // 60 minutes after the first start, a daemon that restarted gives up at once.
-        let late = await WindowsInstall.watch(
-            started: Date().addingTimeInterval(-3601), timing: .windows, typeBoot: false, send: { _ in }, isRunning: { true },
-            poll: { .pending }, log: { _ in })
-        #expect(late == .timedOut)
+        let late = watching(clock, started: clock.date.addingTimeInterval(-3601), typeBoot: false, poll: { .pending })
+        #expect(await late.value == .timedOut)
     }
 
-    @Test func aVMThatStopsEndsTheWatch() async {
-        let r = Recorder()
-        let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { r.add($0) }, isRunning: { r.poll() < 3 }, poll: { .pending }, log: { _ in })
-        #expect(outcome == .stopped)
+    @Test(.timeLimit(.minutes(1))) func aVMThatStopsEndsTheWatch() async {
+        let r = Recorder(), clock = ManualClock()
+        let watch = watching(clock, typeBoot: true, send: { r.add($0) }, isRunning: { r.poll() < 3 }, poll: { .pending })
+        await clock.runSleeps(1)
+        #expect(await watch.value == .stopped)
         #expect(r.steps == [.type(#"fs0:\efi\boot\bootaa64.efi"#)])
     }
 
-    @Test func aTypingFailureIsLoggedAndTheWaitGoesOn() async {
+    @Test(.timeLimit(.minutes(1))) func aTypingFailureIsLoggedAndTheWaitGoesOn() async {
         struct Boom: Error {}
-        let logged = Recorder()
-        let outcome = await WindowsInstall.watch(
-            started: Date(), timing: fast, typeBoot: true, send: { _ in throw Boom() }, isRunning: { true }, poll: { .finished },
-            log: { _ in logged.add(.key("logged")) })
-        #expect(outcome == .finished && logged.steps.count == 1)
+        let logged = Recorder(), clock = ManualClock()
+        let watch = watching(clock, typeBoot: true, send: { _ in throw Boom() }, poll: { .finished }, log: { _ in logged.add(.key("logged")) })
+        await clock.runSleeps(1)
+        #expect(await watch.value == .finished && logged.steps.count == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func aCancelledWatchEndsAtOnceWithoutPolling() async {
-        let r = Recorder()
-        var slow = fast
-        slow.poll = .seconds(30)
-        slow.timeout = .seconds(600)
-        let task = Task {
-            await WindowsInstall.watch(
-                started: Date(), timing: slow, typeBoot: false, send: { r.add($0) }, isRunning: { true }, poll: { _ = r.poll(); return .pending },
-                log: { _ in r.add(.key("logged")) })
-        }
-        while r.polls == 0 { try? await Task.sleep(for: .milliseconds(5)) }
-        let start = ContinuousClock.now
-        task.cancel()
-        #expect(await task.value == .cancelled)
-        #expect(ContinuousClock.now - start < .seconds(60))
+        let r = Recorder(), clock = ManualClock()
+        let polling = watching(clock, typeBoot: false, send: { r.add($0) }, poll: { _ = r.poll(); return .pending }, log: { _ in r.add(.key("logged")) })
+        await clock.sleepers(atLeast: 1)
+        polling.cancel()
+        #expect(await polling.value == .cancelled)
         #expect(r.polls == 1, "a cancelled watch polls no more")
 
-        // Cancelled while typing the boot line: no "typing failed" is logged.
-        let typing = Task {
-            await WindowsInstall.watch(
-                started: Date(), timing: .windows, typeBoot: true, send: { r.add($0) }, isRunning: { true }, poll: { .pending },
-                log: { _ in r.add(.key("logged")) })
-        }
-        try? await Task.sleep(for: .milliseconds(50))
+        // Cancelled while waiting to type the boot line: no "typing failed" is logged.
+        let typing = watching(clock, typeBoot: true, send: { r.add($0) }, poll: { .pending }, log: { _ in r.add(.key("logged")) })
+        await clock.sleepers(atLeast: 1)
         typing.cancel()
         #expect(await typing.value == .cancelled)
         #expect(r.steps.isEmpty)

@@ -33,6 +33,8 @@ public actor Dispatcher {
     private let installTiming: InstallTiming
     /// The owner's named secrets (`glov secret`) and their values, for the egress proxy.
     let secrets: SecretBroker
+    /// Times Guest Service channels, share syncs, Guest Service updates and Windows installs.
+    private let clock: any GlovClock
     /// The VM engines, by the engine a VM's config names.
     private let engines: [VMConfig.Engine: any VMEngine]
 
@@ -44,10 +46,11 @@ public actor Dispatcher {
 
     init(
         home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory,
-        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine]? = nil
+        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine]? = nil, clock: any GlovClock = .system
     ) {
         let secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
-        self.engines = engines ?? [.qemu: QEMUEngine(home: home), .vz: VZEngine(home: home, secrets: secrets)]
+        self.clock = clock
+        self.engines = engines ?? [.qemu: QEMUEngine(home: home, clock: clock), .vz: VZEngine(home: home, secrets: secrets, clock: clock)]
         self.secrets = secrets
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
@@ -782,7 +785,7 @@ public actor Dispatcher {
     private func runInstall(_ name: String, typeBoot: Bool) async {
         guard let started = (try? home.loadConfig(name))?.install?.started else { return }
         let outcome = await WindowsInstall.watch(
-            started: started, timing: installTiming, typeBoot: typeBoot,
+            started: started, timing: installTiming, typeBoot: typeBoot, clock: clock,
             send: { step in try await self.sendInstallStep(name, step) },
             isRunning: {
                 guard let vm = await self.machines[name] else { return false }
@@ -811,7 +814,7 @@ public actor Dispatcher {
         switch step {
         case .type(let text): try await console.type(text)
         case .key(let key): try await console.key(key)
-        case .pause(let d): try await Task.sleep(for: d)
+        case .pause(let d): try await clock.sleep(for: d)
         }
     }
 
@@ -963,7 +966,7 @@ public actor Dispatcher {
                 name: name, state: WindowsInstall.state(running: true, install: install), pid: await vm.processID, agent: agent,
                 engine: vm.config.engine.rawValue, installFailure: install?.failure)
             if info.state == "installing", let started = install?.started {
-                info.install = WindowsInstall.progress(started: started, now: Date(), timing: installTiming, guestReady: agent?.state == "ready")
+                info.install = WindowsInstall.progress(started: started, now: clock.date, timing: installTiming, guestReady: agent?.state == "ready")
             }
             return info
         }
@@ -1032,7 +1035,8 @@ public actor Dispatcher {
         await stopGuestService(config.name)
         guard config.guestService else { return }
         guard let channel = engine(config).guestChannel(config, machine: machines[config.name]) else { return }
-        let agent = VMGuestService(config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS)
+        let agent = VMGuestService(
+            config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS, clock: clock)
         let name = config.name
         await agent.setTmpfsSecrets { [weak self] in await self?.tmpfsSecretValues(name) ?? nil }
         await agent.setHarnessMode { [weak self] in await self?.harnessMode(name) ?? nil }

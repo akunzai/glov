@@ -81,6 +81,7 @@ enum SnapshotRevert: Equatable {
 /// QEMU runs each VM in its own process, which outlives the daemon, and keeps snapshots inside the qcow2 disk.
 struct QEMUEngine: VMEngine {
     let home: GlovHome
+    var clock: any GlovClock = .system
     var runsInDaemon: Bool { false }
     var reboot: RebootStrategy { .guest }
     var guestOS: String { "windows" }
@@ -92,7 +93,7 @@ struct QEMUEngine: VMEngine {
 
     /// The virtio-serial channel (`guestSocketPath`).
     func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
-        GuestChannel(socketPath: config.guestSocketPath, log: DaemonLog.vm(config.name))
+        GuestChannel(socketPath: config.guestSocketPath, clock: clock, log: DaemonLog.vm(config.name))
     }
 
     func process(of machine: any Machine) async -> (pid: Int32?, problem: String?) {
@@ -108,7 +109,7 @@ struct QEMUEngine: VMEngine {
         try await vm.start(loadSnapshot: loadSnapshot)
         if config.install != nil {
             // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
-            let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+            let started = Date(timeIntervalSince1970: clock.date.timeIntervalSince1970.rounded(.down))
             do { _ = try home.update(config.name) { config in config.install?.started = started } } catch {
                 await vm.stop(timeout: .zero)
                 throw error
@@ -169,6 +170,7 @@ struct QEMUEngine: VMEngine {
 struct VZEngine: VMEngine {
     let home: GlovHome
     let secrets: SecretBroker
+    var clock: any GlovClock = .system
     /// The egress proxy's certificate authority, loaded (or made) at the first start of an isolated VM.
     let tls = EgressTLSSource()
     var runsInDaemon: Bool { true }
@@ -189,7 +191,7 @@ struct VZEngine: VMEngine {
     /// A vsock connection, which fails until the Guest Service listens: that takes a boot (and on first boot, cloud-init).
     func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {
         guard let vm = machine as? any VsockMachine else { return nil }
-        return GuestChannel(maxRetryInterval: .seconds(2), log: DaemonLog.vm(config.name)) { try await vm.connect(port: VZConfiguration.guestServicePort) }
+        return GuestChannel(maxRetryInterval: .seconds(2), clock: clock, log: DaemonLog.vm(config.name)) { try await vm.connect(port: VZConfiguration.guestServicePort) }
     }
 
     /// The machine runs in this process, so it is found by the disk (or UEFI store) it holds open.

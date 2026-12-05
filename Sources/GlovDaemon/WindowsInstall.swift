@@ -60,7 +60,7 @@ enum WindowsInstall {
     /// Runs the install's host side: on the first start (`typeBoot`) the boot steps, then a poll until `poll` finishes or fails.
     /// A failed step is reported and the wait goes on: the installer can still be booted by hand (screenshot, type, key).
     static func watch(
-        started: Date, timing: InstallTiming, typeBoot: Bool, now: @Sendable () -> Date = Date.init,
+        started: Date, timing: InstallTiming, typeBoot: Bool, clock: any GlovClock = .system,
         send: @Sendable (Step) async throws -> Void, isRunning: @Sendable () async -> Bool, poll: @Sendable () async -> PollResult,
         log: @Sendable (String) -> Void
     ) async -> Outcome {
@@ -70,7 +70,7 @@ enum WindowsInstall {
                 if Task.isCancelled { return .cancelled }
                 guard await isRunning() else { return .stopped }
                 do {
-                    if case .pause(let d) = step { try await Task.sleep(for: d) } else { try await send(step) }
+                    if case .pause(let d) = step { try await clock.sleep(for: d) } else { try await send(step) }
                 } catch {
                     if Task.isCancelled || error is CancellationError { return .cancelled }
                     log("typing the installer's boot line failed: \(error)")
@@ -86,8 +86,8 @@ enum WindowsInstall {
             case .failed(let reason): return .failed(reason)
             case .pending: break
             }
-            if now() >= deadline { return .timedOut }
-            do { try await Task.sleep(for: timing.poll) } catch { return .cancelled }
+            if clock.date >= deadline { return .timedOut }
+            do { try await clock.sleep(for: timing.poll) } catch { return .cancelled }
         }
     }
 
