@@ -128,8 +128,9 @@ private struct Rig {
     /// asking while connected without a session, rather than waiting for a `guest.ready` that may never come again.
     @Test(.timeLimit(.minutes(1))) func aNewBootWhoseFirstAnswerIsMissedIsStillTakenUp() async throws {
         let clock = ManualClock()
-        let r = try await Rig(clock: clock)
-        // The probes after connecting end once the session is up; they are long over by the time a guest reboots.
+        // Keep interval > probeInterval (100 ms) so advancing 100 ms retires probing without also waking the heartbeat
+        // and leaving a boot-1 guest.info timeout sleeper that satisfies `clock.sleeping == 1` and races sendReady().
+        let r = try await Rig(interval: .milliseconds(200), clock: clock)
         await clock.sleepers(atLeast: 2)  // a probe and the heartbeat
         clock.advance(by: .milliseconds(100))
         await eventually("the probes never ended") { clock.sleeping == 1 }  // the heartbeat alone
@@ -137,6 +138,7 @@ private struct Rig {
         r.fake.bootId = "boot-2"
         let asked = r.fake.requests("guest.info").count
         r.fake.sendReady()
+        await eventually("the old session never cleared") { await r.agent.status().state == "connecting" }
         await eventually("the new boot was never asked") { r.fake.requests("guest.info").count > asked }  // and not answered
         #expect(await r.agent.status().state == "connecting")
         r.fake.answering = true
