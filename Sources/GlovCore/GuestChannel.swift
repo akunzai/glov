@@ -80,7 +80,9 @@ enum GuestFraming {
                     var out = [UInt8](repeating: 0, count: n)
                     var got = 0
                     while got < n {
-                        let r = out.withUnsafeMutableBytes { read(fd, $0.baseAddress! + got, n - got) }
+                        // Not a plain read: one blocked there can miss the Guest Service's shutdown for good, and the
+                        // session would then look alive with every write failing.
+                        let r = out.withUnsafeMutableBytes { UnixSocket.readWhenReadable(fd, UnsafeMutableRawBufferPointer(rebasing: $0[got..<n])) }
                         if r < 0 && errno == EINTR { continue }
                         if r <= 0 { return nil }
                         got += r
