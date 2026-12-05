@@ -56,25 +56,7 @@ struct VMCommand: AsyncParsableCommand {
             try await report {
                 let info = try await daemonClient().call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self)
                 print(describe(info))
-                if let config = try? GlovHome.resolve().loadConfig(info.name) {
-                    if config.isolated {
-                        let egress = config.egress ?? .init()
-                        print("  egress: \(egress.open == true ? "open (any public host, through the proxy)" : "restricted (\(egress.allow.count) allowed)")")
-                    }
-                    if config.engine == .qemu, let port = config.sshPort {
-                        print("  ssh: 127.0.0.1:\(port) (key: \(WindowsProvisioner.privateKeyPath(config.directory)))")
-                    }
-                    if config.engine == .qemu, !config.portForwards.isEmpty {
-                        print("  forwards: \(config.portForwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", "))")
-                    }
-                    if let dns = config.dns, !dns.isEmpty {
-                        print("  dns: \(dns.joined(separator: ", "))")
-                    }
-                    if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
-                        let used = HarnessSessions.usage(share.hostPath)
-                        print("  conversation records: \(share.hostPath) (\(used.map { "\($0.files) files, \(HarnessCommand.Install.size($0.bytes))" } ?? "none yet"))")
-                    }
-                }
+                for line in describeSettings(info) { print(line) }
             }
         }
     }
@@ -174,9 +156,8 @@ struct VMCommand: AsyncParsableCommand {
                         removeForwards: removeForward.isEmpty ? nil : removeForward),
                     as: Results.VMInfo.self)
                 print(describe(info))
-                if !forward.isEmpty || !removeForward.isEmpty, let config = try? GlovHome.resolve().loadConfig(info.name) {
-                    let list = config.portForwards.isEmpty ? "none" : config.portForwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", ")
-                    print("  forwards: \(list)")
+                if !forward.isEmpty || !removeForward.isEmpty {
+                    print("  forwards: \(info.forwards.map(describeForwards) ?? "none")")
                 }
             }
         }
@@ -630,3 +611,21 @@ struct Screenshot: AsyncParsableCommand {
         }
     }
 }
+
+/// `glov vm status`'s lines below the state: the settings the daemon reported from its own vm.json.
+func describeSettings(_ info: Results.VMInfo) -> [String] {
+    var lines: [String] = []
+    if let egress = info.egress {
+        lines.append("  egress: \(egress.open ? "open (any public host, through the proxy)" : "restricted (\(egress.allowed) allowed)")")
+    }
+    if let ssh = info.ssh { lines.append("  ssh: 127.0.0.1:\(ssh.port) (key: \(ssh.keyPath))") }
+    if let forwards = info.forwards { lines.append("  forwards: \(describeForwards(forwards))") }
+    if let dns = info.dns { lines.append("  dns: \(dns.joined(separator: ", "))") }
+    if let records = info.records {
+        let used = records.files.map { "\($0) files, \(HarnessCommand.Install.size(records.bytes ?? 0))" } ?? "none yet"
+        lines.append("  conversation records: \(records.path) (\(used))")
+    }
+    return lines
+}
+
+func describeForwards(_ forwards: [VMConfig.PortForward]) -> String { forwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", ") }

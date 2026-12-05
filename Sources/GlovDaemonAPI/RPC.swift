@@ -651,7 +651,7 @@ public enum Results {
 
     public struct VMInfo: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
-            case name, state, pid, engine, installFailure, install, warning
+            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records
             case agent = "guestService"
         }
         public var name: String
@@ -669,8 +669,42 @@ public enum Results {
         public var install: InstallProgress?
         /// `vm.start`: started, but the Mac may run short of memory (`MemoryBudget`).
         public var warning: String?
+        /// An isolated VM's egress mode.
+        public var egress: EgressMode?
+        /// SSH from the Mac to the guest, when the VM has it (QEMU).
+        public var ssh: SSHAccess?
+        /// The VM's port forwards, when it has any (QEMU).
+        public var forwards: [VMConfig.PortForward]?
+        /// The guest's DNS servers, when set (QEMU); none means DHCP.
+        public var dns: [String]?
+        /// Where a harness keeps its conversation records, when the VM has such a share.
+        public var records: Records?
         public init(name: String, state: String, pid: Int32? = nil, agent: GuestServiceStatus? = nil, engine: String? = nil, installFailure: String? = nil) {
             self.name = name; self.state = state; self.pid = pid; self.agent = agent; self.engine = engine; self.installFailure = installFailure
+        }
+
+        public struct EgressMode: Codable, Sendable, Equatable {
+            /// Any public host, through the proxy; otherwise only the `allowed` hosts.
+            public var open: Bool
+            public var allowed: Int
+            public init(open: Bool, allowed: Int) { self.open = open; self.allowed = allowed }
+        }
+
+        public struct SSHAccess: Codable, Sendable, Equatable {
+            /// The port on the daemon's Mac (127.0.0.1) forwarded to the guest's port 22.
+            public var port: Int
+            /// The private key, on the daemon's Mac.
+            public var keyPath: String
+            public init(port: Int, keyPath: String) { self.port = port; self.keyPath = keyPath }
+        }
+
+        public struct Records: Codable, Sendable, Equatable {
+            /// The folder on the daemon's Mac.
+            public var path: String
+            /// What the folder holds, in `vm.status` only (it is counted then); nil there before anything was recorded.
+            public var files: Int?
+            public var bytes: Int?
+            public init(path: String, files: Int? = nil, bytes: Int? = nil) { self.path = path; self.files = files; self.bytes = bytes }
         }
     }
 
