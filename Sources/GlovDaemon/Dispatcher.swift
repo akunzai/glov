@@ -528,9 +528,11 @@ public actor Dispatcher {
         let home = home
         try await Blocking.run {
             _ = try home.update(name) { config in
-                config = try VMConfigurator().configure(
+                let outcome = try VMConfigurator().configure(
                     config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon,
                     addForwards: addForwards, removeForwardHostPorts: removeForwards, requireChange: requireChange)
+                config = outcome.config
+                if outcome.grewQEMUDisk { PendingGuestWork.mark(.partitionResize, in: config.directory) }
             }
         }
     }
@@ -543,11 +545,10 @@ public actor Dispatcher {
         _ = try await Blocking.run {
             try home.update(name) { config in
                 config.dns = canonical.isEmpty ? nil : canonical
-                let marker = VMConfigurator.pendingDNSResetPath(config.directory)
                 if canonical.isEmpty {
-                    FileManager.default.createFile(atPath: marker, contents: Data(), attributes: [.posixPermissions: 0o600])
+                    PendingGuestWork.mark(.dnsReset, in: config.directory)
                 } else {
-                    try? FileManager.default.removeItem(atPath: marker)
+                    PendingGuestWork.clear(.dnsReset, in: config.directory)
                 }
             }
         }
@@ -578,8 +579,7 @@ public actor Dispatcher {
             _ = try WindowsProvisioner.ensureSSHKey(in: current.directory, vmName: name)
             try home.update(name) { config in
                 config.sshPort = port
-                FileManager.default.createFile(
-                    atPath: VMConfigurator.pendingSSHSetupPath(config.directory), contents: Data(), attributes: [.posixPermissions: 0o600])
+                PendingGuestWork.mark(.sshSetup, in: config.directory)
             }
         }
         let runningMachine = machines[name]

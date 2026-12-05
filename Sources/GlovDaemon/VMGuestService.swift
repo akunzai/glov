@@ -456,14 +456,13 @@ public actor VMGuestService {
     }
 
     private func resizeWindowsSystemPartition() async {
-        let marker = VMConfigurator.pendingPartitionResizePath(config.directory)
-        guard FileManager.default.fileExists(atPath: marker) else { return }
+        guard PendingGuestWork.isPending(.partitionResize, in: config.directory) else { return }
         do {
             let r = try await execRun(
-                .init(vm: config.name, argv: ["powershell.exe", "-NoProfile", "-Command", VMConfigurator.windowsResizePartitionScript], timeout: 30),
+                .init(vm: config.name, argv: ["powershell.exe", "-NoProfile", "-Command", PendingGuestWork.windowsResizePartitionScript], timeout: 30),
                 maintenance: true)
             if r.code == 0 {
-                try? FileManager.default.removeItem(atPath: marker)
+                PendingGuestWork.clear(.partitionResize, in: config.directory)
             } else {
                 DaemonLog.write("\(config.name): cannot expand Windows system partition: \(failure("Resize-Partition", r))")
             }
@@ -565,8 +564,7 @@ public actor VMGuestService {
     private func applyDNS() async -> String? {
         guard let info = await channel.info, info.os == "windows" else { return nil }
         let servers = await dnsSource?() ?? []
-        let marker = VMConfigurator.pendingDNSResetPath(config.directory)
-        guard !servers.isEmpty || FileManager.default.fileExists(atPath: marker) else { return nil }
+        guard !servers.isEmpty || PendingGuestWork.isPending(.dnsReset, in: config.directory) else { return nil }
         do {
             let r = try await execRun(
                 .init(vm: config.name, argv: ["powershell.exe", "-NoProfile", "-Command", VMConfigurator.windowsDNSScript(servers)], timeout: 30),
@@ -577,7 +575,7 @@ public actor VMGuestService {
                 DaemonLog.write("\(config.name): \(problem)")
                 return problem
             }
-            if servers.isEmpty { try? FileManager.default.removeItem(atPath: marker) }
+            if servers.isEmpty { PendingGuestWork.clear(.dnsReset, in: config.directory) }
             DaemonLog.write(
                 servers.isEmpty
                     ? "\(config.name): DNS servers reset to DHCP"
@@ -606,8 +604,7 @@ public actor VMGuestService {
 
     private func applySSH() async -> String? {
         guard let info = await channel.info, info.os == "windows" else { return nil }
-        let marker = VMConfigurator.pendingSSHSetupPath(config.directory)
-        guard FileManager.default.fileExists(atPath: marker) else { return nil }
+        guard PendingGuestWork.isPending(.sshSetup, in: config.directory) else { return nil }
         let pubPath = WindowsProvisioner.privateKeyPath(config.directory) + ".pub"
         guard let pubText = try? String(contentsOfFile: pubPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
               !pubText.isEmpty
@@ -627,7 +624,7 @@ public actor VMGuestService {
                 DaemonLog.write("\(config.name): \(problem)")
                 return problem
             }
-            try? FileManager.default.removeItem(atPath: marker)
+            PendingGuestWork.clear(.sshSetup, in: config.directory)
             DaemonLog.write("\(config.name): OpenSSH configured in guest")
             return nil
         } catch {
@@ -808,16 +805,16 @@ public actor VMGuestService {
             if harnessMode != nil { Task { await self.syncHarnessMode(force: false) } }
             if gitSignIns != nil { Task { await self.syncGitSignIns() } }
             if trust != nil { Task { await self.syncTrust() } }
-            if config.engine == .qemu, config.install == nil, FileManager.default.fileExists(atPath: VMConfigurator.pendingPartitionResizePath(config.directory)) {
+            if config.engine == .qemu, config.install == nil, PendingGuestWork.isPending(.partitionResize, in: config.directory) {
                 resizingPartition?.cancel()
                 if !isUpdating { resizingPartition = Task { await self.resizeWindowsSystemPartition() } }
             }
             if config.engine == .qemu, config.install == nil,
-               dnsSource != nil || FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(config.directory))
+               dnsSource != nil || PendingGuestWork.isPending(.sshSetup, in: config.directory)
             {
                 Task {
                     if self.dnsSource != nil { _ = await self.syncDNS() }
-                    if !self.isUpdating, FileManager.default.fileExists(atPath: VMConfigurator.pendingSSHSetupPath(self.config.directory)) {
+                    if !self.isUpdating, PendingGuestWork.isPending(.sshSetup, in: self.config.directory) {
                         _ = await self.syncSSH()
                     }
                 }

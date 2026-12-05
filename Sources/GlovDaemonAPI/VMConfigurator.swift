@@ -3,19 +3,14 @@ import GlovCore
 
 /// Reconfigures a stopped VM's CPU count, memory size, virtual disk size (grow-only) and balloon device.
 public struct VMConfigurator {
-    public static let windowsResizePartitionScript =
-        "$s=(Get-PartitionSupportedSize -DriveLetter C).SizeMax; if ((Get-Partition -DriveLetter C).Size -lt $s) { Resize-Partition -DriveLetter C -Size $s }"
+    public struct Outcome: Sendable, Equatable {
+        public var config: VMConfig
+        public var grewQEMUDisk: Bool
 
-    public static func pendingPartitionResizePath(_ directory: String) -> String {
-        directory + "/resize-partition"
-    }
-
-    public static func pendingDNSResetPath(_ directory: String) -> String {
-        directory + "/reset-dns"
-    }
-
-    public static func pendingSSHSetupPath(_ directory: String) -> String {
-        directory + "/setup-ssh"
+        public init(config: VMConfig, grewQEMUDisk: Bool = false) {
+            self.config = config
+            self.grewQEMUDisk = grewQEMUDisk
+        }
     }
 
     /// PowerShell snippet that sets (`servers` non-empty) or resets to DHCP (`servers` empty) the DNS servers on Windows
@@ -41,7 +36,7 @@ public struct VMConfigurator {
         _ config: VMConfig, cpus: Int? = nil, memory: String? = nil, diskSize: String? = nil, balloon: Bool? = nil,
         addForwards: [VMConfig.PortForward] = [], removeForwardHostPorts: [Int] = [],
         requireChange: Bool = true
-    ) throws -> VMConfig {
+    ) throws -> Outcome {
         if requireChange, cpus == nil, memory == nil, diskSize == nil, balloon == nil, addForwards.isEmpty, removeForwardHostPorts.isEmpty {
             throw ProvisionError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward or --remove-forward")
         }
@@ -96,14 +91,15 @@ public struct VMConfigurator {
             guard VMConfig.bytes(trimmed) != nil else { throw ProvisionError("cannot read --memory \(memory)") }
             updated.memory = trimmed
         }
+        var grewQEMUDisk = false
         if let diskSize {
             guard let targetBytes = VMConfig.bytes(diskSize) else { throw ProvisionError("cannot read --disk-size \(diskSize)") }
-            try growDisk(of: updated, to: targetBytes)
+            grewQEMUDisk = try growDisk(of: updated, to: targetBytes)
         }
-        return updated
+        return Outcome(config: updated, grewQEMUDisk: grewQEMUDisk)
     }
 
-    private func growDisk(of config: VMConfig, to targetBytes: UInt64) throws {
+    private func growDisk(of config: VMConfig, to targetBytes: UInt64) throws -> Bool {
         guard let disk = config.disk, FileManager.default.fileExists(atPath: disk) else {
             throw ProvisionError("VM \(config.name) has no system disk to resize")
         }
@@ -118,6 +114,7 @@ public struct VMConfigurator {
                 try handle.truncate(atOffset: targetBytes)
                 try handle.close()
             }
+            return false
         case .qemu:
             let qemuImg: String
             do { qemuImg = try findTool("qemu-img") } catch {
@@ -150,9 +147,9 @@ public struct VMConfigurator {
                 guard resized.status == 0 else {
                     throw ProvisionError("qemu-img resize failed: \(resized.output.trimmingCharacters(in: .whitespacesAndNewlines))")
                 }
-                FileManager.default.createFile(
-                    atPath: Self.pendingPartitionResizePath(config.directory), contents: Data(), attributes: [.posixPermissions: 0o600])
+                return true
             }
+            return false
         }
     }
 }
