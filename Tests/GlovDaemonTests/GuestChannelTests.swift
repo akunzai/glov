@@ -193,6 +193,23 @@ private final class RefusingConnector: @unchecked Sendable {
 }
 
 @Suite struct GuestChannelConnectorTests {
+    /// A session whose socket no longer takes writes is over, though no EOF may ever come to say so (macOS can lose the
+    /// wakeup of a reader blocked on a socket the peer shut down): the channel ends it and connects again rather than
+    /// staying "ready" with every request failing.
+    @Test(.timeLimit(.minutes(1))) func aSessionThatCannotBeWrittenToEndsAndTheChannelReconnects() async throws {
+        let guest = SilentOnEOFGuest()
+        defer { guest.close() }
+        let c = GuestChannel(retryInterval: .milliseconds(20), probeInterval: .milliseconds(100)) { guest.connect() }
+        await c.start()
+        defer { Task { await c.stop() } }
+        await eventually { await c.isReady }
+        // Writes fail from now on, and the guest end stays open, so the reader never sees EOF.
+        shutdown(guest.hostEnds[0], SHUT_WR)
+        await #expect(throws: GuestServiceError.notConnected) { try await c.request("guest.info", timeout: .seconds(30)) }
+        await eventually("the channel never connected again") { guest.hostEnds.count >= 2 }
+        await eventually { await c.isReady }
+    }
+
     @Test func aRefusedConnectBacksOffAndTheChannelConnectsOnceTheGuestServiceListens() async throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -222,5 +239,44 @@ private final class RefusingConnector: @unchecked Sendable {
         // A probe answered on the old connection may still announce boot-1 first.
         for await e in events { if case .session(let i) = e, i.bootId == "boot-2" { session = i; break } }
         #expect(session?.bootId == "boot-2")
+    }
+}
+
+/// A Guest Service on socket pairs that answers every request with its info, and on EOF stops reading but keeps its
+/// end open, as a guest does whose host end was shut down for writing only.
+private final class SilentOnEOFGuest: @unchecked Sendable {
+    private let lock = NSLock()
+    private var host: [Int32] = [], guest: [Int32] = []
+    var hostEnds: [Int32] { lock.withLock { host } }
+
+    func connect() -> Int32 {
+        var pair: [Int32] = [0, 0]
+        socketpair(AF_UNIX, SOCK_STREAM, 0, &pair)
+        var one: Int32 = 1
+        setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        lock.withLock { host.append(pair[0]); guest.append(pair[1]) }
+        Thread.detachNewThread { [fd = pair[1]] in Self.answer(fd) }
+        return pair[0]
+    }
+
+    /// Closes the guest ends; the channel owns and closes the host ends.
+    func close() { lock.withLock { for fd in guest { Foundation.close(fd) } } }
+
+    private static func answer(_ fd: Int32) {
+        let info: JSONValue = ["protocolVersion": 1, "version": "0.0-fake", "os": "linux", "arch": "arm64", "hostname": "FAKE", "user": .null, "bootId": "boot-1"]
+        func readExactly(_ n: Int) -> [UInt8]? {
+            var out = [UInt8](repeating: 0, count: n), got = 0
+            while got < n {
+                let r = out.withUnsafeMutableBytes { UnixSocket.readWhenReadable(fd, UnsafeMutableRawBufferPointer(rebasing: $0[got..<n])) }
+                if r <= 0 { return nil }
+                got += r
+            }
+            return out
+        }
+        while let header = readExactly(4), let body = readExactly(header.reduce(0) { Int($0) << 8 | Int($1) }) {
+            guard let request = try? JSONDecoder().decode(JSONValue.self, from: Data(body)), let id = request["id"] else { continue }
+            let reply: JSONValue = ["jsonrpc": "2.0", "id": id, "result": info]
+            guard let data = try? JSONEncoder().encode(reply), UnixSocket.write(fd: fd, GuestFraming.encode(data)) else { return }
+        }
     }
 }

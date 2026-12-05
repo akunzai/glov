@@ -265,7 +265,13 @@ public actor GuestChannel {
                 return
             }
             // Not awaited on the actor: a full socket buffer must not stall response handling. The fd has a send timeout.
-            Task { if await !writer.send(frame) { fail(id, GuestServiceError.notConnected) } }
+            // A socket that takes no more writes ends the session: its reader may never see an EOF to say so.
+            Task {
+                if await !writer.send(frame) {
+                    writer.shutdown()
+                    fail(id, GuestServiceError.notConnected)
+                }
+            }
         }
     }
 
