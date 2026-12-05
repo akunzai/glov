@@ -7,11 +7,12 @@ import Testing
 
 /// The heartbeat at test speed: `guest.info` every 100 ms, 60 ms to answer, two misses in a row make the Guest Service unresponsive.
 private func channel(
-    _ path: String, interval: Duration = .milliseconds(100), timeout: Duration = .milliseconds(60), log: @escaping @Sendable (String) -> Void = { _ in }
+    _ path: String, interval: Duration = .milliseconds(100), timeout: Duration = .milliseconds(60), clock: any GlovClock = .system,
+    log: @escaping @Sendable (String) -> Void = { _ in }
 ) -> GuestChannel {
     GuestChannel(
         socketPath: path, retryInterval: .milliseconds(20), probeInterval: .milliseconds(100),
-        heartbeatInterval: interval, heartbeatTimeout: timeout, heartbeatMisses: 2, log: log)
+        heartbeatInterval: interval, heartbeatTimeout: timeout, heartbeatMisses: 2, clock: clock, log: log)
 }
 
 /// The lines a channel logged.
@@ -29,11 +30,12 @@ private struct Rig {
     let agent: VMGuestService
     let log = LogLines()
 
-    init(interval: Duration = .milliseconds(100), timeout: Duration = .milliseconds(60)) async throws {
+    /// With `clock`, the heartbeat runs only as far as the test moves that clock on.
+    init(interval: Duration = .milliseconds(100), timeout: Duration = .milliseconds(60), clock: any GlovClock = .system) async throws {
         dir = try shortTempDir()
         let config = VMConfig(name: "h", directory: dir, firmwareCode: "/fw", tpm: false)
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
-        agent = VMGuestService(config: config, channel: channel(config.guestSocketPath, interval: interval, timeout: timeout, log: log.append))
+        agent = VMGuestService(config: config, channel: channel(config.guestSocketPath, interval: interval, timeout: timeout, clock: clock, log: log.append))
         await agent.start()
         await eventually { await agent.isReady }
     }
@@ -47,9 +49,10 @@ private struct Rig {
 
 @Suite struct HeartbeatTests {
     @Test func missedRepliesMakeTheGuestServiceUnresponsiveKeepingWhatItIs() async throws {
-        let r = try await Rig()
+        let clock = ManualClock()
+        let r = try await Rig(clock: clock)
         r.fake.answering = false
-        await eventually { await r.agent.status().state == "unresponsive" }
+        await unanswered(clock, until: { await r.agent.status().state == "unresponsive" })
         let s = await r.agent.status()
         #expect(s.os == "windows" && s.version == "0.0-fake")
         #expect(s.user == nil && s.bootId == nil)
@@ -58,16 +61,15 @@ private struct Rig {
         await r.cleanup()
     }
 
-    @Test func requestsWhileUnresponsiveFailAtOnce() async throws {
-        let r = try await Rig()
+    @Test(.timeLimit(.minutes(1))) func requestsWhileUnresponsiveFailAtOnce() async throws {
+        let clock = ManualClock()
+        let r = try await Rig(clock: clock)
         r.fake.answering = false
-        await eventually { await r.agent.status().state == "unresponsive" }
-        let start = ContinuousClock.now
+        await unanswered(clock, until: { await r.agent.status().state == "unresponsive" })
+        // The clock stands still now: without the fast path `exec.start` would wait for its 30 s timeout forever.
         await #expect {
             try await r.agent.execStart(Params.Exec(vm: "h", argv: ["x"]))
         } throws: { "\($0)".contains("Guest Service not responding") }
-        // Without the fast path `exec.start` waits its 30 s timeout; a tighter bound flakes on a loaded runner (178 ms seen).
-        #expect(ContinuousClock.now - start < .seconds(20))
         await r.cleanup()
     }
 
@@ -173,5 +175,15 @@ private struct Rig {
         r.fake.dropConnection()
         await eventually { r.log.contains("Guest Service connection closed") }
         await r.cleanup()
+    }
+}
+
+/// Moves `clock` on in small steps until `condition` holds. Only while the fake answers nothing: an answer on its way
+/// would race the steps, and a step could time out a request the fake did answer.
+private func unanswered(_ clock: ManualClock, until condition: () async -> Bool) async {
+    await eventually {
+        if await condition() { return true }
+        clock.advance(by: .milliseconds(20))
+        return false
     }
 }

@@ -37,14 +37,15 @@ public struct RPCError: Codable, Error, Sendable, Equatable, CustomStringConvert
 /// Runs `attempt` again every `interval` while it fails with `RPCError.noUser` (nobody is signed in to the guest console
 /// yet), calling `waiting` before the first retry; after `timeout` that error is thrown. Any other error is thrown at once.
 public func retryingWhileNoUser<T>(
-    timeout: Duration, interval: Duration = .seconds(2), waiting: () -> Void = {}, _ attempt: () async throws -> T
+    timeout: Duration, interval: Duration = .seconds(2), clock: any GlovClock = .system, waiting: () -> Void = {},
+    _ attempt: () async throws -> T
 ) async throws -> T {
-    let deadline = ContinuousClock.now + timeout
+    let deadline = clock.now + timeout
     var first = true
     while true {
-        do { return try await attempt() } catch let e as RPCError where e.code == RPCError.noUser && ContinuousClock.now < deadline {
+        do { return try await attempt() } catch let e as RPCError where e.code == RPCError.noUser && clock.now < deadline {
             if first { waiting(); first = false }
-            try await Task.sleep(for: interval)
+            try await clock.sleep(for: interval)
         }
     }
 }

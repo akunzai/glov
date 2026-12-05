@@ -229,10 +229,15 @@ import Testing
         let (f, _) = try await fixture()
         defer { f.cleanup() }
         let a = try #require(await f.dispatcher.guestServiceForTesting("win11"))
-        await a.setSyncWatchForTesting(interval: .milliseconds(20), stall: .milliseconds(200))
+        let watch = ManualClock()
+        await a.setSyncWatchForTesting(interval: .seconds(10), stall: .seconds(120), clock: watch)
         f.fake.syncStatus = ["busy": true, "phase": "manifest", "path": "tools/logs/WebUI.log", "files": 3, "bytes": 100, "seconds": 1]
         f.fake.holdManifest = true
-        let error = await f.failure(Method.shareSync, ["vm": "win11", "share": "proj"])
+        let failing = Task { await f.failure(Method.shareSync, ["vm": "win11", "share": "proj"]) }
+        let ended = Flag()
+        Task { _ = await failing.value; ended.set() }
+        await watch.pump(until: { ended.value })
+        let error = await failing.value
         #expect(error?.message.contains("no progress") == true && error?.message.contains("tools/logs/WebUI.log") == true, "\(String(describing: error))")
         #expect(f.fake.requests("sync.cancel").count == 1)
         #expect(await a.syncing.isEmpty)
@@ -244,11 +249,18 @@ import Testing
         let (f, _) = try await fixture()
         defer { f.cleanup() }
         let a = try #require(await f.dispatcher.guestServiceForTesting("win11"))
-        await a.setSyncWatchForTesting(interval: .milliseconds(20), stall: .seconds(30))
+        let watch = ManualClock()
+        let begin = watch.now
+        await a.setSyncWatchForTesting(interval: .seconds(10), stall: .seconds(120), clock: watch)
         f.fake.syncStatus = ["busy": false, "files": 0, "bytes": 0, "seconds": 0]
         f.fake.holdManifest = true
-        // No wall-clock bound: a starved runner took 14 s for three 20 ms polls. The stall limit is 30 s and the message differs, so the text proves the fast path.
-        let error = await f.failure(Method.shareSync, ["vm": "win11", "share": "proj"])
+        let failing = Task { await f.failure(Method.shareSync, ["vm": "win11", "share": "proj"]) }
+        let ended = Flag()
+        Task { _ = await failing.value; ended.set() }
+        await watch.pump(until: { ended.value })
+        // Three idle polls, well inside the stall limit: the text proves the fast path.
+        #expect(watch.now - begin < .seconds(120))
+        let error = await failing.value
         #expect(error?.message.contains("the guest is not listing, yet its listing never reached the host") == true, "\(String(describing: error))")
         #expect(error?.message.contains("glov vm reboot win11") == true)
         #expect(await a.syncing.isEmpty)
@@ -260,13 +272,18 @@ import Testing
         defer { f.cleanup() }
         try put(host + "/a.txt", "a")
         let a = try #require(await f.dispatcher.guestServiceForTesting("win11"))
-        await a.setSyncWatchForTesting(interval: .milliseconds(20), stall: .milliseconds(200))
+        let watch = ManualClock()
+        await a.setSyncWatchForTesting(interval: .seconds(10), stall: .seconds(30), clock: watch)
         f.fake.syncStatus = ["busy": true, "phase": "manifest", "path": "big.bin", "files": 1, "bytes": 0, "seconds": 1]
         let sync = try await stuckSync(f)
-        for bytes in 1...20 {  // 400 ms of steady progress, twice the stall limit
+        for bytes in 1...12 {  // two minutes of steady progress, four times the stall limit
             f.fake.syncStatus = ["busy": true, "phase": "manifest", "path": "big.bin", "files": 1, "bytes": .int(bytes * 1000), "seconds": 1]
-            try await Task.sleep(for: .milliseconds(20))
+            await watch.sleepers(atLeast: 1)
+            let polls = f.fake.requests("sync.status").count
+            watch.advance(by: .seconds(10))
+            await eventually { f.fake.requests("sync.status").count > polls }
         }
+        await watch.sleepers(atLeast: 1)  // the last poll was taken in
         let running = await a.syncing["proj"] != nil
         #expect(running && f.fake.requests("sync.cancel").isEmpty)
         await a.syncing["proj"]?.cancel()
@@ -316,4 +333,12 @@ import Testing
         _ = try? await sync.value
         #expect(try await f.client.call(Method.shareStatus, Params.ShareStatus(vm: "win11"), as: Results.ShareStatus.self).syncs.isEmpty)
     }
+}
+
+/// Set once, read from any task.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isSet = false
+    var value: Bool { lock.withLock { isSet } }
+    func set() { lock.withLock { isSet = true } }
 }

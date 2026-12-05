@@ -171,26 +171,47 @@ import Testing
 
     @Test func retryingWhileNoUserWaitsForTheSignInAndNothingElse() async throws {
         let noUser = RPCError(code: RPCError.noUser, message: "no user is signed in")
-        // A long timeout: a starved CI runner once stalled this test past 10 s and the retry gave up.
-        var calls = 0, waits = 0
-        let r = try await retryingWhileNoUser(timeout: .seconds(600), interval: .milliseconds(1), waiting: { waits += 1 }) {
-            calls += 1
-            if calls < 3 { throw noUser }
-            return calls
-        }
-        #expect(r == 3 && waits == 1)
+        let calls = Counter(), waits = Counter()
 
-        calls = 0
+        // Each retry waits an interval of the clock, never of real time.
+        let clock = ManualClock()
+        let signedIn = Task {
+            try await retryingWhileNoUser(timeout: .seconds(10), interval: .seconds(2), clock: clock, waiting: { waits.add() }) {
+                calls.add()
+                if calls.value < 3 { throw noUser }
+                return calls.value
+            }
+        }
+        for _ in 1...2 {
+            await clock.sleepers(atLeast: 1)
+            clock.advance(by: .seconds(2))
+        }
+        #expect(try await signedIn.value == 3 && waits.value == 1)
+
+        // Any other error is thrown at once.
+        calls.reset()
         await #expect(throws: RPCError(code: RPCError.failed, message: "VM not running")) {
-            try await retryingWhileNoUser(timeout: .seconds(600), interval: .milliseconds(1)) {
-                calls += 1
+            try await retryingWhileNoUser(timeout: .seconds(10), clock: ManualClock()) {
+                calls.add()
                 throw RPCError(code: RPCError.failed, message: "VM not running")
             }
         }
-        #expect(calls == 1)
+        #expect(calls.value == 1)
 
-        await #expect(throws: noUser) {
-            try await retryingWhileNoUser(timeout: .milliseconds(20), interval: .milliseconds(5)) { () async throws -> Int in throw noUser }
-        }
+        // Past the timeout, the last no-user error is thrown.
+        let late = ManualClock()
+        let gaveUp = Task { try await retryingWhileNoUser(timeout: .seconds(10), interval: .seconds(2), clock: late) { () async throws -> Int in throw noUser } }
+        await late.sleepers(atLeast: 1)
+        late.advance(by: .seconds(11))
+        await #expect(throws: noUser) { try await gaveUp.value }
     }
+}
+
+/// A count shared with `@Sendable` closures.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+    func reset() { lock.withLock { count = 0 } }
 }
