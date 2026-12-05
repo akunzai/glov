@@ -124,6 +124,33 @@ private struct Rig {
         await r.cleanup()
     }
 
+    /// The new boot's first `guest.info` can go unanswered (a guest busy booting, a loaded runner): the channel keeps
+    /// asking while connected without a session, rather than waiting for a `guest.ready` that may never come again.
+    @Test(.timeLimit(.minutes(1))) func aNewBootWhoseFirstAnswerIsMissedIsStillTakenUp() async throws {
+        let clock = ManualClock()
+        let r = try await Rig(clock: clock)
+        // The probes after connecting end once the session is up; they are long over by the time a guest reboots.
+        await clock.sleepers(atLeast: 2)  // a probe and the heartbeat
+        clock.advance(by: .milliseconds(100))
+        await eventually("the probes never ended") { clock.sleeping == 1 }  // the heartbeat alone
+        r.fake.answering = false
+        r.fake.bootId = "boot-2"
+        let asked = r.fake.requests("guest.info").count
+        r.fake.sendReady()
+        await eventually("the new boot was never asked") { r.fake.requests("guest.info").count > asked }  // and not answered
+        #expect(await r.agent.status().state == "connecting")
+        r.fake.answering = true
+        // Time moves on past that guest.info's timeout and on through heartbeats. A later guest.info answered more
+        // slowly than a step only delays the session; with no later one at all, it never comes.
+        await eventually("the new boot was never taken up") {
+            if await r.agent.status().bootId == "boot-2" { return true }
+            clock.advance(by: .milliseconds(20))
+            return false
+        }
+        #expect(await r.agent.status().state == "ready")
+        await r.cleanup()
+    }
+
     @Test func aUserChangeShowsUp() async throws {
         let r = try await Rig()
         #expect(await r.agent.status().user == "tester")
