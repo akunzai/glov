@@ -69,6 +69,8 @@ public struct GuestServiceUpdate: Sendable {
     /// Seconds to wait for the new Guest Service after `install` was started.
     public var timeout: Double = 120
     public var pollInterval: Duration = .milliseconds(250)
+    /// Times the wait for the new Guest Service.
+    public var clock: any GlovClock = .system
     public var log: @Sendable (String) -> Void = { _ in }
     /// Tests run the daemon without a VM process, so its status never says "running".
     var adjustStatus: @Sendable (Results.VMInfo) -> Results.VMInfo = { $0 }
@@ -250,10 +252,10 @@ public struct GuestServiceUpdate: Sendable {
 
     /// Returns once a Guest Service that restarted reports `newVersion` from a file with `hostHash`.
     private func awaitUpdate(os: String, hostHash: String, oldVersion: String, newVersion: String, oldConnection: String?) async throws {
-        let deadline = ContinuousClock.now + .seconds(timeout)
+        let deadline = clock.now + .seconds(timeout)
         var interrupted = false
-        while ContinuousClock.now < deadline {
-            try await Task.sleep(for: pollInterval)
+        while clock.now < deadline {
+            try await clock.sleep(for: pollInterval)
             guard let a = (try? await status())?.agent else { interrupted = true; continue }
             if a.state != "ready" { interrupted = true; continue }
             // Windows can reopen the port between polls without changing its build label or guest boot ID.

@@ -18,7 +18,7 @@ extension VMGuestService {
         }
         // The task frees the share itself, so that whoever awaits it (Guest Service update) finds the share free. It runs on
         // this actor, so not before the entry below is made.
-        syncProgress[share.name] = SyncStage(label: subdir.isEmpty ? share.name : share.name + "/" + subdir)
+        syncProgress[share.name] = SyncStage(label: subdir.isEmpty ? share.name : share.name + "/" + subdir, started: clock.now)
         let task = Task {
             defer { syncing[share.name] = nil; syncProgress[share.name] = nil }
             return try await syncCancellably(share, subdir: subdir, verify: verify, cacheDirectory: cacheDirectory)
@@ -31,7 +31,7 @@ extension VMGuestService {
     struct SyncStage {
         var label: String
         var stage = "starting"
-        var started = ContinuousClock.now
+        var started: ContinuousClock.Instant
         var sentBytes = 0
         var totalBytes = 0
     }
@@ -42,7 +42,7 @@ extension VMGuestService {
         var list: [Results.SyncProgress] = []
         for (name, s) in syncProgress.sorted(by: { $0.key < $1.key }) where share == nil || share == name {
             var p = Results.SyncProgress(
-                share: s.label, stage: s.stage, seconds: (ContinuousClock.now - s.started) / .seconds(1), sentBytes: s.sentBytes, totalBytes: s.totalBytes)
+                share: s.label, stage: s.stage, seconds: (clock.now - s.started) / .seconds(1), sentBytes: s.sentBytes, totalBytes: s.totalBytes)
             if s.stage == "guest listing" || s.stage == "applying",
                 let r = try? await channel.request("sync.status", ["id": .string(name)], timeout: .seconds(5), cancellable: true),
                 r["busy"] == .bool(true)
@@ -87,7 +87,7 @@ extension VMGuestService {
     private func log(_ message: String) { DaemonLog.write("\(config.name): \(message)") }
 
     private func sync(_ share: VMConfig.Share, label: String, subdir: String, verify: Bool, cacheDirectory: String) async throws -> Results.ShareSync {
-        let started = ContinuousClock.now
+        let started = clock.now
         // Matching excludes runs regular expressions over every path: it runs off the actor, with the scan, so an
         // unlucky pattern cannot hold up the Guest Service's requests and heartbeats.
         let excludes = try ShareExcludes(share.exclude)
@@ -141,7 +141,7 @@ extension VMGuestService {
             deleted: plan.deletes.count { !failed.contains($0) }, unchanged: plan.unchanged, bytes: bytes, hostHashed: host.hashed,
             guestHashed: guest.hashed, writtenPaths: Array(plan.writes.filter { !failed.contains($0) }.prefix(limit)),
             deletedPaths: Array(plan.deletes.filter { !failed.contains($0) }.prefix(limit)), overwritten: Array(plan.overwritten.prefix(limit)),
-            skipped: Array(host.skipped.sorted().prefix(limit)), seconds: (ContinuousClock.now - started) / .seconds(1))
+            skipped: Array(host.skipped.sorted().prefix(limit)), seconds: (clock.now - started) / .seconds(1))
         guard failures.isEmpty else {
             var message = "share sync of \(label) to VM \(config.name) failed for \(failures.count) file(s)"
             // Windows reports replacing or deleting a held file as access denied, as it does a read-only file.
@@ -285,12 +285,12 @@ extension VMGuestService {
         let watch = syncWatch
         return try await withThrowingTaskGroup(of: JSONValue?.self) { group in
             group.addTask { try await request() }
-            group.addTask { [channel, name = config.name] in
+            group.addTask { [channel, clock = watch.clock, name = config.name] in
                 var last: JSONValue?
-                var since = ContinuousClock.now
+                var since = clock.now
                 var idlePolls = 0
                 while true {
-                    try await Task.sleep(for: watch.interval)
+                    try await clock.sleep(for: watch.interval)
                     let status: JSONValue
                     do {
                         status = try await channel.request("sync.status", ["id": .string(share.name)], timeout: .seconds(5), cancellable: true)
@@ -311,8 +311,8 @@ extension VMGuestService {
                     let moved: JSONValue = ["phase": status["phase"] ?? .null, "path": status["path"] ?? .null, "files": status["files"] ?? .null, "bytes": status["bytes"] ?? .null]
                     if moved != last {
                         last = moved
-                        since = .now
-                    } else if ContinuousClock.now - since >= watch.stall {
+                        since = clock.now
+                    } else if clock.now - since >= watch.stall {
                         var path = ""
                         if case .string(let p)? = status["path"] { path = p }
                         throw SyncStalled(description: status["busy"] == .bool(true) && !path.isEmpty

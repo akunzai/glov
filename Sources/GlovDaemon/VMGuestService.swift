@@ -94,7 +94,7 @@ public actor VMGuestService {
     /// Where each running sync is, for `share.status`.
     var syncProgress: [String: SyncStage] = [:]
     /// How often a sync asks the guest how its listing is going, and how long the listing may make no progress.
-    var syncWatch = (interval: Duration.seconds(10), stall: Duration.seconds(120))
+    var syncWatch: (interval: Duration, stall: Duration, clock: any GlovClock)
     /// Timeout for a single `file.read` chunk request (`readChunk`); shortened in tests.
     var fileReadTimeout: Duration = .seconds(30)
     /// Set when the guest was restored from a snapshot: its clock is from the past, so the next session starts with `time.sync`.
@@ -135,7 +135,13 @@ public actor VMGuestService {
     }
 
     /// `defaultOS` is the guest OS to assume before the Guest Service has said (its VM engine's `guestOS`).
-    public init(config: VMConfig, channel: GuestChannel, guestServiceDirectory: String = GuestServiceDistribution.directory, defaultOS: String = "windows") {
+    /// `clock` times share syncs' progress watch and Guest Service updates, and gives the time a guest is set to.
+    public init(
+        config: VMConfig, channel: GuestChannel, guestServiceDirectory: String = GuestServiceDistribution.directory, defaultOS: String = "windows",
+        clock: any GlovClock = .system
+    ) {
+        self.clock = clock
+        syncWatch = (.seconds(10), .seconds(120), clock)
         self.defaultOS = defaultOS
         self.guestServiceDirectory = guestServiceDirectory
         self.config = config
@@ -192,7 +198,7 @@ public actor VMGuestService {
     }
 
     func syncGuestClock() async {
-        let millis = Int(Date().timeIntervalSince1970 * 1000)
+        let millis = Int(clock.date.timeIntervalSince1970 * 1000)
         do { _ = try await channel.request("time.sync", ["unixMillis": .int(millis)]) } catch {
             DaemonLog.write("time.sync failed for \(config.name): \(error)")
             // A session event handled late (after guestRestored reset the channel) sends this while the channel
@@ -206,7 +212,9 @@ public actor VMGuestService {
 
     public var isReady: Bool { get async { await channel.isReady } }
 
-    func setSyncWatchForTesting(interval: Duration, stall: Duration) { syncWatch = (interval, stall) }
+    /// A share sync's progress watch at test speed, on `clock` (the Guest Service's own by default) so that a test can
+    /// move the watch's time on without timing out the requests it makes.
+    func setSyncWatchForTesting(interval: Duration, stall: Duration, clock: (any GlovClock)? = nil) { syncWatch = (interval, stall, clock ?? self.clock) }
     func setFileReadTimeoutForTesting(_ timeout: Duration) { fileReadTimeout = timeout }
 
     /// Whether `path` exists in the guest; false too when the Guest Service cannot answer.
@@ -262,13 +270,15 @@ public actor VMGuestService {
     // MARK: agent maintenance
 
     private func updater(binary: String, home: GlovHome) -> GuestServiceUpdate {
-        GuestServiceUpdate(vm: config.name, binary: binary, home: home,
+        var update = GuestServiceUpdate(vm: config.name, binary: binary, home: home,
             status: { [self] in .init(name: config.name, state: "running", agent: await status()) },
             execute: { [self] argv, timeout in
                 try await execRun(.init(vm: config.name, argv: argv, timeout: timeout), maintenance: true)
             }, copy: { [self] source, target in
                 _ = try await copyToVM(.init(vm: config.name, hostPath: source, guestPath: target), current: try home.loadConfig(config.name))
             })
+        update.clock = clock
+        return update
     }
 
     public func checkGuestService(binary: String? = nil) async -> Results.GuestServiceCheck {
@@ -381,6 +391,7 @@ public actor VMGuestService {
 
     /// The guest OS to assume before the Guest Service has said.
     private let defaultOS: String
+    let clock: any GlovClock
 
     /// Asks a Windows Guest Service to restart the guest; it answers before the guest goes down.
     func requestReboot() async throws { _ = try await channel.request("power.reboot") }
