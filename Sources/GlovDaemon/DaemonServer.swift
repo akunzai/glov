@@ -98,12 +98,8 @@ public final class DaemonServer: Sendable {
     @available(*, noasync, message: "blocks on sockets; run it on a thread of its own")
     private static func relaySSH(_ fd: Int32, _ dispatcher: Dispatcher) {
         defer { close(fd) }
-        var tv = timeval(tv_sec: 10, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         // Byte by byte, so nothing after the line (ssh's first bytes) is consumed here.
-        let line = SSHRelay.readLine(fd)
-        var none = timeval()
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
+        let line = SSHRelay.readLine(fd, timeout: .seconds(10))
         let words = line?.split(separator: " ", omittingEmptySubsequences: false) ?? []
         guard words.count == 2, words[0] == SSHRelay.header else {
             _ = EgressProxy.writeAll(fd, Data("error: expected \(SSHRelay.header) <vm>\n".utf8))
