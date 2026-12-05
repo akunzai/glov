@@ -235,7 +235,7 @@ public actor Dispatcher {
                 }
                 egress.trust = list.isEmpty ? nil : list
             }
-            if let agent = agents[name], let problem = await agent.syncTrust() {
+            if let agent = agents[name], let problem = await agent.reconcile(.trust) {
                 throw RPCError(code: RPCError.failed, message: "saved, but \(problem); the next Guest Service session retries")
             }
             return try JSONValue(encoding: Self.trustResult(name, try home.loadConfig(name)))
@@ -553,7 +553,7 @@ public actor Dispatcher {
             }
         }
         if let agent = agents[name], await agent.isReady {
-            if let problem = await agent.syncDNS() {
+            if let problem = await agent.reconcile(.dns) {
                 throw RPCError(code: RPCError.failed, message: "saved, but \(problem); the next Guest Service session retries")
             }
             return Results.DNS(vm: name, servers: canonical, applied: true)
@@ -587,7 +587,7 @@ public actor Dispatcher {
         let restartRequired = isRunning && runningMachine?.config.sshPort != port
         let keyPath = WindowsProvisioner.privateKeyPath(current.directory)
         if let agent = agents[name], await agent.isReady {
-            if let problem = await agent.syncSSH() {
+            if let problem = await agent.reconcile(.ssh) {
                 throw RPCError(code: RPCError.failed, message: "saved SSH port \(port), but \(problem); the next Guest Service session retries")
             }
             return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: true, restartRequired: restartRequired)
@@ -1064,25 +1064,30 @@ public actor Dispatcher {
         await stopGuestService(config.name)
         guard config.guestService else { return }
         guard let channel = engine(config).guestChannel(config, machine: machines[config.name]) else { return }
-        let agent = VMGuestService(
-            config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS, clock: clock)
         let name = config.name
-        await agent.setTmpfsSecrets { [weak self] in await self?.tmpfsSecretValues(name) ?? nil }
-        await agent.setHarnessMode { [weak self] in await self?.harnessMode(name) ?? nil }
+        let home = home
+        var desired = GuestReconciler.DesiredState(
+            tmpfsSecrets: { [weak self] in await self?.tmpfsSecretValues(name) ?? nil },
+            harnessMode: { [weak self] in await self?.harnessMode(name) ?? nil },
+            allowWindowsSetup: { (try? home.loadConfig(name))?.install == nil }
+        )
         if config.egress != nil {
-            await agent.setGitSignIns { [weak self] in await self?.gitSignIns(name) ?? nil }
+            desired.gitSignIns = { [weak self] in await self?.gitSignIns(name) ?? nil }
             // Nil (no config to read) skips the sync; an empty list empties the guest's store.
-            await agent.setTrust { [weak self] in
-                guard let config = try? self?.home.loadConfig(name) else { return nil }
+            desired.trust = {
+                guard let config = try? home.loadConfig(name) else { return nil }
                 return config.egress?.trust ?? []
             }
         }
-        if engine(config).refusal(.dns, vm: config.name) == nil {
-            await agent.setDNS { [weak self] in
-                guard let config = try? self?.home.loadConfig(name) else { return nil }
+        if engine(config).refusal(.dns, vm: name) == nil {
+            desired.dns = {
+                guard let config = try? home.loadConfig(name) else { return nil }
                 return config.dns
             }
         }
+        let agent = VMGuestService(
+            config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS, clock: clock,
+            desiredState: desired)
         await agent.start()
         agents[config.name] = agent
     }
@@ -1147,7 +1152,7 @@ public actor Dispatcher {
             egress.secrets = granted
         }
         try await resyncSecrets([name])
-        if let agent = agents[name], let problem = await agent.syncHarnessMode(force: true) {
+        if let agent = agents[name], let problem = await agent.reconcile(.harnessMode, force: true) {
             throw RPCError(code: RPCError.failed, message: "signed in on the Mac, but \(problem); the next Guest Service session retries")
         }
         let defined = Set(try await secrets.list().map(\.name))
@@ -1175,7 +1180,7 @@ public actor Dispatcher {
         }
         for n in names { _ = try await secrets.remove(n) }
         try await resyncSecrets([name])
-        if let agent = agents[name], let problem = await agent.syncHarnessMode(force: true) {
+        if let agent = agents[name], let problem = await agent.reconcile(.harnessMode, force: true) {
             throw RPCError(code: RPCError.failed, message: "signed out on the Mac, but \(problem); the next Guest Service session retries")
         }
         return .init(vm: name, harness: harness)
@@ -1219,8 +1224,8 @@ public actor Dispatcher {
         var problems: [String] = []
         for name in names {
             guard let agent = agents[name] else { continue }
-            if let problem = await agent.syncSecrets() { problems.append("\(name): \(problem)") }
-            if let problem = await agent.syncGitSignIns() { problems.append("\(name): \(problem)") }
+            if let problem = await agent.reconcile(.tmpfsSecrets) { problems.append("\(name): \(problem)") }
+            if let problem = await agent.reconcile(.gitSignIns) { problems.append("\(name): \(problem)") }
         }
         guard problems.isEmpty else {
             throw RPCError(code: RPCError.failed, message: "saved, but \(problems.joined(separator: "; ")); the next Guest Service session retries, or stop the VM to clear its tmpfs")

@@ -75,7 +75,7 @@ import Testing
             try env.write(toFile: path, atomically: true, encoding: .utf8)
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "set -e\n" + VMGuestService.nodeTrustFix(environment: path)]
+            p.arguments = ["-c", "set -e\n" + GuestReconciler.nodeTrustFix(environment: path)]
             try await runToExit(p)
             #expect(p.terminationStatus == 0)
             return try String(contentsOfFile: path, encoding: .utf8)
@@ -89,8 +89,8 @@ import Testing
     }
 
     @Test func theGuestScriptWritesEachCertificateAndRebuildsOnlyOnAChange() {
-        let script = VMGuestService.trustScript([.init(name: "corp", certificate: "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n")])
-        #expect(script.hasPrefix("set -e\n" + VMGuestService.nodeTrustFix()))
+        let script = GuestReconciler.trustScript([.init(name: "corp", certificate: "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n")])
+        #expect(script.hasPrefix("set -e\n" + GuestReconciler.nodeTrustFix()))
         #expect(script.contains("d=/usr/local/share/ca-certificates/glov-trust;"))
         #expect(script.contains("cat > \"$t/corp.crt\" <<'GLOV_PEM'\n-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\nGLOV_PEM\n"))
         #expect(script.contains("diff -r -q") && script.contains("update-ca-certificates --fresh"))
