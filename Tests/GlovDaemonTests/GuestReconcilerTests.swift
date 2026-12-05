@@ -503,6 +503,32 @@ import Testing
             #expect(!PendingGuestWork.isPending(work, in: dir))
         }
     }
+
+    @Test func failedPartitionResizeKeepsMarkerAndGuardsNonRecoveryPartitions() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        let script = PendingGuestWork.windowsResizePartitionScript
+        #expect(script.contains("{de94bba4-06d1-4d40-a16a-bfd50179d6ac}"))
+        #expect(script.contains("reagentc /disable"))
+        #expect(script.contains("delete partition override"))
+        #expect(script.contains("Resize-Partition -DriveLetter C -Size $s"))
+
+        PendingGuestWork.mark(.partitionResize, in: dir)
+        let guest = MemoryGuest(info: GuestInfo(os: "windows", bootId: "w1"))
+        guest.withState { $0.failResize = true }
+        let reconciler = GuestReconciler(
+            vmName: "win", vmDirectory: dir,
+            desired: .init(allowWindowsSetup: { true }), ops: guest.ops())
+
+        let err = await reconciler.reconcile(.partitionResize)
+        #expect(err?.contains("cannot expand Windows system partition") == true)
+        #expect(PendingGuestWork.isPending(.partitionResize, in: dir))
+
+        guest.withState { $0.failResize = false }
+        #expect(await reconciler.reconcile(.partitionResize) == nil)
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
+    }
 }
 
 private extension JSONValue {
