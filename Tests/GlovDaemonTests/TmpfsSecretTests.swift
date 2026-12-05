@@ -52,8 +52,13 @@ import Testing
             }
         }
 
-        func waitForSyncs(_ n: Int) async throws {
-            for _ in 0..<400 where fake.requests("secrets.sync").count < n { try await Task.sleep(for: .milliseconds(25)) }
+        func agent() async throws -> VMGuestService {
+            try #require(await dispatcher.guestServiceForTesting("box"))
+        }
+
+        @discardableResult
+        func waitForReconciliation(after previous: UInt64 = 0) async throws -> UInt64 {
+            await (try await agent()).waitForReconciliation(after: previous)
         }
 
         func cleanup() async {
@@ -68,7 +73,7 @@ import Testing
         _ = try await f.call(Method.secretSet, Params.Secret(name: "cred", hosts: ["t.example.com"], value: "{\"token\":\"v1\"}"))
         _ = try await f.call(Method.secretSet, Params.Secret(name: "key", hosts: ["t.example.com"], value: "k"))
         // The session's own sync: nothing granted yet, so the guest is told to hold nothing.
-        try await f.waitForSyncs(1)
+        let gen = try await f.waitForReconciliation()
         #expect(f.syncs.first == [:])
         #expect(f.fake.requests("secrets.sync").first?["owner"] == .string(CloudInitSeed.user))
         #expect(await f.dispatcher.guestServiceForTesting("box")?.holdsTmpfsSecrets == false)
@@ -88,18 +93,18 @@ import Testing
         #expect(await f.dispatcher.guestServiceForTesting("box")?.holdsTmpfsSecrets == true)
         f.fake.bootId = "boot-2"
         f.fake.dropConnection()
-        for _ in 0..<400 where await f.dispatcher.guestServiceForTesting("box")?.holdsTmpfsSecrets != false { try await Task.sleep(for: .milliseconds(25)) }
+        _ = try await f.waitForReconciliation(after: gen)
         #expect(await f.dispatcher.guestServiceForTesting("box")?.holdsTmpfsSecrets == false)
         await f.cleanup()
     }
 
     @Test(.timeLimit(.minutes(1))) func aNewSessionDeliversWhatIsGrantedAndRemovingTheSecretTakesItAway() async throws {
         let f = try await Fixture()
+        let gen = try await f.waitForReconciliation()
         _ = try await f.call(Method.secretSet, Params.Secret(name: "cred", hosts: ["t.example.com"], value: "c"))
         _ = try await f.call(Method.secretGrant, Params.SecretGrant(vm: "box", names: ["cred"]))
-        let before = f.fake.requests("secrets.sync").count
         f.fake.dropConnection()
-        try await f.waitForSyncs(before + 1)
+        _ = try await f.waitForReconciliation(after: gen)
         #expect(f.syncs.last == ["cred": "c"])
         #expect(try await f.call(Method.secretRemove, Params.Secret(name: "cred")).error == nil)
         #expect(f.syncs.last == [:])
@@ -108,7 +113,7 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func aFailedDeliveryIsReportedByTheGrant() async throws {
         let f = try await Fixture()
-        try await f.waitForSyncs(1)
+        _ = try await f.waitForReconciliation()
         f.fake.secretsSyncFails = true
         _ = try await f.call(Method.secretSet, Params.Secret(name: "cred", hosts: ["t.example.com"], value: "VALUE-xyz"))
         let message = try await f.call(Method.secretGrant, Params.SecretGrant(vm: "box", names: ["cred"])).error?.message
@@ -120,9 +125,9 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func aVMWithoutTmpfsSecretsIsNeverSynced() async throws {
         let f = try await Fixture(harnesses: [])
+        _ = try await f.waitForReconciliation()
         _ = try await f.call(Method.secretSet, Params.Secret(name: "cred", hosts: ["t.example.com"], value: "c"))
         _ = try await f.call(Method.secretGrant, Params.SecretGrant(vm: "box", names: ["cred"]))
-        try await Task.sleep(for: .milliseconds(200))
         #expect(f.fake.requests("secrets.sync").isEmpty)
         await f.cleanup()
     }

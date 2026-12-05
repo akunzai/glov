@@ -43,6 +43,11 @@ import Testing
 
         func file(_ path: String) -> String { fake.files[path].map { String(decoding: $0, as: UTF8.self) } ?? "" }
 
+        func waitForReconciliation(after previous: UInt64 = 0) async throws -> UInt64 {
+            let agent = try #require(await dispatcher.guestServiceForTesting("box"))
+            return await agent.waitForReconciliation(after: previous)
+        }
+
         func cleanup() async {
             await dispatcher.stopGuestServiceForTesting("box")
             fake.stop()
@@ -53,7 +58,7 @@ import Testing
     @Test(.timeLimit(.minutes(1))) func codexSignsInInTheGuestAndOutAgainLeavingTheOwnersSettings() async throws {
         let f = try await Fixture()
         // No marker means API mode, so the session's own check leaves the guest alone.
-        try await Task.sleep(for: .milliseconds(200))
+        _ = try await f.waitForReconciliation()
         #expect(f.fake.files[HarnessMode.markerPath] == nil && f.fake.files["/etc/environment"] != nil)
 
         let r = try await f.call(Method.secretLogin, Params.SecretLogin(vm: "box", harness: "codex"))
@@ -92,11 +97,11 @@ import Testing
         #expect(!environment.contains("VALUE"))
 
         // A guest away at the switch catches up at its next session.
+        let gen = try await f.waitForReconciliation()
         f.fake.files[HarnessMode.markerPath] = Data()
         f.fake.files["/etc/environment"] = Data("PATH=/usr/bin\n".utf8)
         f.fake.dropConnection()
-        // The marker is written last.
-        for _ in 0..<400 where f.file(HarnessMode.markerPath).isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        _ = try await f.waitForReconciliation(after: gen)
         #expect(f.file(HarnessMode.markerPath) == "claude\n")
         #expect(f.file("/etc/environment").contains("CLAUDE_CODE_OAUTH_TOKEN=glov-secret:box.claude.token"))
         await f.cleanup()

@@ -156,6 +156,8 @@ import Testing
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
         let dir = f.home.directory(of: "win11")
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let gen = await agent.waitForReconciliation()
         let marker = PendingGuestWork.partitionResize.path(in: dir)
         FileManager.default.createFile(atPath: marker, contents: Data())
         let ranResize = Box("no")
@@ -166,7 +168,8 @@ import Testing
             return [.exit(0)]
         }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: marker) }
+        await agent.waitForReconciliation(after: gen)
+        #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
         #expect(ranResize.value == "yes")
     }
 
@@ -229,9 +232,12 @@ import Testing
             return [.exit(0)]
         }
 
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let gen0 = await agent.waitForReconciliation()
+
         // Unconfigured VM (dns == nil, no reset marker) leaves guest DNS untouched across sessions.
         f.fake.dropConnection()
-        _ = try await f.client.call(Method.vmWait, Params.Wait(vm: "win11", state: "guest-ready", timeout: 10), as: Results.VMInfo.self)
+        let gen1 = await agent.waitForReconciliation(after: gen0)
         #expect(commands.withLock { $0.isEmpty })
 
         // Live set updates immediately and persists for future sessions.
@@ -241,7 +247,8 @@ import Testing
 
         let countBeforeReconnect = commands.withLock { $0.count }
         f.fake.dropConnection()
-        await eventually { commands.withLock { $0.count } > countBeforeReconnect }
+        let gen2 = await agent.waitForReconciliation(after: gen1)
+        #expect(commands.withLock { $0.count } > countBeforeReconnect)
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript(["1.1.1.1", "8.8.8.8"]))
 
         // Live reset restores DHCP and clears the reset marker.
@@ -255,7 +262,8 @@ import Testing
         FileManager.default.createFile(atPath: marker, contents: Data())
         let countBeforeResetReconnect = commands.withLock { $0.count }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: marker) }
+        await agent.waitForReconciliation(after: gen2)
+        #expect(!PendingGuestWork.isPending(.dnsReset, in: f.config.directory))
         #expect(commands.withLock { $0.count } == countBeforeResetReconnect + 1)
         #expect(commands.withLock { $0.last } == VMConfigurator.windowsDNSScript([]))
     }
@@ -382,11 +390,14 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: sshMarker))
 
         // Configure DNS as well, then allow SSH setup to succeed on reconnect.
+        let sshAgent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let beforeSSHReconnect = await sshAgent.waitForReconciliation()
         try f.home.update("win11") { $0.dns = ["1.1.1.1"] }
         sshExit.withLock { $0 = 0 }
         commands.withLock { $0.removeAll() }
         f.fake.dropConnection()
-        await eventually { !FileManager.default.fileExists(atPath: sshMarker) }
+        await sshAgent.waitForReconciliation(after: beforeSSHReconnect)
+        #expect(!FileManager.default.fileExists(atPath: sshMarker))
         let ran = commands.withLock { $0 }
         #expect(ran.count == 2)
         #expect(ran[0].contains("Set-DnsClientServerAddress") && ran[1].contains("glov-setup-openssh-server.ps1"))
