@@ -105,20 +105,20 @@ import Testing
 
     @Test(.timeLimit(.minutes(1)))
     func aLinuxGuestIsStoppedAndStartedByTheDaemon() async throws {
-        let f = try await GuestServiceFixture(running: true)
+        // The running machine is a host-restarted engine's; vm.json keeps QEMU's, whose Guest Service channel the fake answers.
+        let starts = Counter(), started = Started()
+        let restart = FixtureEngine { config in
+            starts.add()
+            started.fake?.bootId = "boot-2"
+            return FixtureMachine(config: config)
+        }
+        let f = try await GuestServiceFixture(running: true, engines: [.qemu: restart, .vz: FixtureEngine(runsInDaemon: true, reboot: .host)])
         defer { f.cleanup() }
+        started.fake = f.fake
         f.fake.os = "linux"
         let vz = { var c = f.config; c.engine = .vz; return c }()
         let old = FixtureMachine(config: vz)
         await f.dispatcher.attachMachineForTesting(old)
-        let starts = Counter()
-        await f.dispatcher.setRestartForTesting { [config = f.config, dispatcher = f.dispatcher, fake = f.fake] name in
-            #expect(name == "win11")
-            starts.add()
-            fake.bootId = "boot-2"
-            await dispatcher.attachMachineForTesting(FixtureMachine(config: vz))
-            await dispatcher.startGuestService(config)
-        }
         let info = try await reboot(f)
         #expect(starts.value == 1)
         #expect(await old.isRunning == false)
@@ -142,4 +142,14 @@ private final class Counter: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func add() { lock.withLock { count += 1 } }
+}
+
+/// The fixture's fake Guest Service, for an engine made before the fixture.
+private final class Started: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _fake: FakeGuestService?
+    var fake: FakeGuestService? {
+        get { lock.withLock { _fake } }
+        set { lock.withLock { _fake = newValue } }
+    }
 }

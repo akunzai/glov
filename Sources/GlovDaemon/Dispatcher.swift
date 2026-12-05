@@ -33,9 +33,6 @@ public actor Dispatcher {
     private let installTiming: InstallTiming
     /// The owner's named secrets (`glov secret`) and their values, for the egress proxy.
     let secrets: SecretBroker
-    private var egressTLSCache: EgressTLS?
-    /// Starts a VZ VM again during `vm.reboot` in place of `startVM` (tests, which cannot boot one).
-    private var restartForTesting: (@Sendable (String) async throws -> Void)?
     /// The VM engines, by the engine a VM's config names.
     private let engines: [VMConfig.Engine: any VMEngine]
 
@@ -47,10 +44,11 @@ public actor Dispatcher {
 
     init(
         home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory,
-        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine] = [.qemu: QEMUEngine(), .vz: VZEngine()]
+        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine]? = nil
     ) {
-        self.engines = engines
-        self.secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
+        let secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
+        self.engines = engines ?? [.qemu: QEMUEngine(home: home), .vz: VZEngine(home: home, secrets: secrets)]
+        self.secrets = secrets
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
         self.installTiming = installTiming
@@ -62,12 +60,10 @@ public actor Dispatcher {
         for name in home.vmNames() {
             do {
                 let config = try home.loadConfig(name)
-                guard config.engine == .qemu else { continue }  // a VZ guest ran inside the previous daemon and ended with it
-                let vm = try VirtualMachine(config: config)
-                if try await vm.attach() {
+                if let vm = try await engine(config).reattach(config) {
                     machines[name] = vm
                     attached.append(name)
-                    await startGuestService(vm.config)
+                    await startGuestService(config)
                     await startBalloon(vm, config, resuming: true)
                     // The Mac may have slept while no daemon watched for the wake: set the clock once the Guest Service answers.
                     await agents[name]?.expectTimeSync()
@@ -108,8 +104,6 @@ public actor Dispatcher {
     public func hostWoke() async {
         for agent in agents.values { await agent.hostWoke() }
     }
-
-    func setRestartForTesting(_ restart: @escaping @Sendable (String) async throws -> Void) { restartForTesting = restart }
 
     private func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
         switch method {
@@ -674,9 +668,9 @@ public actor Dispatcher {
 
     /// Starts applying a QEMU VM's saved balloon target, and in auto keeps choosing it, until the VM stops.
     /// `resuming`: the VM was already running, so auto starts from what the guest has rather than all of `-m`.
-    private func startBalloon(_ vm: VirtualMachine, _ config: VMConfig, resuming: Bool = false, actual: UInt64? = nil) async {
+    private func startBalloon(_ machine: any Machine, _ config: VMConfig, resuming: Bool = false, actual: UInt64? = nil) async {
         await stopBalloon(config.name)
-        guard config.engine == .qemu, config.balloon, config.balloonAuto || config.balloonTarget != nil else { return }
+        guard let vm = machine as? VirtualMachine, config.balloon, config.balloonAuto || config.balloonTarget != nil else { return }
         let name = config.name
         let controller = BalloonController(config: config, device: QMPBalloon(vm: vm), resuming: resuming, actual: actual)
         balloons[name] = controller
@@ -696,45 +690,19 @@ public actor Dispatcher {
         }
         // Rebuilt from vm.json each time, so edits to the config apply on the next start.
         let config = try home.loadConfig(name)
-        if config.engine == .vz {
-            let gate = config.isolated
-                ? EgressGate(proxy: EgressProxy(config: config, home: home, tls: try egressTLS(), secrets: secrets)) : nil
-            let vm = VZMachine(config: config, egress: gate?.accept)
-            try await vm.start(restoring: loadSnapshot)
-            machines[name] = vm
-            consoles[name] = nil
-            await startGuestService(config)
-            if loadSnapshot != nil { await agents[name]?.expectTimeSync() }
-            return
-        }
-        let vm = try VirtualMachine(config: config)
-        var installing = config.install != nil && config.install?.failure == nil
-        var typeBoot = false
-        let attached = try await vm.attach()
-        if !attached {
-            if let refusal = WindowsInstall.refusal(name, config.install) { throw GlovError.unsupported(refusal) }
-            try await vm.start(loadSnapshot: loadSnapshot)
-            if config.install != nil {
-                // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
-                let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-                do { try home.update(name) { config in config.install?.started = started } } catch {
-                    await vm.stop(timeout: .zero)
-                    throw error
-                }
-                typeBoot = true
-            }
-        } else {
-            installing = installing && config.install?.started != nil
-        }
-        machines[name] = vm
+        let launch = try await engine(config).start(config, loadSnapshot: loadSnapshot)
+        machines[name] = launch.machine
         consoles[name] = nil
         if keepGuestService, let agent = agents[name] { await agent.guestRestored() } else {
             await startGuestService(config)
             if loadSnapshot != nil { await agents[name]?.expectTimeSync() }
         }
         // After the Guest Service: starting that stops the VM's balloon controller with its old Guest Service.
-        await startBalloon(vm, config, resuming: attached)
-        if installing { watchInstall(name, typeBoot: typeBoot) }
+        await startBalloon(launch.machine, config, resuming: launch.attached)
+        // A Windows install is watched from its first boot, or again when its machine is attached mid-install.
+        if let install = config.install, install.failure == nil, !launch.attached || install.started != nil {
+            watchInstall(name, typeBoot: !launch.attached)
+        }
     }
 
     /// `vm.reboot`: restarts the guest and returns once a Guest Service from a new boot is ready, so a caller never takes
@@ -757,12 +725,12 @@ public actor Dispatcher {
             }
             let status = await agent.status()
             let previous = status.state == "ready" ? status.bootId : nil
-            if vm.config.engine == .vz {
+            if await self.engine(vm.config).reboot == .host {
                 try await agent.prepareReboot(force: force)
                 await vm.stop(timeout: .seconds(60))
                 await self.dropConsole(name)
                 await self.stopGuestService(name)
-                if let restart = await self.restartForTesting { try await restart(name) } else { try await self.startVM(name) }
+                try await self.startVM(name)
                 return previous
             }
             // Never a hard reset: without a Guest Service to ask, the caller decides how to restart.
@@ -905,12 +873,10 @@ public actor Dispatcher {
         return nil
     }
 
-    func machineForTesting(_ name: String) async -> VirtualMachine? { await runningVM(name) }
-
     /// Powers off every VM that runs inside this process (VZ), which would otherwise die with it. QEMU VMs keep running.
     public func stopInProcessVMs(timeout: Duration) async {
         await withTaskGroup(of: Void.self) { group in
-            for vm in machines.values where vm is VZMachine { group.addTask { await vm.stop(timeout: timeout) } }
+            for vm in machines.values where engine(vm.config).runsInDaemon { group.addTask { await vm.stop(timeout: timeout) } }
         }
     }
 
@@ -1279,13 +1245,6 @@ public actor Dispatcher {
     }
 
     /// The egress CA and its TLS contexts, made when the first isolated VM starts and shared by all of them.
-    private func egressTLS() throws -> EgressTLS {
-        if let tls = egressTLSCache { return tls }
-        let tls = try EgressTLS(ca: try EgressCA.loadOrCreate(home: home))
-        egressTLSCache = tls
-        return tls
-    }
-
     /// The VM's config, refusing one that is not isolated: only those have an egress policy.
     private func isolatedConfig(_ name: String) throws -> VMConfig {
         let config = try home.loadConfig(name)

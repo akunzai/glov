@@ -14,6 +14,14 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
     let savedEgress: VMConfig.Egress?
     init(revert: SnapshotRevert = .reverted, savedEgress: VMConfig.Egress? = nil) { self.revert = revert; self.savedEgress = savedEgress }
 
+    var runsInDaemon: Bool { false }
+    var reboot: RebootStrategy { .guest }
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
+        record("start \(config.name)" + (loadSnapshot.map { " into \($0)" } ?? ""), nil)
+        return Launch(machine: FixtureMachine(config: config), attached: false)
+    }
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+
     private func record(_ call: String, _ running: (any Machine)?) { lock.withLock { _calls.append(call + (running == nil ? " stopped" : " running")) } }
 
     func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo] {
@@ -69,5 +77,29 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         #expect(try home.loadConfig("iso").egress == current)
         #expect(await call(d, Method.snapshotRevert, ["vm": "iso", "name": "ready"]).error == nil)
         #expect(try home.loadConfig("iso").egress == .init(allow: ["example.com", "old.example"], mcpEdits: true))
+    }
+
+    @Test func aRevertIntoALiveSnapshotStartsTheVMThroughItsEngine() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        try home.create(VMConfig(name: "ubuntu", directory: home.directory(of: "ubuntu"), engine: .vz, firmwareCode: "", tpm: false, guestService: false))
+        let vz = RecordingEngine(revert: .start(keepGuestService: false))
+        let d = Dispatcher(home: home, engines: [.qemu: RecordingEngine(), .vz: vz])
+        #expect(await call(d, Method.snapshotRevert, ["vm": "ubuntu", "name": "live"]).error == nil)
+        #expect(vz.calls == ["revert live stopped", "start ubuntu into live stopped"])
+        #expect(try #require(await call(d, Method.vmStatus, ["vm": "ubuntu"]).result).decode(Results.VMInfo.self).state == "running")
+    }
+
+    @Test func onlyTheVMsOfAnEngineThatRunsInTheDaemonStopWithIt() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let d = Dispatcher(home: home, engines: [.qemu: FixtureEngine(), .vz: FixtureEngine(runsInDaemon: true)])
+        let qemu = FixtureMachine(config: VMConfig(name: "win11", directory: home.directory(of: "win11"), firmwareCode: "", tpm: false))
+        let vz = FixtureMachine(config: VMConfig(name: "ubuntu", directory: home.directory(of: "ubuntu"), engine: .vz, firmwareCode: "", tpm: false))
+        await d.attachMachineForTesting(qemu)
+        await d.attachMachineForTesting(vz)
+        await d.stopInProcessVMs(timeout: .zero)
+        let qemuRuns = await qemu.isRunning, vzRuns = await vz.isRunning
+        #expect(qemuRuns && !vzRuns)
     }
 }

@@ -273,7 +273,8 @@ private let firmware: String? = {
         // Each VM has its own daemon: the one that finishes gets a limit a loaded test host cannot hit.
         var patient = fast
         patient.timeout = .seconds(60)
-        let finishing = Dispatcher(home: home, installTiming: patient)
+        let launched = LaunchedQEMU(home: home)
+        let finishing = Dispatcher(home: home, installTiming: patient, engines: [.qemu: launched, .vz: FixtureEngine()])
         var quick = fast
         quick.timeout = .seconds(2)
         let failing = Dispatcher(home: home, installTiming: quick)
@@ -302,7 +303,7 @@ private let firmware: String? = {
         #expect(!FileManager.default.fileExists(atPath: ok.directory + "/secrets/unattend.cdr"))
         #expect(FileManager.default.fileExists(atPath: home.path + "/win.iso"), "shared media are never deleted")
         #expect(try await call(Method.vmStatus, ["vm": "ok"], as: Results.VMInfo.self).state == "running")
-        let vm = try #require(await finishing.machineForTesting("ok"))
+        let vm = try #require(launched.machine(of: "ok"))
         guard case .array(let block) = try await vm.qmpClient().execute("query-block") else { Issue.record("query-block"); return }
         let devices = block.compactMap { b -> String? in if case .string(let d)? = b["device"] { d } else { nil } }
         #expect(!devices.contains("extra0") && !devices.contains("extra1") && !devices.contains("extra2") && devices.contains("extra3"), "\(devices)")
@@ -335,5 +336,41 @@ private let firmware: String? = {
         let unset = Mirror(reflecting: info).children.filter { "\($0.value)" == "nil" }.map { $0.label ?? "?" }
         #expect(unset.isEmpty, "set the new fields here too: \(unset)")
         #expect(try JSONDecoder().decode(Results.VMInfo.self, from: JSONEncoder().encode(info)) == info)
+    }
+}
+
+/// The real QEMU engine, keeping each machine it starts so a test can ask QEMU itself.
+private struct LaunchedQEMU: VMEngine {
+    let qemu: QEMUEngine
+    private let machines = Machines()
+    init(home: GlovHome) { qemu = QEMUEngine(home: home) }
+    func machine(of name: String) -> VirtualMachine? { machines.get(name) }
+
+    var runsInDaemon: Bool { qemu.runsInDaemon }
+    var reboot: RebootStrategy { qemu.reboot }
+    func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
+        let launch = try await qemu.start(config, loadSnapshot: loadSnapshot)
+        machines.set(config.name, launch.machine as? VirtualMachine)
+        return launch
+    }
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? { try await qemu.reattach(config) }
+    func listSnapshots(_ config: VMConfig, running: (any Machine)?) async throws -> [SnapshotInfo] { try await qemu.listSnapshots(config, running: running) }
+    func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws {
+        try await qemu.createSnapshot(snapshot, of: config, running: running)
+    }
+    func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws {
+        try await qemu.deleteSnapshot(snapshot, of: config, running: running)
+    }
+    func revertSnapshot(
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+    ) async throws -> SnapshotRevert {
+        try await qemu.revertSnapshot(snapshot, of: config, running: running, restoreEgress: restoreEgress)
+    }
+
+    private final class Machines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byName: [String: VirtualMachine] = [:]
+        func get(_ name: String) -> VirtualMachine? { lock.withLock { byName[name] } }
+        func set(_ name: String, _ vm: VirtualMachine?) { lock.withLock { byName[name] = vm } }
     }
 }
