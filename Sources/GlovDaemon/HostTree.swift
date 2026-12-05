@@ -140,7 +140,7 @@ struct HostTree {
         var hasher = SHA256()
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         while true {
-            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }  // not a socket: a file
             if n < 0 && errno == EINTR { continue }
             if n < 0 { throw posixError(path) }
             if n == 0 { break }

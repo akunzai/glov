@@ -169,16 +169,11 @@ struct EgressProxy: Sendable {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while ContinuousClock.now < deadline {
-            let left = deadline - ContinuousClock.now
-            var tv = timeval(tv_sec: Int(left.components.seconds), tv_usec: min(Int32(left.components.attoseconds / 1_000_000_000_000) + 1, 999_999))
-            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            let n = read(fd, &buffer, buffer.count)
+            let n = buffer.withUnsafeMutableBytes { UnixSocket.readWhenReadable(fd, $0, timeout: deadline - ContinuousClock.now) }
             if n < 0 && errno == EINTR { continue }
             guard n > 0 else { break }
             data.append(contentsOf: buffer.prefix(n))
             if let end = data.firstRange(of: Data("\r\n\r\n".utf8)) {
-                var none = timeval()
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
                 guard end.upperBound <= maxHead else { return nil }
                 return (data.subdata(in: data.startIndex..<end.upperBound), data.subdata(in: end.upperBound..<data.endIndex))
             }

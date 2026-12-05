@@ -68,7 +68,7 @@ struct SecretCommand: AsyncParsableCommand {
             var entry = SecretEntry()
             var byte: UInt8 = 0
             while true {
-                let n = read(STDIN_FILENO, &byte, 1)
+                let n = read(STDIN_FILENO, &byte, 1)  // not a socket: the terminal
                 if n < 0, errno == EINTR { continue }
                 guard n == 1 else { throw ValidationError("the terminal closed") }
                 switch entry.feed(byte) {

@@ -236,12 +236,24 @@ public enum UnixSocket {
     /// `read(2)` that first waits in `poll` until `fd` is readable. On macOS (seen on 27.2) a thread blocked in `read` on
     /// a unix socket can sleep for good after the peer's `shutdown` from another thread, about once in ten thousand: the
     /// socket is at EOF but the wakeup is lost. `poll` and kqueue do not miss it. Use this wherever a peer may end a
-    /// stream with `shutdown`.
+    /// stream with `shutdown`: every socket read goes through here (`UnixSocketTests` checks the sources for others).
+    /// With `timeout`, nothing readable by then returns -1 with `errno` EAGAIN, as `SO_RCVTIMEO` would.
     @available(*, noasync, message: "blocks on the socket; run it on a thread of its own")
-    public static func readWhenReadable(_ fd: Int32, _ buffer: UnsafeMutableRawBufferPointer) -> Int {
+    public static func readWhenReadable(_ fd: Int32, _ buffer: UnsafeMutableRawBufferPointer, timeout: Duration? = nil) -> Int {
+        let deadline = timeout.map { ContinuousClock.now + $0 }
         var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        while poll(&p, 1, -1) < 0 && errno == EINTR {}
-        return Foundation.read(fd, buffer.baseAddress, buffer.count)
+        while true {
+            var ms: Int32 = -1
+            if let deadline {
+                let left = deadline - ContinuousClock.now
+                ms = left <= .zero ? 0 : Int32(min(Int64(Int32.max), Int64(left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000 + 1)))
+            }
+            let r = poll(&p, 1, ms)
+            if r < 0 && errno == EINTR { continue }
+            if r == 0 { errno = EAGAIN; return -1 }
+            break
+        }
+        return Foundation.read(fd, buffer.baseAddress, buffer.count)  // the socket read
     }
 
     /// Blocks until all of `data` is written; async code goes through `Handle.send` or `Blocking.run`.
@@ -268,7 +280,7 @@ public enum UnixSocket {
                 var buf = [UInt8](repeating: 0, count: 65536)
                 var acc: [UInt8] = []
                 while true {
-                    let n = read(fd, &buf, buf.count)
+                    let n = buf.withUnsafeMutableBytes { readWhenReadable(fd, $0) }
                     if n < 0 && errno == EINTR { continue }
                     if n <= 0 { break }
                     // Only the new bytes are searched: a screenshot reply is one line of about 1.4 MB, and rescanning
