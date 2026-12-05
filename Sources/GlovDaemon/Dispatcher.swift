@@ -117,7 +117,7 @@ public actor Dispatcher {
             for name in home.vmNames() { vms.append(await info(name)) }
             return try JSONValue(encoding: Results.List(vms: vms))
         case Method.vmStatus:
-            return try JSONValue(encoding: await info(try resolve(params.decode(Params.VM.self).vm)))
+            return try JSONValue(encoding: await info(try resolve(params.decode(Params.VM.self).vm), countingRecords: true))
         case Method.vmConfigure:
             let p = try params.decode(Params.Configure.self)
             let name = try resolve(p.vm)
@@ -954,8 +954,16 @@ public actor Dispatcher {
         }
     }
 
-    private func info(_ name: String) async -> Results.VMInfo {
+    /// `name`'s state, with the settings its vm.json holds; `countingRecords` also counts its conversation records (vm.status).
+    private func info(_ name: String, countingRecords: Bool = false) async -> Results.VMInfo {
         let config = try? home.loadConfig(name)
+        var info = await runState(name, config: config)
+        if let config { await addSettings(of: config, to: &info, countingRecords: countingRecords) }
+        return info
+    }
+
+    /// Whether `name` runs, with its Guest Service and install progress.
+    private func runState(_ name: String, config: VMConfig?) async -> Results.VMInfo {
         let install = config?.install
         if let vm = machines[name], await vm.isRunning {
             var agent: Results.GuestServiceStatus?
@@ -978,6 +986,27 @@ public actor Dispatcher {
                 reason: config?.guestService == false ? "Guest Service is disabled" : "VM is not running"),
             engine: config?.engine.rawValue,
             installFailure: install?.failure ?? (state == "install-failed" ? "interrupted" : nil))
+    }
+
+    /// What `glov vm status` shows beside the state, from the daemon's own vm.json (a client's may be another Mac's).
+    private func addSettings(of config: VMConfig, to info: inout Results.VMInfo, countingRecords: Bool) async {
+        if config.isolated {
+            let egress = config.egress ?? .init()
+            info.egress = .init(open: egress.open == true, allowed: egress.allow.count)
+        }
+        if engine(config).refusal(.sshForward, vm: config.name) == nil {
+            if let port = config.sshPort { info.ssh = .init(port: port, keyPath: WindowsProvisioner.privateKeyPath(config.directory)) }
+            if !config.portForwards.isEmpty { info.forwards = config.portForwards }
+        }
+        if let dns = config.dns, !dns.isEmpty { info.dns = dns }
+        if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
+            info.records = .init(path: share.hostPath)
+            // Walks the folder: off the actor.
+            if countingRecords, let used = await Blocking.run({ HarnessSessions.usage(share.hostPath) }) {
+                info.records?.files = used.files
+                info.records?.bytes = used.bytes
+            }
+        }
     }
 
     /// An unresponsive Guest Service on a Mac under memory pressure is most likely starved of memory: its `problem` says so.
