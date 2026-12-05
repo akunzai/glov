@@ -35,6 +35,29 @@ import Testing
         #expect(wait.out.contains("Guest Service ready") && !wait.out.contains("install:"), "\(wait.out)")
     }
 
+    /// The lines below the state come from `vm.status` (`VMStatusTests`), in the wording they had when the CLI read vm.json.
+    @Test(.timeLimit(.minutes(1)))
+    func vmStatusShowsTheVMsSettings() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let records = f.home.path + "/records"
+        try FileManager.default.createDirectory(atPath: records, withIntermediateDirectories: true)
+        try Data(count: 10).write(to: URL(fileURLWithPath: records + "/one.jsonl"))
+        try f.home.update("win11") { config in
+            config.sshPort = 2222
+            config.portForwards = [.init(host: 8080, guest: 80), .init(host: 8443, guest: 443)]
+            config.dns = ["1.1.1.1", "8.8.8.8"]
+            config.shares = [.init(name: HarnessSessions.shareName, hostPath: records, guestPath: "C:\\records")]
+        }
+        let status = try await glov(f, ["vm", "status", "win11"])
+        #expect(status.status == 0, "\(status.err)")
+        let lines = status.out.split(separator: "\n").map(String.init)
+        #expect(lines.contains("  ssh: 127.0.0.1:2222 (key: \(WindowsProvisioner.privateKeyPath(f.config.directory)))"), "\(status.out)")
+        #expect(lines.contains("  forwards: 8080->80, 8443->443") && lines.contains("  dns: 1.1.1.1, 8.8.8.8"), "\(status.out)")
+        #expect(lines.contains { $0.hasPrefix("  conversation records: \(records) (1 files, ") }, "\(status.out)")
+        #expect(!status.out.contains("egress:"), "not isolated")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func guestServiceCommandsUseTheDaemonBundleAndStatusExplainsUnknown() async throws {
         let f = try await GuestServiceFixture(running: true)

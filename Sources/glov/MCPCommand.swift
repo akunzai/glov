@@ -66,7 +66,7 @@ enum MCPTools {
 
     static let tools: [Tool] = [
         tool("vm_list", "List the configured VMs, whether each is running and its engine (qemu: Windows; vz: Linux).", required: []),
-        tool("vm_status", "Show VM state and guestService.update (bundled-build comparison: up-to-date, update-available, unknown; no automatic install). For a Windows VM that glov vm create set up, installing (Setup runs unattended; vm_wait guest-ready, screenshot to watch) or install-failed (delete and create it again)."),
+        tool("vm_status", "Show VM state and guestService.update (bundled-build comparison: up-to-date, update-available, unknown; no automatic install), and what the VM is set up with: egress (isolated: open, or how many hosts are allowed), ssh (port and key path on the Mac), forwards, dns, and records (where a harness keeps its conversation records, with their file count and size). For a Windows VM that glov vm create set up, installing (Setup runs unattended; vm_wait guest-ready, screenshot to watch) or install-failed (delete and create it again)."),
         tool("vm_configure", "Reconfigure a stopped VM's CPU count, memory, virtual disk size (disk size only grows; never shrinks) or, for a Windows (QEMU) VM, its balloon device. Stop the VM with vm_stop first.",
             [
                 "cpus": prop("integer", "vCPUs (at least 1)."),
