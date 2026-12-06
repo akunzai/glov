@@ -105,6 +105,10 @@ pull requests. When running a live HCS check before a release, install the archi
 | QEMU port forwards | on your own root and daemon, `qemu-img create -f qcow2 <root>/t.qcow2 64M`, `vm create t --disk <root>/t.qcow2 --firmware-code <edk2 code> --no-tpm --forward 18080:80`, `vm start t`: `nc -z 127.0.0.1 18080` connects while it runs (QEMU binds forwards at start, no guest OS needed) |
 | Linux (VZ) guest | see "Linux guest end to end" below |
 
+**A flaky test gets its cause fixed.** A sleep, a retry until green, or a
+skip only hides it. Where the cause cannot be found, delete the test and say
+why in the request, so the gap is on the record rather than in the suite.
+
 ### Windows guest end to end
 
 Use your own root and daemon, on a disk with room (a finished guest takes about 25 GiB, more with VS Build Tools);
