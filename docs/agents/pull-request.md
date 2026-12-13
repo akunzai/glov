@@ -51,9 +51,10 @@ characters — they live in history and get searched by tooling.
    resolve from that file's directory; one that does not match stays a
    broken relative link next to the appended attachment. Only when capture
    is genuinely impossible, leave a named placeholder comment.
-3. A collapsed technical trailer holding implementation notes, verification,
-   and lessons learned. Skip affected paths — the forge's own diff view
-   already shows those.
+3. A collapsed technical trailer holding implementation notes, how it was
+   verified, and lessons learned. A recording or screenshot stays in the
+   visual above, even when it is the verification evidence.
+   Skip affected paths — the forge's own diff view already shows those.
 
 <!-- Keep the line below even when the visual guidance above is cut
 short. It is the one rule whose absence costs someone else. -->
