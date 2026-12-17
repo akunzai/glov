@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akunzai/glov/guest/internal/display"
 	"github.com/akunzai/glov/guest/internal/guestservice"
 	"github.com/akunzai/glov/guest/internal/logfile"
 	"github.com/akunzai/glov/guest/internal/transport"
@@ -41,6 +42,8 @@ func main() {
 		exitOn(install())
 	case flag.Arg(0) == "uninstall":
 		exitOn(uninstall())
+	case flag.Arg(0) == display.HelperCommand:
+		exitOn(display.RunHelper(flag.Args()[1:]))
 	case flag.NArg() > 0:
 		flag.Usage()
 		os.Exit(2)
