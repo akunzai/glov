@@ -29,6 +29,25 @@ enum PendingGuestWork: String, Sendable, Equatable, CaseIterable {
     }
 }
 
+/// Host-side marker files for one-time guest work that is done: present once the work succeeded, so later sessions skip it.
+enum CompletedGuestWork: String, Sendable, CaseIterable {
+    case passwordNeverExpires = "password-never-expires"
+
+    /// Windows expires a local password after 42 days by default, and AutoLogon then fails at every boot with
+    /// STATUS_PASSWORD_EXPIRED, leaving the VM at the sign-in screen. The account's password is random and never typed,
+    /// so it need not expire. Prints `expired` when it already had, which only a restart puts right.
+    /// https://learn.microsoft.com/windows/security/threat-protection/security-policy-settings/maximum-password-age
+    static let windowsPasswordNeverExpiresScript = #"""
+        $ErrorActionPreference = 'Stop'; $u = Get-LocalUser -Name glov; if ($u.PasswordExpires) { if ($u.PasswordExpires -lt (Get-Date)) { Write-Output 'expired' }; Set-LocalUser -Name glov -PasswordNeverExpires $true }; exit 0
+        """#.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    func path(in directory: String) -> String { directory + "/" + rawValue }
+    static func isDone(_ work: Self, in directory: String) -> Bool { FileManager.default.fileExists(atPath: work.path(in: directory)) }
+    static func markDone(_ work: Self, in directory: String) {
+        FileManager.default.createFile(atPath: work.path(in: directory), contents: Data(), attributes: [.posixPermissions: 0o600])
+    }
+}
+
 /// Reconciles host-desired guest settings serially per VM on each Guest Service session and on demand.
 public actor GuestReconciler {
     public enum Setting: Sendable, Equatable, CaseIterable {
@@ -39,6 +58,7 @@ public actor GuestReconciler {
         case partitionResize
         case dns
         case ssh
+        case passwordNeverExpires
     }
 
     public struct GuestOps: Sendable {
@@ -258,7 +278,7 @@ public actor GuestReconciler {
         case "linux":
             return [.tmpfsSecrets, .harnessMode, .gitSignIns, .trust]
         case "windows":
-            return await desired.allowWindowsSetup() ? [.partitionResize, .dns, .ssh] : []
+            return await desired.allowWindowsSetup() ? [.partitionResize, .dns, .ssh, .passwordNeverExpires] : []
         default:
             return []
         }
@@ -297,6 +317,8 @@ public actor GuestReconciler {
             await applyDNS()
         case .ssh:
             await applySSH()
+        case .passwordNeverExpires:
+            await applyPasswordNeverExpires()
         }
     }
 
@@ -484,6 +506,33 @@ public actor GuestReconciler {
         } catch {
             if error is CancellationError || Task.isCancelled { return nil }
             let problem = "cannot configure guest OpenSSH: \(error)"
+            DaemonLog.write("\(vmName): \(problem)")
+            return problem
+        }
+    }
+
+    private func applyPasswordNeverExpires() async -> String? {
+        guard !Task.isCancelled else { return nil }
+        guard await desired.allowWindowsSetup(), let info = await ops.sessionInfo(), info.os == "windows" else { return nil }
+        guard !CompletedGuestWork.isDone(.passwordNeverExpires, in: vmDirectory) else { return nil }
+        do {
+            let r = try await ops.execMaintenance(
+                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", CompletedGuestWork.windowsPasswordNeverExpiresScript], timeout: 60))
+            guard !Task.isCancelled else { return nil }
+            guard r.exited, r.code == 0 else {
+                let problem = "cannot keep the glov account's password from expiring: \(failure("Set-LocalUser", r))"
+                DaemonLog.write("\(vmName): \(problem)")
+                return problem
+            }
+            CompletedGuestWork.markDone(.passwordNeverExpires, in: vmDirectory)
+            DaemonLog.write(
+                r.tail.contains("expired")
+                    ? "\(vmName): the glov account's password had expired, so Windows could not sign in by itself; it no longer expires, and signing in works again from the next start"
+                    : "\(vmName): the glov account's password no longer expires")
+            return nil
+        } catch {
+            if error is CancellationError || Task.isCancelled { return nil }
+            let problem = "cannot keep the glov account's password from expiring: \(error)"
             DaemonLog.write("\(vmName): \(problem)")
             return problem
         }

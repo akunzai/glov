@@ -12,7 +12,7 @@ install phase as it goes; `--no-start` only creates it, and the install then run
 `vm create` prepares a VM that installs Windows 11 Arm64 unattended: a 200G thin qcow2 disk, UEFI variables, a TPM, 6
 vCPUs and 12G of memory (`--disk-size`, `--cpus`, `--memory`), and the install media for `--language` and `--edition`
 (default en-US Professional; also `Core`; other languages from the catalog, e.g. `--language zh-TW`). An en-US guest has only the US keyboard, so keys typed over QMP never go through an IME. The guest's time zone is the host's, mapped to a Windows ID with Unicode CLDR's `windowsZones.xml`; `--time-zone "Taipei Standard Time"` overrides it, and a host zone without a mapping leaves Setup's default (Pacific) with a note. The first `vm start` boots the installer by itself and Setup runs unattended:
-virtio drivers, the Guest Service, an Administrators account `glov` that signs in automatically, with a random password
+virtio drivers, the Guest Service, an Administrators account `glov` that signs in automatically, with a random password that never expires
 in `<vm>/secrets/`. `vm status` says `installing` until the Guest Service is ready and setup is done, which takes 10 to 15 minutes, and
 `vm wait <vm> guest-ready` returns only then; the install media are then detached. Meanwhile both show the phase:
 `booting the installer` and `Windows Setup` are told apart by the time since the first start alone, so an installer that never
