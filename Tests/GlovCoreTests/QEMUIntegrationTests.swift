@@ -69,6 +69,33 @@ private let qemuShare: String? = {
         #expect(kill(pid, 0) == -1 && errno == ESRCH, "qemu pid \(pid) still alive")
     }
 
+    @Test(.enabled(if: qemuShare != nil, "qemu-system-aarch64, swtpm and the EDK2 firmware are required"), .timeLimit(.minutes(2)))
+    func aVirtioGPUMachineTakesWindowSizesOverDBusAndStillTakesScreenshots() async throws {
+        let code = try #require(qemuShare)
+        for display in [VMConfig.Display.virtioGPU, .ramfb] {
+            let dir = try shortTempDir()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let size = try #require(FileManager.default.attributesOfItem(atPath: code)[.size] as? Int)
+            let vars = dir + "/vars.fd"
+            FileManager.default.createFile(atPath: vars, contents: nil)
+            let h = try FileHandle(forWritingTo: URL(fileURLWithPath: vars))
+            try h.truncate(atOffset: UInt64(size))
+            try h.close()
+            let vm = try VirtualMachine(config: VMConfig(
+                name: "itest", directory: dir, cpus: 2, memory: "1G", firmwareCode: code, firmwareVars: vars, tpm: false, display: display))
+            try await vm.start()
+            if display == .virtioGPU {
+                #expect(try await vm.offerDisplaySize(width: 1000, height: 700))
+                #expect(try await vm.offerDisplaySize(width: 1200, height: 800), "the connection is kept and used again")
+            } else {
+                #expect(try await vm.offerDisplaySize(width: 1000, height: 700) == false, "\(display): no D-Bus display")
+            }
+            let shot = try await vm.console().screenshot()
+            #expect(shot.png.prefix(4) == Data([0x89, 0x50, 0x4e, 0x47]), "\(display)")
+            await vm.stop(timeout: .zero)
+        }
+    }
+
     @Test(.enabled(if: qemuShare != nil && qemuImgAvailable, "qemu-system-aarch64, swtpm, qemu-img and the EDK2 firmware are required"), .timeLimit(.minutes(5)))
     func liveAndStoppedSnapshotsCreateRevertListAndDelete() async throws {
         let code = try #require(qemuShare)

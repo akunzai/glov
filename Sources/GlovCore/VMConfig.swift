@@ -508,8 +508,10 @@ public struct VMConfig: Codable, Sendable, Equatable {
                 + (d.bootIndex.map { ",bootindex=\($0)" } ?? "")]
         }
         // cocoa would make QEMU a GUI app, and App Nap throttles it. There is deliberately no option for it.
+        // A guest on virtio-gpu alone gets the D-Bus display, peer to peer (no bus): glovd connects to it only to tell
+        // the guest a window's size (`VirtualMachine.offerDisplaySize`). It draws nothing for anyone else.
         a += [
-            "-display", "none",
+            "-display", displayDevices == [.virtioGPU] ? "dbus,p2p=yes" : "none",
             "-qmp", "unix:\(e(qmpSocketPath)),server,wait=off",
             "-pidfile", pidFilePath,
         ]

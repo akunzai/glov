@@ -457,7 +457,7 @@ public actor Dispatcher {
                         ? "VM \(name) shows ramfb, whose size is fixed: glov vm configure \(name) --display virtio-gpu"
                         : "VM \(name)'s screen size cannot be changed")
             }
-            return try JSONValue(encoding: await agent.fitDisplay(width: p.width, height: p.height))
+            return try JSONValue(encoding: await fitScreen(name, agent: agent, width: p.width, height: p.height))
         case Method.execRun:
             let p = try params.decode(Params.Exec.self)
             return try JSONValue(encoding: await agent(p.vm).1.execRun(p))
@@ -916,6 +916,29 @@ public actor Dispatcher {
             try? FileManager.default.removeItem(atPath: path)
         }
     }
+
+    /// Offers the guest the size asked for (a width of a multiple of 8, which viogpudo draws without shearing), then has
+    /// the Guest Service switch to it. The driver lists an offered size a moment later, so until then the guest answers
+    /// with a fixed mode and is asked again. A machine that cannot offer sizes gets the largest fixed mode that fits.
+    private func fitScreen(_ name: String, agent: VMGuestService, width: Int, height: Int) async throws -> Results.ScreenFit {
+        let width = width / 8 * 8
+        var offered = false
+        if let machine = machines[name] as? any DisplaySizeOffering {
+            do { offered = try await machine.offerDisplaySize(width: width, height: height) } catch {
+                DaemonLog.write("\(name): cannot offer the guest a \(width)x\(height) screen, so it gets a fixed size: \(error)")
+            }
+        }
+        var fit = try await agent.fitDisplay(width: width, height: height)
+        let deadline = ContinuousClock.now + screenFitWait
+        while offered, fit != .init(width: width, height: height), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            fit = try await agent.fitDisplay(width: width, height: height)
+        }
+        return fit
+    }
+
+    /// How long `screen.fit` waits for the guest's driver to list an offered size.
+    var screenFitWait = Duration.seconds(3)
 
     /// The running QEMU machine of `name`, if any.
     private func runningVM(_ name: String) async -> VirtualMachine? {

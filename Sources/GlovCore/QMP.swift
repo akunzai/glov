@@ -55,7 +55,8 @@ public actor QMPClient {
         return client
     }
 
-    public func execute(_ command: String, _ arguments: JSONValue? = nil) async throws -> JSONValue {
+    /// With `passing`, the descriptor goes along with the command (SCM_RIGHTS), as `getfd` wants; the caller keeps its own.
+    public func execute(_ command: String, _ arguments: JSONValue? = nil, passing descriptor: Int32? = nil) async throws -> JSONValue {
         guard !closed else { throw QMPError.closed }
         let id = nextID
         nextID += 1
@@ -65,7 +66,7 @@ public actor QMPClient {
         return try await withCheckedThrowingContinuation { c in
             pending[id] = c
             // Not awaited, so the actor keeps handling replies while a write waits; replies are matched by id.
-            Task { if await !handle.send(line) { fail(id) } }
+            Task { if await !handle.send(line, passing: descriptor) { fail(id) } }
         }
     }
 
@@ -229,6 +230,17 @@ public enum UnixSocket {
         public func write(_ data: Data) -> Bool { lock.withLock { !closed && UnixSocket.write(fd: fd, data) } }
         /// `write` from async code, on this handle's serial queue: the writes of one actor go out in call order.
         public nonisolated(nonsending) func send(_ data: Data) async -> Bool { await Blocking.run(on: writer) { self.write(data) } }
+        /// `send`, with `descriptor` (if any) attached to the first byte as SCM_RIGHTS.
+        public nonisolated(nonsending) func send(_ data: Data, passing descriptor: Int32?) async -> Bool {
+            guard let descriptor else { return await send(data) }
+            return await Blocking.run(on: writer) {
+                self.lock.withLock {
+                    guard !self.closed, !data.isEmpty else { return false }
+                    guard UnixSocket.sendFirstByte(fd: self.fd, data, passing: descriptor) else { return false }
+                    return data.count == 1 || UnixSocket.write(fd: self.fd, data.dropFirst())
+                }
+            }
+        }
         public func shutdown() { lock.withLock { if !closed { Darwin.shutdown(fd, SHUT_RDWR) } } }
         public func close() { lock.withLock { if !closed { closed = true; Foundation.close(fd) } } }
     }
@@ -268,6 +280,35 @@ public enum UnixSocket {
                 off += n
             }
             return true
+        }
+    }
+
+    /// Writes the first byte of `data` with `descriptor` attached (SCM_RIGHTS), so the peer receives the descriptor with
+    /// the message it starts.
+    @available(*, noasync, message: "blocks a cooperative thread; use Handle.send(_:passing:)")
+    static func sendFirstByte(fd: Int32, _ data: Data, passing descriptor: Int32) -> Bool {
+        // struct cmsghdr { socklen_t cmsg_len; int cmsg_level; int cmsg_type; } then the int: CMSG_LEN(4) on Darwin.
+        let headerSize = MemoryLayout<cmsghdr>.size, length = headerSize + MemoryLayout<Int32>.size
+        var control = [UInt8](repeating: 0, count: length)
+        control.withUnsafeMutableBytes { c in
+            c.storeBytes(of: cmsghdr(cmsg_len: socklen_t(length), cmsg_level: SOL_SOCKET, cmsg_type: SCM_RIGHTS), as: cmsghdr.self)
+            c.storeBytes(of: descriptor, toByteOffset: headerSize, as: Int32.self)
+        }
+        var byte = data[data.startIndex]
+        return withUnsafeMutablePointer(to: &byte) { b in
+            control.withUnsafeMutableBytes { c in
+                var iov = iovec(iov_base: UnsafeMutableRawPointer(b), iov_len: 1)
+                return withUnsafeMutablePointer(to: &iov) { iovp in
+                    var msg = msghdr(
+                        msg_name: nil, msg_namelen: 0, msg_iov: iovp, msg_iovlen: 1, msg_control: c.baseAddress,
+                        msg_controllen: socklen_t(length), msg_flags: 0)
+                    while true {
+                        let n = sendmsg(fd, &msg, 0)
+                        if n < 0 && errno == EINTR { continue }
+                        return n == 1
+                    }
+                }
+            }
         }
     }
 
