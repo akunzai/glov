@@ -183,6 +183,46 @@ public struct WindowsMedia: MediaDownloads {
         return iso
     }
 
+    /// The files of virtio-win's Windows 11 arm64 virtio-gpu driver (viogpudo), read from the cached ISO (fetched when
+    /// missing): what `pnputil /add-driver` needs, keyed by file name.
+    public func displayDriver() throws -> [String: Data] {
+        let iso = try virtioISO()
+        let fm = FileManager.default
+        let stage = cache + "/viogpudo.stage"
+        try Self.removeExtracted(stage)
+        defer { try? Self.removeExtracted(stage) }
+        try fm.createDirectory(atPath: stage, withIntermediateDirectories: true)
+        // bsdtar reads ISO 9660. The w11 files are hard links to another Windows version's, so take the whole folder.
+        let r = try run("/usr/bin/tar", ["-xf", iso, "-C", stage, "--exclude", "*.pdb", "viogpudo"])
+        guard r.status == 0 else { throw MediaError("cannot extract viogpudo from \(iso): \(r.output)") }
+        var files: [String: Data] = [:]
+        for name in Self.displayDriverFiles {
+            guard let data = fm.contents(atPath: stage + "/viogpudo/w11/ARM64/" + name) else {
+                throw MediaError("virtio-win-\(Self.virtioVersion).iso has no viogpudo/w11/ARM64/\(name)")
+            }
+            files[name] = data
+        }
+        return files
+    }
+
+    /// Deletes what tar extracted from an ISO, which keeps the ISO's read-only folders: they must be made writable first,
+    /// or the delete fails and the next extraction cannot overwrite the files.
+    static func removeExtracted(_ path: String) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return }
+        let folders = [path] + (fm.subpaths(atPath: path) ?? []).map { path + "/" + $0 }
+        for folder in folders {
+            var isFolder: ObjCBool = false
+            if fm.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue {
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+            }
+        }
+        try fm.removeItem(atPath: path)
+    }
+
+    /// viogpudo.inf copies only the .sys; the catalog signs the package.
+    public static let displayDriverFiles = ["viogpudo.inf", "viogpudo.cat", "viogpudo.sys"]
+
     /// Setup media (image 1), `boot.wim` from WinPE and Setup (images 2 and 3, Setup bootable), the edition's image as
     /// `install.esd`, then an ISO that boots `efisys.bin` through El Torito on UEFI (platform 0xEF), like Microsoft's.
     func convert(_ source: String, esd: WindowsCatalog.ESD, to iso: String) throws {

@@ -314,3 +314,19 @@ extension WindowsMediaTests {
         #expect(seen.last?.hasPrefix("still building the ISO (0m ") == true, "\(seen)")
     }
 }
+
+@Suite struct ExtractedMediaTests {
+    @Test func readOnlyFoldersFromAnISOAreDeletedSoTheNextExtractionWorks() throws {
+        let fm = FileManager.default
+        let stage = fm.temporaryDirectory.appendingPathComponent("glov-extract-\(UUID().uuidString)").path
+        try fm.createDirectory(atPath: stage + "/viogpudo/w11/ARM64", withIntermediateDirectories: true)
+        fm.createFile(atPath: stage + "/viogpudo/w11/ARM64/viogpudo.inf", contents: Data("inf".utf8), attributes: [.posixPermissions: 0o444])
+        for folder in ["/viogpudo/w11/ARM64", "/viogpudo/w11", "/viogpudo"] {
+            try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: stage + folder)
+        }
+        #expect(throws: (any Error).self) { try fm.removeItem(atPath: stage) }
+        try WindowsMedia.removeExtracted(stage)
+        #expect(!fm.fileExists(atPath: stage))
+        try WindowsMedia.removeExtracted(stage)
+    }
+}

@@ -55,6 +55,7 @@ import Testing
             .init(path: dir + "/secrets/unattend.cdr", removable: true),
         ])
         #expect(c.install == .init(drives: c.extraDrives.map(\.path)))
+        #expect(c.display == .virtioGPU, "a new Windows VM gets virtio-gpu, behind ramfb until the install is done")
         #expect(fm.contents(atPath: dir + "/disk.qcow2")?.prefix(4) == Data([0x51, 0x46, 0x49, 0xfb]))
         #expect(try fm.attributesOfItem(atPath: dir + "/vars.fd")[.size] as? Int == 4096)
 

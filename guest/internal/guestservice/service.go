@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/akunzai/glov/guest/internal/display"
 	"github.com/akunzai/glov/guest/internal/exec"
 	"github.com/akunzai/glov/guest/internal/files"
 	"github.com/akunzai/glov/guest/internal/mirror"
@@ -65,6 +66,11 @@ func New(version string) *Service {
 	// it, which works even when the Guest Service does not answer.
 	if prepareReboot != nil {
 		s.Handle("power.reboot", func(struct{}) (rebootResult, error) { return newReboot() })
+	}
+	// Windows only: the host's viewer fits the guest's screen to its window.
+	// It starts a helper in the user's session, so it runs beside the loop.
+	if display.Set != nil {
+		s.HandleAsync("display.set", display.Set)
 	}
 	s.Handle("time.sync", func(p timeSyncParams) (struct{}, error) { return struct{}{}, syncTime(p) })
 	// Linux only: harness VMs are Linux. Other guests answer -32601.

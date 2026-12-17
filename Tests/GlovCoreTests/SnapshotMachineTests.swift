@@ -110,3 +110,27 @@ import Testing
         }
     }
 }
+
+@Suite struct SnapshotDisplayTests {
+    let qemu = "QEMU emulator version 11.1.3"
+
+    func config(_ display: VMConfig.Display?) -> VMConfig {
+        VMConfig(name: "win", directory: "/vm/win", cpus: 4, memory: "4G", firmwareCode: "/fw/code.fd", display: display)
+    }
+
+    @Test func ramfbAloneIsRecordedAsBeforeVirtioGPU() {
+        #expect(SnapshotMachine(config: config(nil), version: qemu).display == nil)
+        #expect(SnapshotMachine(config: config(.ramfb), version: qemu).display == nil)
+        #expect(SnapshotMachine(config: config(.virtioGPU), version: qemu).display == "virtio-gpu")
+    }
+
+    @Test func aDisplayChangeIsNamedWithTheConfigureCommandThatUndoesIt() {
+        let old = SnapshotMachine(config: config(nil), version: qemu)
+        let now = SnapshotMachine(config: config(.virtioGPU), version: qemu)
+        #expect(old.changes(to: now, vm: "win", balloonSetting: false) == [
+            .init(field: "display", old: "ramfb", new: "virtio-gpu", fix: "glov vm configure win --display ramfb")
+        ])
+        #expect(now.changes(to: old, vm: "win", balloonSetting: false).map(\.fix) == ["glov vm configure win --display virtio-gpu"])
+        #expect(old.changes(to: SnapshotMachine(config: config(.ramfb), version: qemu), vm: "win", balloonSetting: false).isEmpty)
+    }
+}

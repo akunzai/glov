@@ -90,8 +90,11 @@ public actor Dispatcher {
 
     /// The harness profiles a VM's `harnesses` name.
     private var harnessProfiles = HarnessProfile.all
+    /// viogpudo's files for `vm.display`, from the media cache.
+    private var displayDriverFiles: @Sendable () throws -> [String: Data] = { try WindowsMedia().displayDriver() }
     func setHarnessProfilesForTesting(_ profiles: [HarnessProfile]) { harnessProfiles = profiles }
     func attachMachineForTesting(_ machine: any Machine) { machines[machine.config.name] = machine }
+    func setDisplayDriverForTesting(_ files: @escaping @Sendable () throws -> [String: Data]) { displayDriverFiles = files }
 
     func guestServiceForTesting(_ name: String) -> VMGuestService? { agents[name] }
 
@@ -139,6 +142,10 @@ public actor Dispatcher {
             return try await exclusive(name) {
                 try JSONValue(encoding: try await self.configureSSH(name, port: p.port))
             }
+        case Method.vmDisplay:
+            let p = try params.decode(Params.Display.self)
+            let name = try resolve(p.vm)
+            return try await exclusive(name) { try JSONValue(encoding: try await self.configureDisplay(name, p.display)) }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
             let name = try resolve(p.vm)
@@ -438,6 +445,19 @@ public actor Dispatcher {
             return try JSONValue(encoding: Results.Screenshot(
                 png: shot.png.base64EncodedString(), width: shot.size.width, height: shot.size.height,
                 frameWidth: shot.frame.width, frameHeight: shot.frame.height))
+        case Method.screenFit:
+            let p = try params.decode(Params.ScreenFit.self)
+            let (name, agent) = try agent(p.vm)
+            // What the running machine shows: a switch saved since applies from the next start.
+            let config = try machines[name]?.config ?? home.loadConfig(name)
+            guard config.engine == .qemu, config.displayDevices == [.virtioGPU] else {
+                throw RPCError(
+                    code: RPCError.failed,
+                    message: config.engine == .qemu && config.install == nil
+                        ? "VM \(name) shows ramfb, whose size is fixed: glov vm configure \(name) --display virtio-gpu"
+                        : "VM \(name)'s screen size cannot be changed")
+            }
+            return try JSONValue(encoding: await agent.fitDisplay(width: p.width, height: p.height))
         case Method.execRun:
             let p = try params.decode(Params.Exec.self)
             return try JSONValue(encoding: await agent(p.vm).1.execRun(p))
@@ -593,6 +613,35 @@ public actor Dispatcher {
             return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: true, restartRequired: restartRequired)
         }
         return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: false, restartRequired: restartRequired)
+    }
+
+    /// `vm.display`: saves a QEMU VM's display device for its next start. Before virtio-gpu, the guest gets its driver
+    /// (viogpudo): a Windows guest without it shows nothing on virtio-gpu, so this needs the VM running and ready.
+    private func configureDisplay(_ name: String, _ raw: String) async throws -> Results.Display {
+        guard let display = VMConfig.Display(rawValue: raw) else {
+            throw ProvisionError("display must be \(VMConfig.Display.allCases.map(\.rawValue).joined(separator: " or ")), not \(raw)")
+        }
+        let current = try home.loadConfig(name)
+        guard current.engine == .qemu else { throw ProvisionError("VM \(name) runs on Virtualization.framework, which has no display setting") }
+        guard current.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
+        let runningMachine = machines[name]
+        let isRunning = if let runningMachine { await runningMachine.isRunning } else { false }
+        if display == .virtioGPU, current.effectiveDisplay != .virtioGPU {
+            try requireControl(name)
+            guard isRunning, let agent = agents[name], await agent.isReady else {
+                throw ProvisionError(
+                    "start VM \(name) and wait for its Guest Service (glov vm start \(name), then glov vm wait \(name) guest-ready): "
+                        + "glov installs the virtio-gpu driver in the guest before switching")
+            }
+            let load = displayDriverFiles
+            let files = try await Blocking.run { try load() }
+            try await agent.installDisplayDriver(files)
+            DaemonLog.write("\(name): virtio-gpu driver installed in the guest")
+        }
+        let home = home
+        _ = try await Blocking.run { try home.update(name) { $0.display = display } }
+        let restartRequired = isRunning && runningMachine?.config.displayDevices != [display]
+        return .init(vm: name, display: display.rawValue, restartRequired: restartRequired)
     }
 
     /// `vm.balloon`: fixes (with `size`) or hands to glovd (`auto`) how much memory a QEMU guest keeps through its
@@ -999,6 +1048,7 @@ public actor Dispatcher {
             if !config.portForwards.isEmpty { info.forwards = config.portForwards }
         }
         if let dns = config.dns, !dns.isEmpty { info.dns = dns }
+        if config.engine == .qemu { info.display = config.effectiveDisplay.rawValue }
         if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
             info.records = .init(path: share.hostPath)
             // Walks the folder: off the actor.

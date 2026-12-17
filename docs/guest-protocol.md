@@ -65,6 +65,7 @@ change.
 | `file.remove` | `{path, recursive?: bool}` | `{}` |
 | `power.reboot` (Windows only) | – | `{}` (sent before the guest goes down) |
 | `time.sync` | `{unixMillis}` | `{}` |
+| `display.set` (Windows only) | `{width, height}` (each 320-8192) | `{width, height}` (the mode it switched to) |
 | `secrets.sync` (Linux only) | `{owner?, secrets: [{name, data}]}` | `{names: [string]}` (the files there now, sorted) |
 | `sync.manifest` | `{id, root, subdir?, exclude?: [{pattern, negate?, dirOnly?}], verify?: bool, offset?, paths?: [string], owner?}` | `{entries: [{path, dir?, size, mtime?, hash, modified?, error?}], total, hashed, fresh, missing?: [string], owner?}` |
 | `sync.apply` | `{id, root, ops: [op], commit?: bool, owner?}` | `{failures: [{path, message, locked, denied, conflict?}], owner?}` |
@@ -107,6 +108,13 @@ change.
   Guest Service answers. (A Linux guest that reboots itself restarts inside the same VZ process.) There is no `power.shutdown`: the host stops guests with ACPI.
 - `time.sync` sets the system clock to `unixMillis` (Windows: `SetSystemTime`; Linux: `clock_settime(CLOCK_REALTIME)`).
   It does not change the time zone or the RTC. A time-sync daemon may step the clock again afterwards.
+- `display.set` switches the primary display to `width` x `height` when the display driver offers that mode, else to
+  the largest offered mode that fits inside it (the smallest when none fits), for `glov view` to fit the guest's screen
+  to its window. Display settings belong to the console session, so the Guest Service runs itself as
+  `glov-guest.exe display-set <width> <height>` there (as `exec.start` with `as: "user"`), which applies the mode with
+  `ChangeDisplaySettings` for that session only and prints it. With nobody signed in it fails with error 4. Under
+  virtio-gpu (viogpudo) the offered modes are standard sizes plus QEMU's `xres`x`yres`; ramfb offers only 800x600. The
+  Linux Guest Service and older Windows ones answer -32601.
 - Under Hyper-V (a Windows host) the Linux Guest Service also keeps the clock on the host's by itself: every 2 s it
   reads the `hyperv` PTP clock (`/dev/ptp_hyperv`, hv_utils' TimeSync, which follows the host's samples) and steps the
   system clock when the two differ by more than 1 s, logging `stepped the clock to the host's`. A guest's clock stands

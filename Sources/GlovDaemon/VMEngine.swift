@@ -106,7 +106,8 @@ struct QEMUEngine: VMEngine {
         let vm = try VirtualMachine(config: config)
         if try await vm.attach() { return Launch(machine: vm, attached: true) }
         if let refusal = WindowsInstall.refusal(config.name, config.install) { throw GlovError.unsupported(refusal) }
-        try await vm.start(loadSnapshot: loadSnapshot)
+        let displaySize = config.effectiveDisplay == .virtioGPU ? await HostScreen.fullScreenSize() : nil
+        try await vm.start(loadSnapshot: loadSnapshot, displaySize: displaySize)
         if config.install != nil {
             // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
             let started = Date(timeIntervalSince1970: clock.date.timeIntervalSince1970.rounded(.down))
