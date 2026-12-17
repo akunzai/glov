@@ -89,10 +89,11 @@ actor BalloonController {
     private let resuming: Bool
 
     /// `actual`: with `resuming`, what the guest has as the caller last read it, so the target reads right before the
-    /// loop reads it again.
+    /// loop reads it again. `pressure` has no default: a test that reads the Mac's own pressure passes or fails with
+    /// the memory of the Mac it runs on.
     init(
         config: VMConfig, device: any BalloonDevice, resuming: Bool = false, actual: UInt64? = nil, timing: Timing = .init(),
-        pressure: @escaping @Sendable () -> MacPressure = MacPressureSource.current, now: @escaping @Sendable () -> Date = Date.init
+        pressure: @escaping @Sendable () -> MacPressure, now: @escaping @Sendable () -> Date = Date.init
     ) {
         let configured = config.memoryBytes ?? 0
         name = config.name

@@ -722,7 +722,8 @@ public actor Dispatcher {
         await stopBalloon(config.name)
         guard let vm = machine as? VirtualMachine, config.balloon, config.balloonAuto || config.balloonTarget != nil else { return }
         let name = config.name
-        let controller = BalloonController(config: config, device: QMPBalloon(vm: vm), resuming: resuming, actual: actual)
+        let controller = BalloonController(
+            config: config, device: QMPBalloon(vm: vm), resuming: resuming, actual: actual, pressure: MacPressureSource.current)
         balloons[name] = controller
         await controller.start()
     }
