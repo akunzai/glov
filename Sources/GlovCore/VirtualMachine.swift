@@ -1,13 +1,16 @@
 import Foundation
 
 /// Owns the qemu and swtpm child processes of one VM and its QMP connection.
-public actor VirtualMachine {
+public actor VirtualMachine: DisplaySizeOffering {
     public let config: VMConfig
     private let qemuPath: String
     private let swtpmPath: String?
     private var qemu: Process?
     private var swtpm: Process?
     private var qmp: QMPClient?
+    /// The D-Bus connection to QEMU's display, once opened; `displayRefused` once QEMU has none (started without it).
+    private var display: DBusPeer?
+    private var displayRefused = false
     /// A qemu this actor did not spawn (found through `qemu.pid` after a daemon restart).
     private var attachedPid: Int32?
 
@@ -142,6 +145,55 @@ public actor VirtualMachine {
         return Console(qmp: qmp, scratchPath: URL(fileURLWithPath: config.directory).appendingPathComponent("screen.ppm").path, maxWidth: maxWidth)
     }
 
+    /// Tells the guest's virtio-gpu display the size of the window showing it (QEMU's D-Bus display, `SetUIInfo`), which
+    /// adds that size to the modes the guest's driver offers. False when this QEMU has no D-Bus display: one started
+    /// before glovd asked for it, whose guest offers only its fixed modes.
+    public func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
+        guard !displayRefused else { return false }
+        let peer: DBusPeer
+        if let display { peer = display } else {
+            guard let opened = try await openDisplay() else { return false }
+            peer = opened
+        }
+        do {
+            try await Blocking.run {
+                try peer.call(
+                    path: "/org/qemu/Display1/Console_0", interface: "org.qemu.Display1.Console", member: "SetUIInfo",
+                    arguments: [.uint16(0), .uint16(0), .int32(0), .int32(0), .uint32(UInt32(width)), .uint32(UInt32(height))])
+            }
+        } catch {
+            // A broken connection is opened again next time.
+            peer.close()
+            if display === peer { display = nil }
+            throw error
+        }
+        return true
+    }
+
+    /// Hands QEMU one end of a new socket pair as a D-Bus display client and authenticates on the other.
+    private func openDisplay() async throws -> DBusPeer? {
+        let qmp = try qmpClient()
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw GlovError.startFailed("socketpair: \(String(cString: strerror(errno)))") }
+        let (mine, theirs) = (pair[0], pair[1])
+        do {
+            defer { close(theirs) }
+            _ = try await qmp.execute("getfd", ["fdname": "glov-display"], passing: theirs)
+            _ = try await qmp.execute("add_client", ["protocol": "@dbus-display", "fdname": "glov-display"])
+        } catch QMPError.command {
+            close(mine)
+            _ = try? await qmp.execute("closefd", ["fdname": "glov-display"])
+            displayRefused = true
+            return nil
+        } catch {
+            close(mine)
+            throw error
+        }
+        let peer = try await Blocking.run { try DBusPeer(fd: mine) }
+        display = peer
+        return peer
+    }
+
     /// The QMP connection, for commands and events (for example SHUTDOWN).
     public func qmpClient() throws -> QMPClient {
         guard isRunning, let qmp else { throw GlovError.notRunning }
@@ -234,6 +286,9 @@ public actor VirtualMachine {
         }
         await qmp?.close()
         qmp = nil
+        display?.close()
+        display = nil
+        displayRefused = false
         if let t = swtpm, t.isRunning {
             t.terminate()
             let deadline = ContinuousClock.now + .seconds(5)

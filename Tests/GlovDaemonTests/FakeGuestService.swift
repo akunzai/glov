@@ -39,6 +39,9 @@ final class FakeGuestService: @unchecked Sendable {
     var secretsSyncFails = false
     /// Answers display.set (Windows) with the size asked for, at most 1920x1080; without it the method is unknown.
     var supportsDisplay = true
+    /// Sizes the host offered (`DisplaySizeOffering`) that the driver now lists: display.set switches to one exactly.
+    var listedSizes: Set<String> { get { lock.withLock { _listedSizes } } set { lock.withLock { _listedSizes = newValue } } }
+    private var _listedSizes: Set<String> = []
     var sendReadyOnConnect = true
     /// False makes the Guest Service hang: requests get no answer (notifications sent through `notify` still go out).
     var answering: Bool { get { lock.withLock { _answering } } set { lock.withLock { _answering = newValue } } }
@@ -176,7 +179,12 @@ final class FakeGuestService: @unchecked Sendable {
             }
         case "time.sync": respond(fd, id)
         case "display.set" where os == "windows" && supportsDisplay:
-            respond(fd, id, result: ["width": .int(min(int(p["width"]), 1920)), "height": .int(min(int(p["height"]), 1080))])
+            let (w, h) = (int(p["width"]), int(p["height"]))
+            if listedSizes.contains("\(w)x\(h)") {
+                respond(fd, id, result: ["width": .int(w), "height": .int(h)])
+            } else {
+                respond(fd, id, result: ["width": .int(min(w, 1920)), "height": .int(min(h, 1080))])
+            }
         case "secrets.sync" where os == "linux" && secretsSyncFails: respond(fd, id, error: (1, "mount a tmpfs on /run/glov/secrets: denied"))
         case "secrets.sync" where os == "linux":
             var names: [JSONValue] = []

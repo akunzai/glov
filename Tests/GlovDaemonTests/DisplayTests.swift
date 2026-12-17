@@ -81,4 +81,45 @@ import Testing
         #expect(e?.message.contains("glov vm wait win11 guest-ready") == true, "\(String(describing: e))")
         #expect(try f.home.loadConfig("win11").display == nil)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aMachineThatOffersSizesGetsTheWindowsSizeExactlyOnceTheDriverListsIt() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let virtio = try f.home.update("win11") { $0.display = .virtioGPU }
+        let machine = OfferingMachine(config: virtio, fake: f.fake)
+        await f.dispatcher.attachMachineForTesting(machine)
+
+        let r = try await f.client.call(Method.screenFit, Params.ScreenFit(vm: "win11", width: 2563, height: 1301), as: Results.ScreenFit.self)
+        #expect(r == .init(width: 2560, height: 1301), "the width rounded down to a multiple of 8, past the fixed 1920x1080")
+        #expect(await machine.offers == ["2560x1301"])
+        #expect(f.fake.requests.filter { $0.method == "display.set" }.count > 1, "asked again until the driver listed it")
+
+        await machine.refuse()
+        let fixed = try await f.client.call(Method.screenFit, Params.ScreenFit(vm: "win11", width: 2000, height: 1200), as: Results.ScreenFit.self)
+        #expect(fixed == .init(width: 1920, height: 1080), "without an offer, the largest fixed mode that fits")
+    }
+}
+
+/// A QEMU machine whose guest's driver lists an offered size a little later, as viogpudo does.
+actor OfferingMachine: DisplaySizeOffering {
+    nonisolated let config: VMConfig
+    let fake: FakeGuestService
+    var isRunning = true
+    let processID: Int32? = nil
+    private(set) var offers: [String] = []
+    private var refusing = false
+    init(config: VMConfig, fake: FakeGuestService) { self.config = config; self.fake = fake }
+    func guestIsRunning() async -> Bool { true }
+    func stop(timeout: Duration) async { isRunning = false }
+    func refuse() { refusing = true }
+    func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
+        guard !refusing else { return false }
+        offers.append("\(width)x\(height)")
+        Task { [fake] in
+            try? await Task.sleep(for: .milliseconds(300))
+            fake.listedSizes.insert("\(width)x\(height)")
+        }
+        return true
+    }
 }

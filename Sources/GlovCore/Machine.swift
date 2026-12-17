@@ -13,6 +13,13 @@ public protocol Machine: Actor {
     func stop(timeout: Duration) async
 }
 
+/// A machine that can tell its guest's display the size of the window showing it (QEMU with virtio-gpu), so the guest
+/// can then switch to exactly that size.
+public protocol DisplaySizeOffering: Machine {
+    /// False when this machine cannot, and the guest has only its fixed modes.
+    func offerDisplaySize(width: Int, height: Int) async throws -> Bool
+}
+
 /// A machine the host reaches over vsock (VZ): `connect` opens a connection to a Guest Service port.
 public protocol VsockMachine: Machine {
     /// A blocking file descriptor the caller owns.

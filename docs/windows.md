@@ -43,10 +43,13 @@ ready, so the next command never runs on the old boot.
 
 A Windows VM has a virtio-gpu display: `glov view` fits the guest's screen to its window, and to the whole screen in
 full screen (View > Enter Full Screen, or ⌃⌘F). Each time the window settles at a new size the viewer asks the guest
-for a mode that size, through the Guest Service in the signed-in user's session. The driver (viogpudo, from
-virtio-win) offers standard sizes plus one more: the size of a full-screen window on the Mac's main display, which
-`glovd` reads at every `vm start`. So full screen on that display fits exactly, and a window between standard sizes
-shows the largest that fits, with black bars around it. The guest's pixels are the Mac's points: Windows runs at 100%
+for a mode that size, through the Guest Service in the signed-in user's session. First `glovd` tells QEMU the window's
+size over QEMU's D-Bus display (`-display dbus,p2p=yes`, connected through QMP, no system bus), and the driver
+(viogpudo, from virtio-win) adds that size to its modes a moment later, so the guest's screen matches the window at any
+size. Widths are rounded down to a multiple of 8, which the driver draws without shearing. At every `vm start` the
+guest also starts at the size of a full-screen window on the Mac's main display. A VM started by a glov before this
+has no D-Bus display until its next start, and a window between standard sizes shows the largest that fits, with black
+bars around it. The guest's pixels are the Mac's points: Windows runs at 100%
 scaling and the Mac draws each pixel over a Retina display's 2x2.
 
 A VM made before this has ramfb, a fixed 800x600 screen. Move it to virtio-gpu while it runs:
