@@ -67,6 +67,8 @@ import Testing
             var failResize = false
             var failDNS = false
             var failSSH = false
+            var failPassword = false
+            var passwordExpired = false
             var activeOps = 0
             var maxConcurrentOps = 0
             var onSecretsGate: Gate?
@@ -192,6 +194,15 @@ import Testing
                     }
                     return .init(jobId: "m", exited: true, code: fail ? 1 : 0, lost: false, tail: fail ? "resize err" : "", lineCount: 0, logPath: "")
                 }
+                if cmd == CompletedGuestWork.windowsPasswordNeverExpiresScript {
+                    let (fail, expired) = state.withLock { s -> (Bool, Bool) in
+                        s.events.append("password")
+                        return (s.failPassword, s.passwordExpired)
+                    }
+                    return .init(
+                        jobId: "m", exited: true, code: fail ? 1 : 0, lost: false, tail: fail ? "no such user" : expired ? "expired\n" : "", lineCount: 0,
+                        logPath: "")
+                }
                 if cmd.contains("Set-DnsClientServerAddress") {
                     let fail = state.withLock { s -> Bool in
                         s.events.append("dns")
@@ -263,7 +274,7 @@ import Testing
         #expect(gen == 1)
 
         let events = guest.withState { $0.events }
-        #expect(events == ["partitionResize", "dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh"])
+        #expect(events == ["partitionResize", "dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh", "password"])
         #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
         #expect(!PendingGuestWork.isPending(.dnsReset, in: dir))
         #expect(!PendingGuestWork.isPending(.sshSetup, in: dir))
@@ -278,6 +289,32 @@ import Testing
         #expect(await blocked.waitForReconciliation() == 1)
         #expect(guest2.withState { $0.events }.isEmpty)
         #expect(PendingGuestWork.isPending(.sshSetup, in: dir))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theGlovPasswordIsMadeNeverToExpireOnceAfterTheInstall() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let guest = MemoryGuest(info: GuestInfo(os: "windows", bootId: "w1"))
+        guest.withState { $0.failPassword = true }
+        let reconciler = GuestReconciler(vmName: "win", vmDirectory: dir, desired: .init(), ops: guest.ops())
+
+        #expect(await reconciler.reconcile(.passwordNeverExpires)?.contains("cannot keep the glov account's password from expiring") == true)
+        #expect(!CompletedGuestWork.isDone(.passwordNeverExpires, in: dir), "a failure is tried again at the next session")
+
+        guest.withState { $0.failPassword = false; $0.passwordExpired = true }
+        #expect(await reconciler.reconcile(.passwordNeverExpires) == nil)
+        #expect(CompletedGuestWork.isDone(.passwordNeverExpires, in: dir))
+
+        await reconciler.onSession()
+        _ = await reconciler.waitForReconciliation()
+        #expect(guest.withState { $0.events }.filter { $0 == "password" }.count == 2, "done once, not at every boot")
+    }
+
+    @Test func thePasswordScriptOnlyChangesAnExpiringPassword() {
+        let script = CompletedGuestWork.windowsPasswordNeverExpiresScript
+        #expect(script.contains("if ($u.PasswordExpires)"))
+        #expect(script.contains("Set-LocalUser -Name glov -PasswordNeverExpires $true"))
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -314,7 +351,7 @@ import Testing
         await reconciler.onSession()
         #expect(await reconciler.waitForReconciliation(after: gen1) == 2)
         #expect(!PendingGuestWork.isPending(.partitionResize, in: dir))
-        #expect(guest.withState { $0.events } == ["dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh", "partitionResize", "dns"])
+        #expect(guest.withState { $0.events } == ["dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh", "partitionResize", "dns", "password"])
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -338,7 +375,7 @@ import Testing
         let winReconciler = GuestReconciler(vmName: "win", vmDirectory: dir, desired: .init(dns: { [] }), ops: winGuest.ops())
         await winReconciler.onSession()
         #expect(await winReconciler.waitForReconciliation() == 1)
-        #expect(winGuest.withState { $0.events } == ["partitionResize", "dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh"])
+        #expect(winGuest.withState { $0.events } == ["partitionResize", "dns", "writeFile:\(WindowsAssets.tempOpenSSHScriptPath)", "ssh", "password"])
         #expect(PendingGuestWork.isPending(.partitionResize, in: dir))
         #expect(PendingGuestWork.isPending(.dnsReset, in: dir))
         #expect(!PendingGuestWork.isPending(.sshSetup, in: dir))

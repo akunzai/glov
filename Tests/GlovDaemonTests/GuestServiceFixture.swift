@@ -28,6 +28,8 @@ struct GuestServiceFixture {
             name: "win11", directory: home.directory(of: "win11"), disk: disk, firmwareCode: home.path + "/code.fd", tpm: false,
             guestService: agent, agentControl: agentControl, hostPathAllowlist: allowlist))
         config = try home.loadConfig("win11")
+        // A VM glovd has already set up: its one-time guest work is done, so sessions start no maintenance exec.
+        for work in CompletedGuestWork.allCases { CompletedGuestWork.markDone(work, in: config.directory) }
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
         dispatcher = Dispatcher(
             home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services", engines: engines)

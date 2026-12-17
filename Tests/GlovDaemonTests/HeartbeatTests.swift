@@ -34,6 +34,8 @@ private struct Rig {
     init(interval: Duration = .milliseconds(100), timeout: Duration = .milliseconds(60), clock: any GlovClock = .system) async throws {
         dir = try shortTempDir()
         let config = VMConfig(name: "h", directory: dir, firmwareCode: "/fw", tpm: false)
+        // Set up already: no one-time maintenance exec takes the fake's first pid.
+        for work in CompletedGuestWork.allCases { CompletedGuestWork.markDone(work, in: dir) }
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
         agent = VMGuestService(config: config, channel: channel(config.guestSocketPath, interval: interval, timeout: timeout, clock: clock, log: log.append))
         await agent.start()
