@@ -54,6 +54,9 @@ final class FakeClock: @unchecked Sendable {
 }
 
 @Suite struct BalloonControllerTests {
+    /// The Mac's pressure as most tests want it, whatever the Mac running them has.
+    let calm: @Sendable () -> MacPressure = { .normal }
+
     static let G = BalloonPolicy.gib
     static let M = BalloonPolicy.mib
     static let fast = BalloonController.Timing(
@@ -65,7 +68,7 @@ final class FakeClock: @unchecked Sendable {
 
     @Test func aFixedTargetIsAppliedOnceAtStart() async {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
-        let c = BalloonController(config: config(auto: false, target: 3 * Self.G), device: device)
+        let c = BalloonController(config: config(auto: false, target: 3 * Self.G), device: device, pressure: calm)
         await c.start()
         await c.finished()
         #expect(device.targets == [3 * Self.G])
@@ -75,7 +78,7 @@ final class FakeClock: @unchecked Sendable {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
         let clock = FakeClock()
         // A target left from before is not where an auto VM starts.
-        let c = BalloonController(config: config(auto: true, target: 2 * Self.G), device: device, timing: Self.fast, now: { clock.now })
+        let c = BalloonController(config: config(auto: true, target: 2 * Self.G), device: device, timing: Self.fast, pressure: calm, now: { clock.now })
         await c.start()
         await eventually { await c.reason.hasSuffix("going down to 3.00G in 60s") }
         #expect(device.targets == [4 * Self.G])
@@ -89,7 +92,7 @@ final class FakeClock: @unchecked Sendable {
         let device = FakeBalloon(configured: 4 * Self.G, used: 512 * Self.M)
         device.hold(3 * Self.G)
         let clock = FakeClock()
-        let c = BalloonController(config: config(auto: true), device: device, resuming: true, timing: Self.fast, now: { clock.now })
+        let c = BalloonController(config: config(auto: true), device: device, resuming: true, timing: Self.fast, pressure: calm, now: { clock.now })
         await c.start()
         await eventually { await c.reason.hasSuffix("going down to 2.50G in 60s") }
         #expect(device.targets == [3 * Self.G], "not all 4G back")
@@ -100,9 +103,9 @@ final class FakeClock: @unchecked Sendable {
 
     @Test func autoTurnedOnReportsWhatTheGuestHasBeforeTheLoopRuns() async {
         let device = FakeBalloon(configured: 4 * Self.G, used: 512 * Self.M)
-        let c = BalloonController(config: config(auto: true), device: device, resuming: true, actual: 3 * Self.G, timing: Self.fast)
+        let c = BalloonController(config: config(auto: true), device: device, resuming: true, actual: 3 * Self.G, timing: Self.fast, pressure: calm)
         #expect(await c.currentTarget == 3 * Self.G, "not all 4G")
-        let fresh = BalloonController(config: config(auto: true), device: device, actual: 3 * Self.G, timing: Self.fast)
+        let fresh = BalloonController(config: config(auto: true), device: device, actual: 3 * Self.G, timing: Self.fast, pressure: calm)
         #expect(await fresh.currentTarget == 4 * Self.G, "a VM that just started gets all its memory")
     }
 
@@ -110,7 +113,7 @@ final class FakeClock: @unchecked Sendable {
         let device = FakeBalloon(configured: 4 * Self.G, used: 512 * Self.M)
         device.hold(3 * Self.G)
         device.failures = 1  // query-balloon
-        let c = BalloonController(config: config(auto: true), device: device, resuming: true, timing: Self.fast)
+        let c = BalloonController(config: config(auto: true), device: device, resuming: true, timing: Self.fast, pressure: calm)
         await c.start()
         await eventually { device.targets.first != nil }
         #expect(device.targets.first == 4 * Self.G)
@@ -119,7 +122,7 @@ final class FakeClock: @unchecked Sendable {
 
     @Test func aGuestThatRunsShortGetsAllItsMemoryAtOnce() async throws {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
-        let c = BalloonController(config: config(auto: true), device: device)
+        let c = BalloonController(config: config(auto: true), device: device, pressure: calm)
         #expect(try await c.cycle() == false)
         #expect(device.targets == [3 * Self.G])
         device.use(2800 * Self.M)  // 272M available under the 3G target
@@ -132,7 +135,7 @@ final class FakeClock: @unchecked Sendable {
     @Test func aFailedQMPCallIsRetriedAndAutoCarriesOn() async throws {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
         let clock = FakeClock()
-        let c = BalloonController(config: config(auto: true), device: device, timing: Self.fast, now: { clock.now })
+        let c = BalloonController(config: config(auto: true), device: device, timing: Self.fast, pressure: calm, now: { clock.now })
         device.failures = 1  // the first call: the start's setTarget
         await c.start()
         await eventually { await c.reason.hasSuffix("going down to 3.00G in 60s") }
@@ -149,7 +152,7 @@ final class FakeClock: @unchecked Sendable {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
         device.running = false
         device.failures = 1
-        let c = BalloonController(config: config(auto: true), device: device, timing: Self.fast)
+        let c = BalloonController(config: config(auto: true), device: device, timing: Self.fast, pressure: calm)
         await c.start()
         await c.finished()
         #expect(device.targets.isEmpty)
@@ -157,7 +160,7 @@ final class FakeClock: @unchecked Sendable {
 
     @Test func aStoppedControllerNeverStarts() async {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G)
-        let c = BalloonController(config: config(auto: false, target: 3 * Self.G), device: device)
+        let c = BalloonController(config: config(auto: false, target: 3 * Self.G), device: device, pressure: calm)
         await c.stop()
         await c.start()
         await c.finished()
@@ -174,7 +177,7 @@ final class FakeClock: @unchecked Sendable {
 
     @Test func withoutStatsTheGuestIsNotShrunk() async throws {
         let device = FakeBalloon(configured: 4 * Self.G, used: Self.G, reports: false)
-        let c = BalloonController(config: config(auto: true), device: device)
+        let c = BalloonController(config: config(auto: true), device: device, pressure: calm)
         _ = try await c.cycle()
         #expect(device.targets.isEmpty)
         let reason = await c.reason
