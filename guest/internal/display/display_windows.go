@@ -115,7 +115,69 @@ var (
 	user32                    = windows.NewLazySystemDLL("user32.dll")
 	procEnumDisplaySettings   = user32.NewProc("EnumDisplaySettingsW")
 	procChangeDisplaySettings = user32.NewProc("ChangeDisplaySettingsW")
+	procGetDisplayConfigSizes = user32.NewProc("GetDisplayConfigBufferSizes")
+	procQueryDisplayConfig    = user32.NewProc("QueryDisplayConfig")
+	procSetDisplayConfig      = user32.NewProc("SetDisplayConfig")
 )
+
+// pathInfo is DISPLAYCONFIG_PATH_INFO, and modeInfo DISPLAYCONFIG_MODE_INFO
+// with its union read as a source mode (width, height, pixel format, position).
+// https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_path_info
+// https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_mode_info
+type pathInfo [72]byte
+
+type modeInfo struct {
+	InfoType  uint32
+	ID        uint32
+	AdapterID [8]byte
+	Width     uint32
+	Height    uint32
+	Rest      [40]byte
+}
+
+var _ [64]byte = [unsafe.Sizeof(modeInfo{})]byte{}
+
+const (
+	qdcOnlyActivePaths          = 0x2
+	modeInfoTypeSource          = 1
+	sdcApply                    = 0x80
+	sdcUseSuppliedDisplayConfig = 0x20
+	sdcAllowChanges             = 0x400
+)
+
+// setSourceSize asks Windows for w x h on every active display through
+// SetDisplayConfig, which has it ask the driver for its modes again. The mode
+// list ChangeDisplaySettings picks from is cached, so a size the driver added
+// after the host offered it (QEMU's SetUIInfo) is missing from it; virtio-win's
+// own viogpuap applies such a size this way.
+// https://github.com/virtio-win/kvm-guest-drivers-windows/blob/master/viogpu/viogpuap/GpuAdapter.cpp
+func setSourceSize(w, h int) error {
+	var nPaths, nModes uint32
+	if r, _, _ := procGetDisplayConfigSizes.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&nPaths)), uintptr(unsafe.Pointer(&nModes))); r != 0 {
+		return fmt.Errorf("GetDisplayConfigBufferSizes returned %d", r)
+	}
+	if nPaths == 0 || nModes == 0 {
+		return fmt.Errorf("no active display")
+	}
+	paths := make([]pathInfo, nPaths)
+	modes := make([]modeInfo, nModes)
+	if r, _, _ := procQueryDisplayConfig.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&nPaths)), uintptr(unsafe.Pointer(&paths[0])),
+		uintptr(unsafe.Pointer(&nModes)), uintptr(unsafe.Pointer(&modes[0])), 0); r != 0 {
+		return fmt.Errorf("QueryDisplayConfig returned %d", r)
+	}
+	for i := range modes[:nModes] {
+		if modes[i].InfoType == modeInfoTypeSource {
+			modes[i].Width, modes[i].Height = uint32(w), uint32(h)
+		}
+	}
+	// Without SDC_SAVE_TO_DATABASE the size holds for this session only, as
+	// ChangeDisplaySettings with flags 0 does.
+	if r, _, _ := procSetDisplayConfig.Call(uintptr(nPaths), uintptr(unsafe.Pointer(&paths[0])), uintptr(nModes), uintptr(unsafe.Pointer(&modes[0])),
+		sdcApply|sdcUseSuppliedDisplayConfig|sdcAllowChanges); r != 0 {
+		return fmt.Errorf("SetDisplayConfig %dx%d returned %d", w, h, r)
+	}
+	return nil
+}
 
 func enumSettings(mode uint32) (devMode, bool) {
 	dm := devMode{Size: uint16(unsafe.Sizeof(devMode{}))}
@@ -123,8 +185,8 @@ func enumSettings(mode uint32) (devMode, bool) {
 	return dm, r != 0
 }
 
-// Apply switches the primary display to the mode Pick chooses for w x h.
-// It must run in the session whose display it changes.
+// Apply switches the primary display to w x h, or else to the mode Pick
+// chooses for it. It must run in the session whose display it changes.
 func Apply(w, h int) (Mode, error) {
 	cur, ok := enumSettings(enumCurrentSettings)
 	if !ok {
@@ -139,6 +201,16 @@ func Apply(w, h int) (Mode, error) {
 		// Only modes at the current depth: the change keeps it.
 		if dm.BitsPerPel == cur.BitsPerPel {
 			modes = append(modes, Mode{int(dm.PelsWidth), int(dm.PelsHeight)})
+		}
+	}
+	if !contains(modes, Mode{w, h}) && setSourceSize(w, h) == nil {
+		if now, ok := enumSettings(enumCurrentSettings); ok && int(now.PelsWidth) == w && int(now.PelsHeight) == h {
+			return Mode{w, h}, nil
+		}
+		// Windows went elsewhere (the driver does not offer the size yet):
+		// fall through to the listed modes, from what it now shows.
+		if now, ok := enumSettings(enumCurrentSettings); ok {
+			cur = now
 		}
 	}
 	m, ok := Pick(modes, w, h)
@@ -156,4 +228,13 @@ func Apply(w, h int) (Mode, error) {
 		return Mode{}, fmt.Errorf("ChangeDisplaySettings %dx%d returned %d", m.Width, m.Height, int32(r))
 	}
 	return m, nil
+}
+
+func contains(modes []Mode, m Mode) bool {
+	for _, x := range modes {
+		if x == m {
+			return true
+		}
+	}
+	return false
 }
