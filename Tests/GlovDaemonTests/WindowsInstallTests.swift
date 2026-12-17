@@ -376,3 +376,21 @@ private struct LaunchedQEMU: VMEngine {
         func set(_ name: String, _ vm: VirtualMachine?) { lock.withLock { byName[name] = vm } }
     }
 }
+
+@Suite struct FinishedInstallTests {
+    @Test(.timeLimit(.minutes(1)))
+    func finishingAnInstallRunsTheWindowsSetupAtOnce() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let marker = CompletedGuestWork.passwordNeverExpires.path(in: f.config.directory)
+        try FileManager.default.removeItem(atPath: marker)
+        _ = try f.home.update("win11") { $0.install = .init(drives: [], started: Date()) }
+        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let before = await agent.reconciliationGeneration
+
+        await f.dispatcher.finishInstallForTesting("win11")
+        _ = await agent.waitForReconciliation(after: before)
+        #expect(FileManager.default.fileExists(atPath: marker), "no restart needed for the password to stop expiring")
+        #expect(f.fake.requests("exec.start").contains { "\($0)".contains("PasswordNeverExpires") })
+    }
+}
