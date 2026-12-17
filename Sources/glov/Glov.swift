@@ -63,7 +63,7 @@ struct VMCommand: AsyncParsableCommand {
 
     struct Configure: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, or enable SSH, guest DNS or egress mode.",
+            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, or enable SSH, guest DNS, egress mode or the display device.",
             aliases: ["config"])
         enum State: String, ExpressibleByArgument, CaseIterable { case on, off }
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -86,12 +86,17 @@ struct VMCommand: AsyncParsableCommand {
         var allowPlainSecrets = false
         @Option(help: "QEMU (Windows), running or stopped: guest DNS server IPv4/IPv6 address (repeatable or comma-separated, e.g. 1.1.1.1,8.8.8.8), or auto to reset to DHCP (10.0.2.3). Pass on its own.")
         var dns: [String] = []
+        @Option(help: "QEMU (Windows): the display device from the next start. virtio-gpu lets glov view fit the guest's screen to its window and the Mac's screen; switching to it needs the VM running with its Guest Service ready, to install the driver first. ramfb is fixed at 800x600 and needs no driver. Pass on its own.")
+        var display: VMConfig.Display?
 
         func validate() throws {
             if sshPort != nil && !ssh { throw ValidationError("--ssh-port needs --ssh") }
             let hasStoppedEdits = cpus != nil || memory != nil || diskSize != nil || balloon != nil || !forward.isEmpty || !removeForward.isEmpty
-            if !hasStoppedEdits && egress == nil && dns.isEmpty && !ssh {
-                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --egress, --dns or --ssh")
+            if !hasStoppedEdits && egress == nil && dns.isEmpty && !ssh && display == nil {
+                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --egress, --dns, --ssh or --display")
+            }
+            if display != nil, hasStoppedEdits || egress != nil || !dns.isEmpty || ssh {
+                throw ValidationError("pass --display on its own")
             }
             if egress != nil, hasStoppedEdits || !dns.isEmpty || ssh {
                 throw ValidationError("pass --egress on its own: it applies to a running VM, the other options need it stopped")
@@ -127,6 +132,11 @@ struct VMCommand: AsyncParsableCommand {
                             Method.egressMode, Params.EgressMode(vm: vm, open: egress == .open, allowPlainSecrets: allow ? true : nil), as: Results.Egress.self)
                     }
                     print(describeEgressMode(r))
+                    return
+                }
+                if let display {
+                    let r = try await client.call(Method.vmDisplay, Params.Display(vm: vm, display: display.rawValue), as: Results.Display.self)
+                    print("\(r.vm): display set to \(r.display)" + (r.restartRequired ? "; applies from the next start (glov vm stop \(r.vm) && glov vm start \(r.vm))" : ""))
                     return
                 }
                 if !dns.isEmpty {
@@ -621,6 +631,7 @@ func describeSettings(_ info: Results.VMInfo) -> [String] {
     if let ssh = info.ssh { lines.append("  ssh: 127.0.0.1:\(ssh.port) (key: \(ssh.keyPath))") }
     if let forwards = info.forwards { lines.append("  forwards: \(describeForwards(forwards))") }
     if let dns = info.dns { lines.append("  dns: \(dns.joined(separator: ", "))") }
+    if let display = info.display { lines.append("  display: \(display)") }
     if let records = info.records {
         let used = records.files.map { "\($0) files, \(HarnessCommand.Install.size(records.bytes ?? 0))" } ?? "none yet"
         lines.append("  conversation records: \(records.path) (\(used))")
@@ -629,3 +640,5 @@ func describeSettings(_ info: Results.VMInfo) -> [String] {
 }
 
 func describeForwards(_ forwards: [VMConfig.PortForward]) -> String { forwards.map { "\($0.host)->\($0.guest)" }.joined(separator: ", ") }
+
+extension VMConfig.Display: ExpressibleByArgument {}

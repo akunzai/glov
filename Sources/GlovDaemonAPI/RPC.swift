@@ -69,6 +69,8 @@ public enum Method {
     public static let vmConfigure = "vm.configure"
     public static let vmDNS = "vm.dns"
     public static let vmSSH = "vm.ssh"
+    /// Takes `Params.Display`, returns `Results.Display`.
+    public static let vmDisplay = "vm.display"
     public static let vmStart = "vm.start"
     public static let vmStop = "vm.stop"
     public static let vmReboot = "vm.reboot"
@@ -76,6 +78,8 @@ public enum Method {
     /// Takes `Params.Balloon`, returns `Results.Balloon`.
     public static let vmBalloon = "vm.balloon"
     public static let screenshot = "screen.screenshot"
+    /// Takes `Params.ScreenFit`, returns `Results.ScreenFit`.
+    public static let screenFit = "screen.fit"
     public static let click = "input.click"
     public static let move = "input.move"
     public static let drag = "input.drag"
@@ -262,6 +266,20 @@ public enum Params {
         public var vm: String
         public var port: Int?
         public init(vm: String, port: Int? = nil) { self.vm = vm; self.port = port }
+    }
+
+    /// `vm.display`: the QEMU VM's display device, `VMConfig.Display`'s raw value.
+    public struct Display: Codable, Sendable {
+        public var vm: String
+        public var display: String
+        public init(vm: String, display: String) { self.vm = vm; self.display = display }
+    }
+
+    /// `screen.fit`: the size, in pixels, the viewer would like the guest's screen to be.
+    public struct ScreenFit: Codable, Sendable {
+        public var vm: String
+        public var width: Int, height: Int
+        public init(vm: String, width: Int, height: Int) { self.vm = vm; self.width = width; self.height = height }
     }
 
     /// `vm.balloon`: with `size` (QEMU -m syntax), fixes how much memory the guest keeps; with `auto`, lets glovd choose
@@ -651,7 +669,7 @@ public enum Results {
 
     public struct VMInfo: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
-            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records
+            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records, display
             case agent = "guestService"
         }
         public var name: String
@@ -679,6 +697,8 @@ public enum Results {
         public var dns: [String]?
         /// Where a harness keeps its conversation records, when the VM has such a share.
         public var records: Records?
+        /// The display device (QEMU): `VMConfig.Display`'s raw value.
+        public var display: String?
         public init(name: String, state: String, pid: Int32? = nil, agent: GuestServiceStatus? = nil, engine: String? = nil, installFailure: String? = nil) {
             self.name = name; self.state = state; self.pid = pid; self.agent = agent; self.engine = engine; self.installFailure = installFailure
         }
@@ -782,6 +802,20 @@ public enum Results {
     public struct List: Codable, Sendable, Equatable {
         public var vms: [VMInfo]
         public init(vms: [VMInfo]) { self.vms = vms }
+    }
+
+    public struct Display: Codable, Sendable, Equatable {
+        public var vm: String
+        public var display: String
+        /// The VM runs with another display device until it is stopped and started.
+        public var restartRequired: Bool
+        public init(vm: String, display: String, restartRequired: Bool) { self.vm = vm; self.display = display; self.restartRequired = restartRequired }
+    }
+
+    /// The mode the guest switched to: the size asked for when its driver has it, else the largest that fits.
+    public struct ScreenFit: Codable, Sendable, Equatable {
+        public var width: Int, height: Int
+        public init(width: Int, height: Int) { self.width = width; self.height = height }
     }
 
     public struct Screenshot: Codable, Sendable {

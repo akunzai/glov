@@ -127,7 +127,7 @@ extension VMGuestService {
         return .init(size: data.count)
     }
 
-    private func push(data: Data, to path: String) async throws {
+    func push(data: Data, to path: String) async throws {
         var offset = 0
         repeat {
             let part = data.dropFirst(offset).prefix(Self.chunk)

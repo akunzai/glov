@@ -39,6 +39,30 @@ To build .NET Framework projects in the guest, install Visual Studio Build Tools
 `glov vm reboot win11`: it restarts Windows through the Guest Service and returns once the new boot's Guest Service is
 ready, so the next command never runs on the old boot.
 
+## Screen size and full screen
+
+A Windows VM has a virtio-gpu display: `glov view` fits the guest's screen to its window, and to the whole screen in
+full screen (View > Enter Full Screen, or ⌃⌘F). Each time the window settles at a new size the viewer asks the guest
+for a mode that size, through the Guest Service in the signed-in user's session. The driver (viogpudo, from
+virtio-win) offers standard sizes plus one more: the size of a full-screen window on the Mac's main display, which
+`glovd` reads at every `vm start`. So full screen on that display fits exactly, and a window between standard sizes
+shows the largest that fits, with black bars around it. The guest's pixels are the Mac's points: Windows runs at 100%
+scaling and the Mac draws each pixel over a Retina display's 2x2.
+
+A VM made before this has ramfb, a fixed 800x600 screen. Move it to virtio-gpu while it runs:
+
+```sh
+glov vm guest update win11                      # a Guest Service that answers display.set
+glov vm configure win11 --display virtio-gpu    # installs viogpudo in the guest, then saves the setting
+glov vm stop win11 && glov vm start win11       # boots with virtio-gpu instead of ramfb
+```
+
+`--display virtio-gpu` refuses a stopped VM: Windows without viogpudo shows nothing on virtio-gpu, so the driver goes
+into the guest's driver store first, and the setting is saved only once it is there. If the screen stays black after
+the restart, `glov vm configure win11 --display ramfb` and a restart bring back 800x600. A new VM installs with both
+devices: Windows Setup has no virtio-gpu driver and shows on ramfb, and the VM drops ramfb once the install is done. A
+live snapshot taken with the other display device is refused on revert until the setting is put back.
+
 ## Give memory back to macOS
 
 A Windows guest keeps every page it ever touched, so a VM with 12G holds close to 12G on the Mac even when Windows uses
