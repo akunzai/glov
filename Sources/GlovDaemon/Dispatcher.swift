@@ -903,7 +903,12 @@ public actor Dispatcher {
             return
         }
         deleteSecretDrives(config)
+        // The session's pass skipped the Windows setup (the password that must not expire among it) while installing:
+        // run it now rather than at the next start or daemon reload, which may be weeks away.
+        await agents[name]?.reconcileAfterInstall()
     }
+
+    func finishInstallForTesting(_ name: String) async { await finishInstall(name) }
 
     /// An install that is not resumed: recorded as failed, and the unattend image (plain-text password) deleted.
     private func failInstall(_ name: String, _ reason: String) {
