@@ -16,6 +16,10 @@ Write issue titles and descriptions in **English**.
 
 Use a concise descriptive title with no Conventional Commit prefix.
 
+Put a new issue in the open milestone that is not `Backlog` (the next release):
+list them with `gh api repos/{owner}/{repo}/milestones --jq '.[].title'` and pass
+`--milestone <title>`. With none, or more than one, ask the maintainer which.
+
 ## Verify before filing
 
 A ticket that says how the system behaves today states only what its filer
