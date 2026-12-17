@@ -118,6 +118,41 @@ func TestManyChangesAreAnOverflow(t *testing.T) {
 	}
 }
 
+// A signal interrupts the watch's wait, as the Go runtime's preemption
+// (SIGURG) does at any time; that is not the wait being over.
+func TestASignalDoesNotCutTheWaitShort(t *testing.T) {
+	f := newWatchDebounced(t, time.Second, 10*time.Second)
+	f.put("a.txt", "a")
+	end := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(end) {
+		signalEveryThread(t, syscall.SIGURG)
+		select {
+		case c := <-f.changes:
+			t.Fatalf("reported %v before the settle time", c.Paths)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if paths, _ := f.next(); !slices.Equal(paths, []string{"a.txt"}) {
+		t.Errorf("reported %v", paths)
+	}
+}
+
+// signalEveryThread sends sig to each of this process's threads, so it
+// reaches the one blocked in the watch's poll.
+func signalEveryThread(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	tasks, err := os.ReadDir("/proc/self/task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		var tid int
+		if _, err := fmt.Sscan(task.Name(), &tid); err == nil {
+			syscall.Tgkill(os.Getpid(), tid, sig)
+		}
+	}
+}
+
 func TestADeletedRootEndsTheWatch(t *testing.T) {
 	f := newWatch(t)
 	if err := os.RemoveAll(f.root); err != nil {

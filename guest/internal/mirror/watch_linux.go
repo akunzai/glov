@@ -227,7 +227,14 @@ func (w *watcher) run() {
 			timeout = max(0, int(time.Until(due).Milliseconds()))
 		}
 		fds := []unix.PollFd{{Fd: int32(w.fd), Events: unix.POLLIN}, {Fd: int32(w.stop), Events: unix.POLLIN}}
-		if _, err := unix.Poll(fds, timeout); err != nil && !errors.Is(err, unix.EINTR) {
+		if _, err := unix.Poll(fds, timeout); err != nil {
+			// A signal, such as the Go runtime's preemption (SIGURG), ends
+			// the wait early: wait again for what is left, rather than take
+			// it for the timeout.
+			// https://man7.org/linux/man-pages/man2/poll.2.html
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
 			w.fail(fmt.Sprintf("poll: %v", err))
 			return
 		}
