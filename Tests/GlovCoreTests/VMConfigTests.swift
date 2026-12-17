@@ -271,3 +271,49 @@ import Testing
         #expect(throws: GlovError.self) { try VMConfig.parseDNS(["not-an-ip"], allowAuto: false) }
     }
 }
+
+@Suite struct VMConfigDisplayTests {
+    func windows(_ display: VMConfig.Display?, installing: Bool = false) -> VMConfig {
+        VMConfig(
+            name: "win", directory: "/vm/win", firmwareCode: "/fw/code.fd",
+            install: installing ? .init(drives: []) : nil, display: display)
+    }
+
+    func displayDevices(_ a: [String]) -> [String] {
+        zip(a, a.dropFirst()).filter { $0.0 == "-device" && ($0.1 == "ramfb" || $0.1.hasPrefix("virtio-gpu")) }.map(\.1)
+    }
+
+    @Test func aVMWithoutADisplaySettingKeepsRamfb() throws {
+        #expect(windows(nil).effectiveDisplay == .ramfb)
+        #expect(displayDevices(try windows(nil).qemuArguments(displaySize: .init(width: 1512, height: 982))) == ["ramfb"])
+        let old = #"{"name":"w","directory":"/v","cpus":2,"memory":"4G","firmwareCode":"/c","firmwareVars":"/v/vars.fd","tpm":false,"extraDrives":[]}"#
+        #expect(try JSONDecoder().decode(VMConfig.self, from: Data(old.utf8)).display == nil)
+    }
+
+    @Test func virtioGPUTakesThePreferredSizeAndDropsRamfbOnceInstalled() throws {
+        let a = try windows(.virtioGPU).qemuArguments(displaySize: .init(width: 1512, height: 982))
+        #expect(displayDevices(a) == ["virtio-gpu-pci,id=gpu0,xres=1512,yres=982"])
+        #expect(displayDevices(try windows(.virtioGPU).qemuArguments()) == ["virtio-gpu-pci,id=gpu0"])
+    }
+
+    @Test func anInstallShowsRamfbFirstBesideVirtioGPU() throws {
+        let c = windows(.virtioGPU, installing: true)
+        #expect(c.displayDevices == [.ramfb, .virtioGPU])
+        #expect(displayDevices(try c.qemuArguments()) == ["ramfb", "virtio-gpu-pci,id=gpu0"])
+        #expect(c.finishingInstall().displayDevices == [.virtioGPU])
+    }
+
+    @Test func theDisplaySettingRoundTrips() throws {
+        let c = windows(.virtioGPU)
+        let json = String(decoding: try JSONEncoder().encode(c), as: UTF8.self)
+        #expect(json.contains(#""display":"virtio-gpu""#))
+        #expect(try JSONDecoder().decode(VMConfig.self, from: Data(json.utf8)) == c)
+    }
+}
+
+@Test func theFullScreenSizeLeavesOutTheCameraHousing() {
+    #expect(HostScreen.fullScreenSize(frame: CGSize(width: 1512, height: 982), topInset: 32) == PixelSize(width: 1512, height: 950))
+    #expect(HostScreen.fullScreenSize(frame: CGSize(width: 1920, height: 1080), topInset: 0) == PixelSize(width: 1920, height: 1080))
+    #expect(HostScreen.fullScreenSize(frame: CGSize(width: 1710, height: 1112), topInset: 39) == PixelSize(width: 1704, height: 1073))
+    #expect(HostScreen.fullScreenSize(frame: .zero, topInset: 0) == nil)
+}

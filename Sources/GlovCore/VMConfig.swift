@@ -12,6 +12,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
         case vz
     }
 
+    /// QEMU: the guest's display device.
+    public enum Display: String, Codable, Sendable, CaseIterable {
+        /// A fixed framebuffer the firmware sets up (800x600 for Windows); needs no guest driver.
+        case ramfb
+        /// virtio-gpu, whose resolution the guest can change (Windows: viogpudo from virtio-win).
+        case virtioGPU = "virtio-gpu"
+    }
+
     /// A read-only drive attached over USB (install media, driver ISO, unattend image).
     public struct Drive: Codable, Sendable, Equatable {
         public var path: String
@@ -184,6 +192,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var dns: [String]?
     /// A Windows install still to finish (QEMU only).
     public var install: Install?
+    /// QEMU: the display device; nil is ramfb, for VMs made before virtio-gpu.
+    public var display: Display?
     /// Host folders shared with the guest (`Share`); none unless added.
     public var shares: [Share]
     /// VZ: no network device; the guest gets out only through the egress proxy (docs/guest-protocol.md).
@@ -241,7 +251,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         portForwards: [PortForward] = [], extraDrives: [Drive] = [], guestService: Bool = true, agentControl: Bool = true, hostPathAllowlist: [String]? = nil,
         macAddress: String? = nil, install: Install? = nil, shares: [Share] = [], isolated: Bool = false, egress: Egress? = nil,
         harnesses: [String]? = nil, balloon: Bool = false, balloonAuto: Bool = false, balloonTarget: UInt64? = nil,
-        project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil
+        project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil, display: Display? = nil
     ) {
         self.name = name
         self.directory = directory
@@ -272,6 +282,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         self.uuid = uuid
         self.diskSerial = diskSerial
         self.dns = dns
+        self.display = display
     }
 
     /// Keys added after the first release are optional, so older `vm.json` files still load.
@@ -300,7 +311,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
             project: try c.decodeIfPresent(Project.self, forKey: .project),
             uuid: try c.decodeIfPresent(String.self, forKey: .uuid),
             diskSerial: try c.decodeIfPresent(String.self, forKey: .diskSerial),
-            dns: try c.decodeIfPresent([String].self, forKey: .dns))
+            dns: try c.decodeIfPresent([String].self, forKey: .dns),
+            display: try c.decodeIfPresent(Display.self, forKey: .display))
     }
 
     /// Canonical numeric IPv4 or IPv6 address (brackets stripped), or nil for anything else.
@@ -383,6 +395,22 @@ public struct VMConfig: Codable, Sendable, Equatable {
         return overflow ? nil : bytes
     }
 
+    /// The display device the guest is configured with.
+    public var effectiveDisplay: Display { display ?? .ramfb }
+
+    /// The display devices QEMU gets, in order: a virtio-gpu VM keeps ramfb while it installs, because Windows Setup has
+    /// no virtio-gpu driver and boots with no picture on virtio-gpu alone. ramfb comes first, so it is the console
+    /// screenshots read while both are there.
+    public var displayDevices: [Display] {
+        switch effectiveDisplay {
+        case .ramfb: [.ramfb]
+        case .virtioGPU: install == nil ? [.virtioGPU] : [.ramfb, .virtioGPU]
+        }
+    }
+
+    /// QEMU device id of the virtio-gpu device.
+    public static let gpuDeviceID = "gpu0"
+
     /// Indices in `extraDrives` of the drives only the install needs.
     public var installDriveIndices: [Int] {
         guard let install else { return [] }
@@ -416,7 +444,9 @@ public struct VMConfig: Codable, Sendable, Equatable {
 
     /// Arguments for `qemu-system-aarch64`. `paused` adds `-S`: the guest does not run until QMP `cont`.
     /// `balloonSupported` says the QEMU is glov-qemu; only then does `balloon` add the device.
-    public func qemuArguments(paused: Bool = false, balloonSupported: Bool = false) throws -> [String] {
+    /// `displaySize` is virtio-gpu's preferred mode (`xres`/`yres`), which the guest driver offers besides its standard
+    /// modes; nil keeps QEMU's 1280x800.
+    public func qemuArguments(paused: Bool = false, balloonSupported: Bool = false, displaySize: PixelSize? = nil) throws -> [String] {
         try validateSocketPaths()
         // QEMU option values treat "," as a separator; a literal comma is written ",,".
         func e(_ s: String) -> String { s.replacingOccurrences(of: ",", with: ",,") }
@@ -464,7 +494,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
             ]
         }
         if balloon && balloonSupported { a += ["-device", "virtio-balloon-pci,id=\(Self.balloonDeviceID)"] }
-        a += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd", "-device", "usb-tablet", "-device", "ramfb"]
+        a += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd", "-device", "usb-tablet"]
+        for d in displayDevices {
+            switch d {
+            case .ramfb: a += ["-device", "ramfb"]
+            case .virtioGPU:
+                a += ["-device", "virtio-gpu-pci,id=\(Self.gpuDeviceID)" + (displaySize.map { ",xres=\($0.width),yres=\($0.height)" } ?? "")]
+            }
+        }
         for (i, d) in extraDrives.enumerated() {
             a += ["-drive", "if=none,id=extra\(i),file=\(e(d.path)),format=raw,readonly=on" + (d.cdrom ? ",media=cdrom" : "")]
             a += ["-device", "usb-storage,id=\(Self.driveDeviceID(i)),drive=extra\(i)" + (d.removable ? ",removable=on" : "")

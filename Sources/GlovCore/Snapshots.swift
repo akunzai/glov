@@ -53,14 +53,19 @@ public struct SnapshotMachine: Codable, Sendable, Equatable {
     public var balloon: Bool
     public var cpus: Int
     public var memory: String
+    /// The display devices (`VMConfig.displayDevices`), joined with "+"; nil for ramfb alone, as in every snapshot taken
+    /// before virtio-gpu.
+    public var display: String?
 
-    public init(qemu: String, balloon: Bool, cpus: Int, memory: String) {
-        self.qemu = qemu; self.balloon = balloon; self.cpus = cpus; self.memory = memory
+    public init(qemu: String, balloon: Bool, cpus: Int, memory: String, display: String? = nil) {
+        self.qemu = qemu; self.balloon = balloon; self.cpus = cpus; self.memory = memory; self.display = display
     }
 
     /// The machine `config` gets from the QEMU at `qemu` whose version line is `version`.
     public init(config: VMConfig, version: String) {
-        self.init(qemu: version, balloon: config.balloon && VirtualMachine.isBalloonBuild(version: version), cpus: config.cpus, memory: config.memory)
+        self.init(
+            qemu: version, balloon: config.balloon && VirtualMachine.isBalloonBuild(version: version), cpus: config.cpus, memory: config.memory,
+            display: config.displayDevices == [.ramfb] ? nil : config.displayDevices.map(\.rawValue).joined(separator: "+"))
     }
 
     public struct Change: Sendable, Equatable {
@@ -85,6 +90,13 @@ public struct SnapshotMachine: Codable, Sendable, Equatable {
         }
         if cpus != now.cpus {
             changes.append(Change(field: "cpus", old: "\(cpus)", new: "\(now.cpus)", fix: "glov vm configure \(vm) --cpus \(cpus)"))
+        }
+        let (was, isNow) = (display ?? VMConfig.Display.ramfb.rawValue, now.display ?? VMConfig.Display.ramfb.rawValue)
+        if was != isNow {
+            // An install's ramfb+virtio-gpu cannot be asked for: name the device the VM had besides ramfb.
+            let fix = VMConfig.Display(rawValue: was.split(separator: "+").last.map(String.init) ?? was).map { "glov vm configure \(vm) --display \($0.rawValue)" }
+                ?? "configure the display it had"
+            changes.append(Change(field: "display", old: was, new: isNow, fix: fix))
         }
         if VMConfig.bytes(memory) != VMConfig.bytes(now.memory) {
             changes.append(Change(field: "memory", old: memory, new: now.memory, fix: "glov vm configure \(vm) --memory \(memory)"))

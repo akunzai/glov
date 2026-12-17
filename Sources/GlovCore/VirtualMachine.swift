@@ -166,11 +166,12 @@ public actor VirtualMachine {
 
     /// Starts swtpm (if configured) and qemu, and returns once QMP is connected.
     /// With `loadSnapshot`, qemu starts paused, loads that live snapshot and then resumes, so the guest continues from it.
-    public func start(timeout: Duration = .seconds(30), loadSnapshot: String? = nil) async throws {
+    /// `displaySize` is virtio-gpu's preferred mode (`VMConfig.qemuArguments`).
+    public func start(timeout: Duration = .seconds(30), loadSnapshot: String? = nil, displaySize: PixelSize? = nil) async throws {
         if let pid = processID ?? liveQEMUPid() { throw GlovError.alreadyRunning(pid: pid) }
         let qemuPath = qemuPath
         let balloon = await Blocking.run { Self.supportsBalloon(qemu: qemuPath) }
-        let args = try config.qemuArguments(paused: loadSnapshot != nil, balloonSupported: balloon)
+        let args = try config.qemuArguments(paused: loadSnapshot != nil, balloonSupported: balloon, displaySize: displaySize)
         let fm = FileManager.default
         try fm.createDirectory(atPath: config.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.removeItem(atPath: config.qmpSocketPath)

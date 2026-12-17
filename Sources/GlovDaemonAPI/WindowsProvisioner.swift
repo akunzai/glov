@@ -222,7 +222,8 @@ public struct WindowsProvisioner {
                 sshPort: sshPort, network: true, portForwards: portForwards, extraDrives: installDrives + extraDrives,
                 macAddress: VMConfig.randomMACAddress(), install: .init(drives: installDrives.map(\.path)),
                 balloon: balloon, balloonAuto: balloon, uuid: UUID().uuidString.lowercased(), diskSerial: VMConfig.randomDiskSerial(),
-                dns: dns.isEmpty ? nil : dns)
+                // setup.ps1 installs viogpudo with the other virtio-win drivers while ramfb still shows the install.
+                dns: dns.isEmpty ? nil : dns, display: .virtioGPU)
             try home.create(config)
             return try home.loadConfig(name)
         } catch {
