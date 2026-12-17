@@ -105,3 +105,34 @@ import Testing
     #expect(describeFailure(E(description: "agent control is disabled for VM x")).inputRefused)
     #expect(!describeFailure(E(description: "VM x is not running")).inputRefused)
 }
+
+@Suite struct DisplayFitterTests {
+    @Test func asksOncePerSizeInWholePointsAndWidthsOf8() {
+        var f = DisplayFitter()
+        #expect(f.request(for: CGSize(width: 1512.6, height: 950.2))! == (1512, 950))
+        #expect(f.request(for: CGSize(width: 1512.9, height: 950)) == nil)
+        #expect(f.request(for: CGSize(width: 1710, height: 1073))! == (1704, 1073), "the full-screen mode glovd sets")
+        #expect(f.request(for: CGSize(width: 1280, height: 800))! == (1280, 800))
+    }
+
+    @Test func skipsSizesTheGuestRefusesAndClampsLargeOnes() {
+        var f = DisplayFitter()
+        #expect(f.request(for: CGSize(width: 300, height: 800)) == nil)
+        #expect(f.request(for: CGSize(width: 9000, height: 5000))! == (8192, 5000))
+        #expect(f.request(for: CGSize(width: 1000, height: 319)) == nil)
+    }
+
+    @Test func asksForTheSameSizeAgainAfterAFailureOrANewConnection() {
+        var f = DisplayFitter()
+        _ = f.request(for: CGSize(width: 1280, height: 800))
+        #expect(f.failed() == (.seconds(2), true))
+        #expect(f.request(for: CGSize(width: 1280, height: 800))! == (1280, 800))
+        #expect(f.failed() == (.seconds(4), false))
+        for _ in 0..<5 { _ = f.failed() }
+        #expect(f.failed().retryAfter == .seconds(30))
+        f.succeeded()
+        #expect(f.failed().retryAfter == .seconds(2))
+        f.reset()
+        #expect(f.request(for: CGSize(width: 1280, height: 800))! == (1280, 800))
+    }
+}

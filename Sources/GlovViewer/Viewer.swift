@@ -31,7 +31,8 @@ struct Frame: @unchecked Sendable {
 /// Fetches and decodes one frame off the main thread.
 func fetchFrame(vm: String, client: DaemonClient) async throws -> Frame {
     let started = ContinuousClock.now
-    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm)))
+    // The guest's own pixels: the window scales them, and a full-screen guest is wider than the daemon's 1280 default.
+    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm, maxWidth: 8192)))
     let shot = try reply.result.decode(Results.Screenshot.self)
     guard let data = Data(base64Encoded: shot.png), let src = CGImageSourceCreateWithData(data as CFData, nil),
         let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
@@ -146,6 +147,10 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     var frameTime = Duration.zero
     var inputTime = Duration.zero
     var inputCount = 0
+    /// The guest's screen follows the window (virtio-gpu); otherwise the window keeps the guest's aspect ratio.
+    var fitsGuest = false
+    var fitter = DisplayFitter()
+    var fitTask: Task<Void, Never>?
     let ops: AsyncStream<(ViewerInputState.Ticket, InputOp)>
     let opsIn: AsyncStream<(ViewerInputState.Ticket, InputOp)>.Continuation
 
@@ -154,6 +159,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         (ops, opsIn) = AsyncStream.makeStream()
         window = NSWindow(
             contentRect: screen.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.collectionBehavior.insert(.fullScreenPrimary)
         super.init()
     }
 
@@ -202,6 +208,51 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         if variant != .plain, let image = AppIcon.image(variant) { NSApplication.shared.applicationIconImage = image }
     }
 
+    /// Decides, on each new connection, whether the guest's screen follows the window: the VM may have been started,
+    /// or restarted onto virtio-gpu, since the viewer opened.
+    func updateFitting() async {
+        guard let info = try? await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self) else { return }
+        fitsGuest = info.display == VMConfig.Display.virtioGPU.rawValue && info.state == "running"
+        if fitsGuest {
+            window.contentAspectRatio = .zero
+            window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        }
+        fitter.reset()
+        scheduleFit()
+    }
+
+    // MARK: Guest screen size
+
+    func windowDidResize(_ n: Notification) { scheduleFit() }
+    func windowDidEnterFullScreen(_ n: Notification) { scheduleFit() }
+    func windowDidExitFullScreen(_ n: Notification) { scheduleFit() }
+
+    /// Asks the guest for the window's size once it has stopped changing (a live resize sends many).
+    func scheduleFit(after delay: Duration = .milliseconds(400)) {
+        guard fitsGuest else { return }
+        fitTask?.cancel()
+        fitTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            await self.fit()
+        }
+    }
+
+    func fit() async {
+        let size = screen.bounds.size
+        guard let wanted = fitter.request(for: size) else { return }
+        do {
+            _ = try await client.call(Method.screenFit, Params.ScreenFit(vm: vm, width: wanted.width, height: wanted.height), as: Results.ScreenFit.self)
+            fitter.succeeded()
+        } catch {
+            let (retryAfter, first) = fitter.failed()
+            if first {
+                FileHandle.standardError.write(Data("viewer: cannot fit the guest's screen to \(wanted.width)x\(wanted.height), retrying: \(error)\n".utf8))
+            }
+            scheduleFit(after: retryAfter)
+        }
+    }
+
     // Closing the window ends the viewer; the VM belongs to glovd and is untouched.
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
@@ -238,14 +289,22 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     func show(_ frame: Frame) {
         if logFps, pacer.failing { FileHandle.standardError.write(Data("viewer: frame stream recovered\n".utf8)) }
+        // A nil ticket is a new connection too: frames without a connection ID would otherwise compare equal to it.
+        let firstOfConnection = inputState.ticket == nil || inputState.ticket?.connectionID != frame.connectionID
         inputState.frameReceived(connectionID: frame.connectionID)
         screen.layer?.opacity = 1
         if screen.frameSize != frame.size {
+            let first = screen.frameSize == .zero
             screen.frameSize = frame.size
-            window.contentAspectRatio = frame.size
-            let scale = min(1, 1280 / frame.size.width)
-            window.setContentSize(NSSize(width: frame.size.width * scale, height: frame.size.height * scale))
+            // A guest that follows the window must not resize it in turn; it is letterboxed until it catches up.
+            if !fitsGuest || first {
+                if !fitsGuest { window.contentAspectRatio = frame.size }
+                let scale = min(1, 1280 / frame.size.width)
+                window.setContentSize(NSSize(width: frame.size.width * scale, height: frame.size.height * scale))
+            }
         }
+        // A new connection may be a rebooted guest, back at its old size.
+        if firstOfConnection { Task { await updateFitting() } }
         screen.layer?.contents = frame.image
         problem = nil
         refreshBanner()
@@ -334,6 +393,10 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         ro.target = self
         ro.state = readOnly ? .on : .off
         readOnlyItem = ro
+        let viewItem = NSMenuItem(); main.addItem(viewItem)
+        let viewMenu = NSMenu(title: "View"); viewItem.submenu = viewMenu
+        let full = viewMenu.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        full.keyEquivalentModifierMask = [.control, .command]
         NSApplication.shared.mainMenu = main
     }
 
