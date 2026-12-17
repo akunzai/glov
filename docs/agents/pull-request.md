@@ -21,6 +21,8 @@ characters — they live in history and get searched by tooling.
 - **Do not open a request, draft included, without the developer asking.**
 - Open a request with `gh pr create --label <label>` and update it with
   `gh pr edit`.
+- Put it in the same milestone as its issue, or, without one, the open milestone
+  that is not `Backlog` (`--milestone <title>`; see `issue-tracker.md`).
 
 ## Description shape
 
