@@ -83,7 +83,7 @@ public actor Dispatcher {
             return RPCResponse(id: id, error: e)
         } catch {
             let message = error is CocoaError ? error.localizedDescription : "\(error)"
-            if case GuestServiceError.remote(GuestServiceError.noUserCode, _) = error { return RPCResponse(id: id, error: RPCError(code: RPCError.noUser, message: message)) }
+            if case GuestServiceError.remote(GuestErrorCode.noUser, _) = error { return RPCResponse(id: id, error: RPCError(code: RPCError.noUser, message: message)) }
             return RPCResponse(id: id, error: RPCError(code: RPCError.failed, message: message))
         }
     }

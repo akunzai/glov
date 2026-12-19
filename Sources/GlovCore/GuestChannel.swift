@@ -40,9 +40,16 @@ public enum GuestEvent: Sendable, Equatable {
     case exit(pid: Int, code: Int)
 }
 
+/// The Guest Service's own error codes (`guest/proto/errors.go`, docs/guest-protocol.md).
+public enum GuestErrorCode {
+    public static let os = 1
+    public static let notFound = 2
+    public static let permission = 3
+    /// "No signed-in user".
+    public static let noUser = 4
+}
+
 public enum GuestServiceError: Error, Equatable, CustomStringConvertible {
-    /// The Guest Service's "no signed-in user" error (`CodeNoUser`, docs/guest-protocol.md).
-    public static let noUserCode = 4
     case notConnected
     case notResponding(String)
     case timeout(String)
