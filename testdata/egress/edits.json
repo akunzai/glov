@@ -1,0 +1,139 @@
+{
+  "about": "The security rules for editing a VM's egress, read by the tests of both editions: Tests/GlovCoreTests/EgressEditTests.swift (VMConfig.Egress.applying and tmpfsSecrets) and windows/internal/egress/edits_test.go (Settings.Applying and TmpfsSecrets). An edit applies to the vm.json egress object `before` of VM `vm`, whose harnesses declare the `tmpfs` secrets. It gives `after`, or is refused: a refusal is compared by its code (failed or plainSecrets) and its retry command (null for none), not by its text. An allowlist edit only passes the gate: the allowlist changes through Allowing and Removing, so `after` is `before`. withholding says which granted tmpfs secrets reach the guest and which stay out.",
+  "edits": [
+    {
+      "name": "an MCP client may not change the allowlist unless the owner opted in",
+      "vm": "box", "tmpfs": [], "before": {"allow": ["a.example"]},
+      "edit": {"kind": "allowlist", "allow": true, "mcp": true, "private": false},
+      "refusal": {"code": "failed", "retry": null}
+    },
+    {
+      "name": "removing is refused the same way",
+      "vm": "box", "tmpfs": [], "before": {"allow": ["a.example"], "mcpEdits": false},
+      "edit": {"kind": "allowlist", "allow": false, "mcp": true, "private": false},
+      "refusal": {"code": "failed", "retry": null}
+    },
+    {
+      "name": "an MCP client may change the allowlist where the owner opted in",
+      "vm": "box", "tmpfs": [], "before": {"allow": ["a.example"], "mcpEdits": true},
+      "edit": {"kind": "allowlist", "allow": true, "mcp": true, "private": false},
+      "after": {"allow": ["a.example"], "mcpEdits": true}
+    },
+    {
+      "name": "an MCP client may never allow a private-network host, even where it may edit",
+      "vm": "box", "tmpfs": [], "before": {"allow": [], "mcpEdits": true},
+      "edit": {"kind": "allowlist", "allow": true, "mcp": true, "private": true},
+      "refusal": {"code": "failed", "retry": null}
+    },
+    {
+      "name": "the owner may allow a private-network host, and edit without opting MCP in",
+      "vm": "box", "tmpfs": [], "before": {"allow": []},
+      "edit": {"kind": "allowlist", "allow": true, "mcp": false, "private": true},
+      "after": {"allow": []}
+    },
+    {
+      "name": "opening a VM that holds no tmpfs secret needs no consent",
+      "vm": "box", "tmpfs": ["anthropic"], "before": {"allow": ["a.example"], "secrets": ["gh"]},
+      "edit": {"kind": "mode", "open": true, "allowPlainSecrets": false},
+      "after": {"allow": ["a.example"], "secrets": ["gh"], "open": true}
+    },
+    {
+      "name": "opening a VM that holds a tmpfs secret is refused with the command that allows it",
+      "vm": "box", "tmpfs": ["anthropic", "openai"], "before": {"allow": [], "secrets": ["gh", "anthropic", "openai"]},
+      "edit": {"kind": "mode", "open": true, "allowPlainSecrets": false},
+      "refusal": {"code": "plainSecrets", "retry": "glov vm configure box --egress open --allow-plain-secrets"}
+    },
+    {
+      "name": "with the owner's say, opening records the tmpfs secrets it may hold, in grant order",
+      "vm": "box", "tmpfs": ["anthropic", "openai"], "before": {"allow": [], "secrets": ["openai", "gh", "anthropic"]},
+      "edit": {"kind": "mode", "open": true, "allowPlainSecrets": true},
+      "after": {"allow": [], "secrets": ["openai", "gh", "anthropic"], "open": true, "plainSecrets": ["openai", "anthropic"]}
+    },
+    {
+      "name": "opening again replaces what an earlier consent recorded",
+      "vm": "box", "tmpfs": ["anthropic", "openai"],
+      "before": {"allow": [], "secrets": ["anthropic"], "open": true, "plainSecrets": ["anthropic", "openai"]},
+      "edit": {"kind": "mode", "open": true, "allowPlainSecrets": false},
+      "refusal": {"code": "plainSecrets", "retry": "glov vm configure box --egress open --allow-plain-secrets"}
+    },
+    {
+      "name": "restricting forgets the consent and keeps everything else",
+      "vm": "box", "tmpfs": ["anthropic"],
+      "before": {"allow": ["a.example"], "secrets": ["gh", "anthropic"], "open": true, "plainSecrets": ["anthropic"]},
+      "edit": {"kind": "mode", "open": false, "allowPlainSecrets": false},
+      "after": {"allow": ["a.example"], "secrets": ["gh", "anthropic"]}
+    },
+    {
+      "name": "granting to a restricted VM needs no consent and records none",
+      "vm": "box", "tmpfs": ["anthropic"], "before": {"allow": [], "secrets": ["gh"]},
+      "edit": {"kind": "grant", "names": ["anthropic", "gh"], "allowPlainSecrets": false},
+      "after": {"allow": [], "secrets": ["gh", "anthropic"]}
+    },
+    {
+      "name": "granting a non-tmpfs secret to an open VM needs no consent",
+      "vm": "box", "tmpfs": ["anthropic"], "before": {"allow": [], "open": true},
+      "edit": {"kind": "grant", "names": ["gh"], "allowPlainSecrets": false},
+      "after": {"allow": [], "secrets": ["gh"], "open": true}
+    },
+    {
+      "name": "granting a tmpfs secret to an open VM is refused with the command that allows it",
+      "vm": "box", "tmpfs": ["anthropic"], "before": {"allow": [], "secrets": ["gh"], "open": true},
+      "edit": {"kind": "grant", "names": ["gh", "anthropic"], "allowPlainSecrets": false},
+      "refusal": {"code": "plainSecrets", "retry": "glov secret grant box gh anthropic --allow-plain-secrets"}
+    },
+    {
+      "name": "with the owner's say, granting to an open VM adds the tmpfs secrets to plainSecrets once",
+      "vm": "box", "tmpfs": ["anthropic", "openai"],
+      "before": {"allow": [], "secrets": ["gh", "anthropic"], "open": true, "plainSecrets": ["anthropic"]},
+      "edit": {"kind": "grant", "names": ["anthropic", "openai", "gh"], "allowPlainSecrets": true},
+      "after": {"allow": [], "secrets": ["gh", "anthropic", "openai"], "open": true, "plainSecrets": ["anthropic", "openai"]}
+    },
+    {
+      "name": "revoking takes the grant and leaves plainSecrets as it was",
+      "vm": "box", "tmpfs": ["anthropic"],
+      "before": {"allow": [], "secrets": ["gh", "anthropic"], "open": true, "plainSecrets": ["anthropic"]},
+      "edit": {"kind": "revoke", "names": ["anthropic"]},
+      "after": {"allow": [], "secrets": ["gh"], "open": true, "plainSecrets": ["anthropic"]}
+    },
+    {
+      "name": "revoking the last secret leaves none",
+      "vm": "box", "tmpfs": [], "before": {"allow": [], "secrets": ["gh"]},
+      "edit": {"kind": "revoke", "names": ["gh"]},
+      "after": {"allow": []}
+    },
+    {
+      "name": "revoking a secret that was not granted is refused",
+      "vm": "box", "tmpfs": [], "before": {"allow": [], "secrets": ["gh"]},
+      "edit": {"kind": "revoke", "names": ["gh", "npm"]},
+      "refusal": {"code": "failed", "retry": null}
+    }
+  ],
+  "withholding": [
+    {
+      "name": "a restricted VM gets every granted tmpfs secret and nothing else",
+      "tmpfs": ["anthropic", "openai"], "egress": {"allow": [], "secrets": ["gh", "openai", "anthropic", "other"]},
+      "deliver": ["openai", "anthropic"], "withheld": []
+    },
+    {
+      "name": "an open VM gets only the tmpfs secrets its owner allowed",
+      "tmpfs": ["anthropic", "openai"],
+      "egress": {"allow": [], "secrets": ["gh", "openai", "anthropic"], "open": true, "plainSecrets": ["anthropic"]},
+      "deliver": ["anthropic"], "withheld": ["openai"]
+    },
+    {
+      "name": "an open VM without consent gets none",
+      "tmpfs": ["anthropic"], "egress": {"allow": [], "secrets": ["anthropic"], "open": true},
+      "deliver": [], "withheld": ["anthropic"]
+    },
+    {
+      "name": "a consent for a secret that is no longer granted delivers nothing",
+      "tmpfs": ["anthropic"], "egress": {"allow": [], "open": true, "plainSecrets": ["anthropic"]},
+      "deliver": [], "withheld": []
+    },
+    {
+      "name": "plainSecrets left over from a restricted VM's past changes nothing",
+      "tmpfs": ["anthropic"], "egress": {"allow": [], "secrets": ["anthropic"], "plainSecrets": ["other"]},
+      "deliver": ["anthropic"], "withheld": []
+    }
+  ]
+}
