@@ -44,6 +44,23 @@ public actor VirtualMachine: DisplaySizeOffering {
         return try find(name)
     }
 
+    /// Where glov looks for the EDK2 firmware that ships with a QEMU, under its prefix.
+    public static let firmwareCodeSuffix = "/share/qemu/edk2-aarch64-code.fd"
+
+    /// The firmware code to boot `configured` (`VMConfig.firmwareCode`) with the QEMU at `qemu`. A VM whose firmware is
+    /// the one some QEMU install ships (Homebrew's qemu, glov-qemu, `WindowsProvisioner.defaultFirmware`, or
+    /// `$(brew --prefix qemu)/...` given to `--firmware-code`) gets the one that ships with `qemu`, when that has one:
+    /// the two formulas upgrade apart, and glov-qemu 11.1.3 hangs before Windows Boot Manager on the EDK2
+    /// (stable202608) that Homebrew's qemu 11.2.0 ships (https://github.com/akunzai/glov/issues/88). Any other firmware
+    /// is used as is.
+    public static func firmwareCode(
+        _ configured: String, qemu: String, exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> String {
+        guard configured.hasSuffix(firmwareCodeSuffix), qemu.hasSuffix("/bin/qemu-system-aarch64") else { return configured }
+        let own = String(qemu.dropLast("/bin/qemu-system-aarch64".count)) + firmwareCodeSuffix
+        return exists(own) ? own : configured
+    }
+
     /// True for a `qemu-system-aarch64 --version` of glov-qemu, which marks itself with this package version.
     public static func isBalloonBuild(version: String) -> Bool { version.contains("(glov-balloon)") }
 
@@ -223,7 +240,9 @@ public actor VirtualMachine: DisplaySizeOffering {
         if let pid = processID ?? liveQEMUPid() { throw GlovError.alreadyRunning(pid: pid) }
         let qemuPath = qemuPath
         let balloon = await Blocking.run { Self.supportsBalloon(qemu: qemuPath) }
-        let args = try config.qemuArguments(paused: loadSnapshot != nil, balloonSupported: balloon, displaySize: displaySize)
+        var launch = config
+        launch.firmwareCode = Self.firmwareCode(config.firmwareCode, qemu: qemuPath)
+        let args = try launch.qemuArguments(paused: loadSnapshot != nil, balloonSupported: balloon, displaySize: displaySize)
         let fm = FileManager.default
         try fm.createDirectory(atPath: config.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? fm.removeItem(atPath: config.qmpSocketPath)

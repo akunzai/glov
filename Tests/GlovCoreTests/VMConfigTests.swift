@@ -214,6 +214,27 @@ import Testing
         #expect(try VirtualMachine.findQEMUImg(prefixes: ["/nonexistent/glov-qemu", dir]) == qemuImg)
     }
 
+    @Test func theDefaultFirmwareComesFromTheQEMUThatRunsTheVM() {
+        let homebrew = "/opt/homebrew/share/qemu/edk2-aarch64-code.fd"
+        let glovQEMU = "/opt/homebrew/opt/glov-qemu/share/qemu/edk2-aarch64-code.fd"
+        let both: (String) -> Bool = { $0 == homebrew || $0 == glovQEMU }
+        // A Homebrew qemu upgrade replaced its firmware with one glov-qemu's older QEMU hangs on.
+        #expect(VirtualMachine.firmwareCode(homebrew, qemu: "/opt/homebrew/opt/glov-qemu/bin/qemu-system-aarch64", exists: both) == glovQEMU)
+        #expect(VirtualMachine.firmwareCode(glovQEMU, qemu: "/opt/homebrew/bin/qemu-system-aarch64", exists: both) == homebrew)
+        #expect(VirtualMachine.firmwareCode(homebrew, qemu: "/opt/homebrew/bin/qemu-system-aarch64", exists: both) == homebrew)
+        #expect(
+            VirtualMachine.firmwareCode("/usr/local/share/qemu/edk2-aarch64-code.fd", qemu: "/usr/local/opt/glov-qemu/bin/qemu-system-aarch64", exists: { _ in true })
+                == "/usr/local/opt/glov-qemu/share/qemu/edk2-aarch64-code.fd")
+        #expect(
+            VirtualMachine.firmwareCode("/opt/homebrew/opt/qemu/share/qemu/edk2-aarch64-code.fd", qemu: "/opt/homebrew/opt/glov-qemu/bin/qemu-system-aarch64", exists: both)
+                == glovQEMU, "$(brew --prefix qemu), as docs/windows.md passes it to --firmware-code")
+        #expect(VirtualMachine.firmwareCode(homebrew, qemu: "/opt/homebrew/opt/glov-qemu/qemu", exists: { _ in true }) == homebrew)
+        #expect(VirtualMachine.firmwareCode("/my/code.fd", qemu: "/opt/homebrew/opt/glov-qemu/bin/qemu-system-aarch64", exists: both) == "/my/code.fd",
+                "a firmware given with --firmware-code stays")
+        #expect(VirtualMachine.firmwareCode(homebrew, qemu: "/opt/homebrew/opt/glov-qemu/bin/qemu-system-aarch64", exists: { $0 == homebrew }) == homebrew,
+                "a QEMU without its own firmware keeps the saved one")
+    }
+
     @Test func theVersionCacheAsksAgainWhenTheBinaryBehindThePathChanges() {
         final class Box: @unchecked Sendable { var target = "/Cellar/glov-qemu/11.1.3/bin/qemu@1"; var asked = 0 }
         let box = Box()

@@ -142,9 +142,9 @@ public struct WindowsProvisioner {
         return try defaultFirmware()
     }
 
-    /// The EDK2 firmware that ships with QEMU, next to `qemu-system-aarch64` (through its unversioned prefix, so a QEMU
-    /// upgrade does not break the VM). Homebrew's qemu comes first, so the VM keeps booting if glov-qemu is uninstalled;
-    /// glov-qemu's copy serves when it is the only QEMU.
+    /// The EDK2 firmware that ships with QEMU, next to `qemu-system-aarch64` (through its unversioned prefix), saved in a
+    /// new VM's vm.json. Homebrew's qemu comes first, glov-qemu's copy when it is the only QEMU; either way, each start
+    /// boots the copy that ships with the QEMU it runs (`VirtualMachine.firmwareCode`).
     public static func defaultFirmware(glovQEMUPrefixes: [String] = VirtualMachine.glovQEMUPrefixes) throws -> String {
         let fm = FileManager.default
         var candidates: [String] = []
@@ -153,7 +153,7 @@ public struct WindowsProvisioner {
         }
         candidates += glovQEMUPrefixes.filter { fm.isExecutableFile(atPath: $0 + "/bin/qemu-system-aarch64") }
         guard !candidates.isEmpty else { throw GlovError.executableNotFound("qemu-system-aarch64") }
-        let codes = candidates.map { $0 + "/share/qemu/edk2-aarch64-code.fd" }
+        let codes = candidates.map { $0 + VirtualMachine.firmwareCodeSuffix }
         guard let code = codes.first(where: fm.fileExists(atPath:)) else {
             throw ProvisionError("UEFI firmware not found at \(codes[0]); pass --firmware-code")
         }
