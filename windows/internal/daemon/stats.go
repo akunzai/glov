@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/store"
 )
@@ -112,8 +111,5 @@ func (d *Daemon) vmStats(ctx context.Context, r store.Record) api.VMStats {
 }
 
 func guestStatsProblem(r store.Record, err error) string {
-	if e, ok := errors.AsType[*proto.Error](err); ok && e.Code == proto.CodeNoMethod {
-		return "the Guest Service is too old: glov vm guest update " + r.Name
-	}
-	return err.Error()
+	return tooOld(r, "guest stats", err).Error()
 }

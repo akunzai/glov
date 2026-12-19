@@ -276,6 +276,33 @@ func TestARunningVMGetsExactlyItsGrantedTmpfsSecrets(t *testing.T) {
 	}
 }
 
+func TestTmpfsSecretsOnATooOldGuestServiceSayHowToUpdateIt(t *testing.T) {
+	namedProfile = func(name string) (harness.Profile, error) {
+		return harness.Profile{Name: name, Secrets: []harness.Secret{
+			{Name: "raw", Delivery: harness.Tmpfs, File: ".h/token", Hosts: []string{"auth.example.com"}},
+		}}, nil
+	}
+	t.Cleanup(func() { namedProfile = harness.Named })
+	me := testOwner
+	st := store.Store{Root: t.TempDir()}
+	if err := st.Create(store.Record{Name: "box", Owner: me, Isolated: true, ID: "id-box", Harnesses: []string{"h"}, Egress: &store.Egress{Allow: []string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	runner := newFakeRunner()
+	runner.execOut = func([]string) (string, int) { return "", 0 }
+	runner.running["id-box"] = true
+	runner.secretsFail = proto.Errorf(proto.CodeNoMethod, "unknown method")
+	d := &Daemon{Owner: me, Store: st, VMs: runner, Secrets: &secret.Store{Dir: t.TempDir(), Values: &secret.Memory{}}}
+	if _, err := d.Secrets.Set("raw", []string{"example.com"}, "value-of-raw", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.secretGrant(me, api.SecretGrantParams{VM: "box", Names: []string{"raw"}}, true)
+	const want = "the Guest Service in VM box is too old for tmpfs secrets: glov vm guest update box"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("grant err = %v, want it to hold %q", err, want)
+	}
+}
+
 func TestCreateWithHarnessesAllowsTheirRuntimeHostsAndTrustsTheEgressCA(t *testing.T) {
 	me := testOwner
 	cr := &creator{st: store.Store{Root: t.TempDir()}}
