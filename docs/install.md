@@ -11,8 +11,9 @@
   to build the install ISO
 - Optional, for Windows guests: `brew install akunzai/tap/glov-qemu`, a QEMU build whose virtio-balloon gives the memory a
   guest hands over back to macOS (Homebrew's `qemu` keeps it on macOS), for `glov vm balloon`. It is keg-only, so it
-  stays off `PATH` and leaves `qemu` alone; `glovd` uses it for Windows VMs whenever it is installed. Keep `qemu`
-  installed as well: new VMs take their UEFI firmware from it, so they still boot if `glov-qemu` is removed.
+  stays off `PATH` and leaves `qemu` alone; `glovd` uses it for Windows VMs whenever it is installed, with the UEFI
+  firmware that ships with it, so upgrading one formula never pairs its firmware with the other's QEMU. Keep `qemu`
+  installed as well: VMs fall back to it, and its firmware, if `glov-qemu` is removed.
 - Nothing from Homebrew for Linux guests: `glov-image`, shipped and installed with glov, converts the cloud image and
   checks Ubuntu's signature
 - Disk space: a Windows VM disk grows to tens of GiB. Install media and cloud images add several GiB more.

@@ -292,7 +292,7 @@ struct VMCommand: AsyncParsableCommand {
                 """)
         @Argument(help: "New VM name.") var name: String
         @Option(help: "qemu (Windows, default) or vz (Linux on Virtualization.framework).") var engine: VMConfig.Engine = .qemu
-        @Option(help: "QEMU: UEFI firmware code (default for a Windows install: edk2-aarch64-code.fd from Homebrew's QEMU).") var firmwareCode: String?
+        @Option(help: "QEMU: UEFI firmware code (default for a Windows install: the edk2-aarch64-code.fd that ships with the QEMU that runs the VM).") var firmwareCode: String?
         @Option(help: "QEMU, with --disk: UEFI variable store (default: <vm>/vars.fd, created blank).") var firmwareVars: String?
         @Option(help: "vCPUs (default: \(WindowsProvisioner.defaultCPUs) for a Windows install, else 2).") var cpus: Int?
         @Option(help: "Memory, QEMU -m syntax (default: \(WindowsProvisioner.defaultMemory) for a Windows install, else 4G).") var memory: String?
