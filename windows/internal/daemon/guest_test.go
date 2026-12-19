@@ -135,7 +135,7 @@ func TestStats(t *testing.T) {
 	}
 	v := s.VMs[0]
 	if v.Name != "dev" || v.Memory != 1<<30 || v.DiskSize != 8<<30 || v.CPUPercent == nil || *v.MemoryResident != 1<<30 || v.Guest != nil ||
-		v.GuestProblem == nil || !strings.Contains(*v.GuestProblem, "glov vm guest update dev") {
+		v.GuestProblem == nil || *v.GuestProblem != "the Guest Service in VM dev is too old for guest stats: glov vm guest update dev" {
 		t.Errorf("row %+v", v)
 	}
 	f.guestStats = &api.GuestStats{MemoryTotal: 1 << 30, DiskPath: "/", Load: []float64{0.5, 0.25, 0}}

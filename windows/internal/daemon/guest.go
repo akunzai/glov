@@ -253,6 +253,9 @@ func (d *Daemon) stageGuest(ctx context.Context, r store.Record, bin []byte, wan
 		}
 		if err := d.VMs.GuestCall(ctx, r.ID, "file.write", params, nil); err != nil {
 			d.cleanStage(ctx, r)
+			if isTooOld(err) {
+				return fmt.Errorf("staging the Guest Service: %w", tooOld(r, "writing a file", err))
+			}
 			return guestErr(r, fmt.Errorf("staging the Guest Service: %w", err))
 		}
 	}

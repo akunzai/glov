@@ -360,7 +360,7 @@ func (d *Daemon) syncSecrets(owner, name string) error {
 	}{provision.User, list}
 	if err := d.VMs.GuestCall(ctx, r.ID, "secrets.sync", params, nil); err != nil {
 		slog.Warn("cannot deliver tmpfs secrets", "vm", name, "secrets", names, "err", err)
-		return fmt.Errorf("cannot deliver tmpfs secrets (%s): %v", strings.Join(names, ", "), err)
+		return fmt.Errorf("cannot deliver tmpfs secrets (%s): %v", strings.Join(names, ", "), tooOld(r, "tmpfs secrets", err))
 	}
 	slog.Info("tmpfs secrets synced", "vm", name, "secrets", names)
 	return nil

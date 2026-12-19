@@ -169,8 +169,8 @@ func (d *Daemon) syncCall(ctx context.Context, conn *syncConn, caller string, p 
 		// long: sync.status tells a long walk from a stuck one.
 		err = withTimeout(ctx, time.Hour, func(ctx context.Context) error { return d.watchListing(ctx, r, p.Name, call) })
 	}
-	if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Code == proto.CodeNoMethod {
-		return nil, fmt.Errorf("the Guest Service of VM %s is too old for share sync (no %s): update glov-guest in the guest", r.Name, p.Method)
+	if isTooOld(err) {
+		return nil, tooOld(r, "share sync", err)
 	}
 	if stalled, ok := errors.AsType[syncStalled](err); ok {
 		d.cancelGuestSync(r.ID, p.Name)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
@@ -24,6 +25,9 @@ type fakeGuestSync struct {
 	// echoOwner answers sync.apply with the owner it was given, as a
 	// Guest Service that applies it does.
 	echoOwner bool
+	// noMethod answers sync.manifest and sync.apply as a Guest Service that
+	// predates them.
+	noMethod bool
 }
 
 func (g *fakeGuestSync) answer(ctx context.Context, method string, params, result any) error {
@@ -33,6 +37,9 @@ func (g *fakeGuestSync) answer(ctx context.Context, method string, params, resul
 	status := g.status
 	g.mu.Unlock()
 	var res any = map[string]any{}
+	if g.noMethod && (method == "sync.manifest" || method == "sync.apply") {
+		return proto.Errorf(proto.CodeNoMethod, "unknown method")
+	}
 	switch method {
 	case "sync.manifest":
 		g.mu.Lock()
@@ -227,6 +234,21 @@ func TestShareSyncStopsAGuestListingThatMakesNoProgress(t *testing.T) {
 				t.Errorf("cancel calls = %q", got)
 			}
 		})
+	}
+}
+
+func TestShareSyncOnATooOldGuestServiceSaysHowToUpdateIt(t *testing.T) {
+	_, g, call := syncing(t, SyncWatch{})
+	g.noMethod = true
+	if err := call(api.MethodShareSyncBegin, api.ShareSyncBeginParams{VM: "dev", Name: "proj"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const want = "the Guest Service in VM dev is too old for share sync: glov vm guest update dev"
+	for _, m := range []string{"sync.manifest", "sync.apply"} {
+		p := api.ShareSyncCallParams{VM: "dev", Name: "proj", Method: m, Params: jsontext.Value(`{"ops":[]}`)}
+		if err := call(api.MethodShareSyncCall, p, nil); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s err = %v, want %q", m, err, want)
+		}
 	}
 }
 

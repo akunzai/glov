@@ -28,6 +28,22 @@ func guestErr(r store.Record, err error) error {
 	return fmt.Errorf("VM %s: %w", r.Name, err)
 }
 
+// isTooOld reports whether err says the Guest Service lacks the method.
+func isTooOld(err error) bool {
+	pe, ok := errors.AsType[*proto.Error](err)
+	return ok && pe.Code == proto.CodeNoMethod
+}
+
+// tooOld words a Guest Service that lacks a method (what it was asked for is
+// the short phrase what) the same way for every call: it names the command
+// that updates the guest. Any other error comes back unchanged.
+func tooOld(r store.Record, what string, err error) error {
+	if isTooOld(err) {
+		return fmt.Errorf("the Guest Service in VM %s is too old for %s: glov vm guest update %s", r.Name, what, r.Name)
+	}
+	return err
+}
+
 func (d *Daemon) execStart(ctx context.Context, caller string, p api.ExecParams) (api.JobStarted, error) {
 	if len(p.Argv) == 0 || p.Argv[0] == "" {
 		return api.JobStarted{}, proto.Errorf(proto.CodeInvalidParams, "give a command to run")
@@ -85,6 +101,9 @@ func (d *Daemon) guestCall(ctx context.Context, caller string, p api.GuestCallPa
 	}
 	var res jsontext.Value
 	if err := d.VMs.GuestCall(ctx, r.ID, p.Method, p.Params, &res); err != nil {
+		if isTooOld(err) {
+			return nil, tooOld(r, "file access", err)
+		}
 		return nil, guestErr(r, err)
 	}
 	return res, nil
