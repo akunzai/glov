@@ -71,9 +71,9 @@ import Testing
         let r = try await f.client.call(Method.vmDisplay, Params.Display(vm: "win11", display: "virtio-gpu"), as: Results.Display.self)
         #expect(r == .init(vm: "win11", display: "virtio-gpu", restartRequired: true))
         #expect(try f.home.loadConfig("win11").display == .virtioGPU)
-        let dir = VMGuestService.displayDriverDirectory
+        let dir = VMDisplay.driverDirectory
         for (name, data) in Self.driver { #expect(f.fake.files[dir + "\\" + name] == data, "\(name)") }
-        #expect(scripts.withLock { $0.last } == VMGuestService.displayDriverScript(dir))
+        #expect(scripts.withLock { $0.last } == VMDisplay.driverScript(dir))
 
         // Back to ramfb needs no guest work; the running machine still has ramfb, so nothing waits for a restart.
         let count = scripts.withLock { $0.count }
