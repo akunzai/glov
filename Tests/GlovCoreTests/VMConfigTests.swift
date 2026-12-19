@@ -317,3 +317,14 @@ import Testing
     #expect(HostScreen.fullScreenSize(frame: CGSize(width: 1710, height: 1112), topInset: 39) == PixelSize(width: 1704, height: 1073))
     #expect(HostScreen.fullScreenSize(frame: .zero, topInset: 0) == nil)
 }
+
+@Test func aGuestScreenHasAWidthOf8AndSidesTheGuestServiceTakes() {
+    #expect(PixelSize.screen(fitting: 1710, 1073) == PixelSize(width: 1704, height: 1073), "viogpudo shears other widths")
+    #expect(PixelSize.screen(fitting: 1512, 950) == PixelSize(width: 1512, height: 950))
+    #expect(PixelSize.screen(fitting: 9000, 9000) == PixelSize(width: 8192, height: 8192))
+    #expect(PixelSize.screen(fitting: 327, 800) == PixelSize(width: 320, height: 800))
+    #expect(PixelSize.screen(fitting: 326, 800) == PixelSize(width: 320, height: 800))
+    #expect(PixelSize.screen(fitting: 319, 800) == nil, "320 is the smallest side, after rounding")
+    #expect(PixelSize.screen(fitting: 1000, 319) == nil)
+    #expect(PixelSize.screen(fitting: 320, 320) == PixelSize(width: 320, height: 320))
+}

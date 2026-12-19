@@ -50,11 +50,10 @@ struct VMDisplay {
         guard let display = VMConfig.Display(rawValue: raw) else {
             throw ProvisionError("display must be \(VMConfig.Display.allCases.map(\.rawValue).joined(separator: " or ")), not \(raw)")
         }
-        let current = saved
         if let refusal = engine.refusal(.display, vm: name) { throw refusal }
-        guard current.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
+        guard saved.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
         let isRunning = if let running { await running.isRunning } else { false }
-        if display == .virtioGPU, current.effectiveDisplay != .virtioGPU {
+        if display == .virtioGPU, saved.effectiveDisplay != .virtioGPU {
             try requireControl()
             guard isRunning, let guest, await guest.isReady else {
                 throw ProvisionError(
@@ -72,13 +71,16 @@ struct VMDisplay {
         return .init(vm: name, display: display.rawValue, restartRequired: restartRequired)
     }
 
-    /// `screen.fit`: offers the guest the size asked for (a width of a multiple of 8, which viogpudo draws without
-    /// shearing), then has the Guest Service switch to it. The driver lists an offered size a moment later, so until then
+    /// `screen.fit`: offers the guest the size asked for (as `PixelSize.screen(fitting:)` makes it), then has the Guest
+    /// Service switch to it. The driver lists an offered size a moment later, so until then
     /// the guest answers with a fixed mode and is asked again. A machine that cannot offer sizes gets the largest fixed
     /// mode that fits.
     func fit(width: Int, height: Int, guest: VMGuestService) async throws -> Results.ScreenFit {
         if let refusal = await fitRefusal() { throw refusal }
-        let width = width / 8 * 8
+        guard let size = PixelSize.screen(fitting: width, height) else {
+            throw RPCError(code: RPCError.invalidParams, message: "width and height: each at least \(PixelSize.screenSides.lowerBound)")
+        }
+        let (width, height) = (size.width, size.height)
         var offered = false
         if let machine = running as? any DisplaySizeOffering {
             do { offered = try await machine.offerDisplaySize(width: width, height: height) } catch {
