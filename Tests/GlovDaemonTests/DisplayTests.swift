@@ -36,6 +36,19 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aSwitchSavedForTheNextStartAsksForARestartNotTheSameSwitchAgain() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        // `vm display` saved virtio-gpu while the VM ran, as it must; the running machine keeps ramfb until a restart.
+        _ = try f.home.update("win11") { $0.display = .virtioGPU }
+
+        let e = await f.failure(Method.screenFit, try JSONValue(encoding: Params.ScreenFit(vm: "win11", width: 1512, height: 950)))
+        #expect(e?.message.contains("glov vm stop win11 && glov vm start win11") == true, "\(String(describing: e))")
+        #expect(e?.message.contains("--display virtio-gpu") == false, "the switch is already saved: \(String(describing: e))")
+        #expect(!f.fake.requests.contains { $0.method == "display.set" })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func switchingToVirtioGPUInstallsTheDriverFirstAndAppliesFromTheNextStart() async throws {
         let f = try await GuestServiceFixture(running: true)
         defer { f.cleanup() }
