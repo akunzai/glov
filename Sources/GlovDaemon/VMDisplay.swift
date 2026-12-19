@@ -8,8 +8,10 @@ import GlovDaemonAPI
 /// locks and Guest Services itself.
 struct VMDisplay {
     let home: GlovHome
-    let name: String
+    /// The VM's vm.json as saved, whose display applies from the next start.
+    let saved: VMConfig
     let running: (any Machine)?
+    let engine: any VMEngine
     let clock: any GlovClock
     /// How long `fit` waits for the guest's driver to list an offered size.
     var fitWait: Duration
@@ -19,6 +21,28 @@ struct VMDisplay {
     /// Where `configure` puts viogpudo's files in the guest before `pnputil` takes them into the driver store.
     static let driverDirectory = #"C:\ProgramData\glov\drivers\viogpudo"#
 
+    var name: String { saved.name }
+
+    /// Whether `fit` can resize the guest's screen now: the VM runs, with virtio-gpu, past its Windows install.
+    func screenFits() async -> Bool {
+        await fitRefusal() == nil
+    }
+
+    /// Why `fit` cannot resize the guest's screen now, as the error to answer with; nil when it can.
+    private func fitRefusal() async -> (any Error)? {
+        if let refusal = engine.refusal(.display, vm: name) { return refusal }
+        guard saved.install == nil else { return ProvisionError("VM \(name) has an unfinished Windows install") }
+        let shows = if let running, await running.isRunning { running.config.displayDevices } else { [VMConfig.Display]?.none }
+        guard let shows else { return RPCError(code: RPCError.failed, message: "VM \(name) is not running") }
+        if shows == [.virtioGPU] { return nil }
+        // `configure` saves a switch to virtio-gpu while the VM runs; the machine keeps ramfb until it is started again.
+        return saved.displayDevices == [.virtioGPU]
+            ? RPCError(
+                code: RPCError.failed,
+                message: "VM \(name) shows ramfb until it is started again with virtio-gpu: glov vm stop \(name) && glov vm start \(name)")
+            : RPCError(code: RPCError.failed, message: "VM \(name) shows ramfb, whose size is fixed: glov vm configure \(name) --display virtio-gpu")
+    }
+
     /// `vm.display`: saves the VM's display for its next start. Before virtio-gpu, the guest gets its driver
     /// (viogpudo): a Windows guest without it shows nothing on virtio-gpu, so this needs the VM running and its Guest
     /// Service (`guest`) ready, and agent control (`requireControl`).
@@ -26,8 +50,8 @@ struct VMDisplay {
         guard let display = VMConfig.Display(rawValue: raw) else {
             throw ProvisionError("display must be \(VMConfig.Display.allCases.map(\.rawValue).joined(separator: " or ")), not \(raw)")
         }
-        let current = try home.loadConfig(name)
-        guard current.engine == .qemu else { throw ProvisionError("VM \(name) runs on Virtualization.framework, which has no display setting") }
+        let current = saved
+        if let refusal = engine.refusal(.display, vm: name) { throw refusal }
         guard current.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
         let isRunning = if let running { await running.isRunning } else { false }
         if display == .virtioGPU, current.effectiveDisplay != .virtioGPU {
@@ -53,15 +77,7 @@ struct VMDisplay {
     /// the guest answers with a fixed mode and is asked again. A machine that cannot offer sizes gets the largest fixed
     /// mode that fits.
     func fit(width: Int, height: Int, guest: VMGuestService) async throws -> Results.ScreenFit {
-        // What the running machine shows: a switch saved since applies from the next start.
-        let config = try running?.config ?? home.loadConfig(name)
-        guard config.engine == .qemu, config.displayDevices == [.virtioGPU] else {
-            throw RPCError(
-                code: RPCError.failed,
-                message: config.engine == .qemu && config.install == nil
-                    ? "VM \(name) shows ramfb, whose size is fixed: glov vm configure \(name) --display virtio-gpu"
-                    : "VM \(name)'s screen size cannot be changed")
-        }
+        if let refusal = await fitRefusal() { throw refusal }
         let width = width / 8 * 8
         var offered = false
         if let machine = running as? any DisplaySizeOffering {

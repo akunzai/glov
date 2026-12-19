@@ -50,6 +50,8 @@ enum EngineFeature {
     case shareSync
     /// `glov ssh` through the Guest Service's SSH relay over vsock (VZ).
     case sshRelay
+    /// `vm display` and `screen.fit`: a display device to choose, and a screen to fit (QEMU).
+    case display
 }
 
 /// A started machine.
@@ -186,6 +188,7 @@ struct VZEngine: VMEngine {
         case .balloon: VMConfig.Engine.vz.unsupported("vm balloon")
         case .shareSync: RPCError(code: RPCError.failed, message: "share sync: " + VMConfig.Share.liveMount)
         case .sshRelay: nil
+        case .display: ProvisionError("VM \(name) runs on Virtualization.framework, which has no display setting")
         }
     }
 

@@ -145,7 +145,7 @@ public actor Dispatcher {
         case Method.vmDisplay:
             let p = try params.decode(Params.Display.self)
             let name = try resolve(p.vm)
-            return try await exclusive(name) { try JSONValue(encoding: try await self.display(name).configure(p.display, guest: self.agents[name]) { try self.requireControl(name) }) }
+            return try await exclusive(name) { try JSONValue(encoding: try await self.display(self.home.loadConfig(name)).configure(p.display, guest: self.agents[name]) { try self.requireControl(name) }) }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
             let name = try resolve(p.vm)
@@ -448,7 +448,7 @@ public actor Dispatcher {
         case Method.screenFit:
             let p = try params.decode(Params.ScreenFit.self)
             let (name, agent) = try agent(p.vm)
-            return try JSONValue(encoding: try await display(name).fit(width: p.width, height: p.height, guest: agent))
+            return try JSONValue(encoding: try await display(home.loadConfig(name)).fit(width: p.width, height: p.height, guest: agent))
         case Method.execRun:
             let p = try params.decode(Params.Exec.self)
             return try JSONValue(encoding: await agent(p.vm).1.execRun(p))
@@ -606,9 +606,11 @@ public actor Dispatcher {
         return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: false, restartRequired: restartRequired)
     }
 
-    /// The display of VM `name` (`VMDisplay`), as it runs now.
-    private func display(_ name: String) -> VMDisplay {
-        VMDisplay(home: home, name: name, running: machines[name], clock: clock, fitWait: screenFitWait, driverFiles: displayDriverFiles)
+    /// The display of `config`'s VM (`VMDisplay`), as saved and as it runs now.
+    private func display(_ config: VMConfig) -> VMDisplay {
+        VMDisplay(
+            home: home, saved: config, running: machines[config.name], engine: engine(config), clock: clock, fitWait: screenFitWait,
+            driverFiles: displayDriverFiles)
     }
 
     /// `vm.balloon`: fixes (with `size`) or hands to glovd (`auto`) how much memory a QEMU guest keeps through its
@@ -1024,7 +1026,10 @@ public actor Dispatcher {
             if !config.portForwards.isEmpty { info.forwards = config.portForwards }
         }
         if let dns = config.dns, !dns.isEmpty { info.dns = dns }
-        if config.engine == .qemu { info.display = config.effectiveDisplay.rawValue }
+        if engine(config).refusal(.display, vm: config.name) == nil {
+            info.display = config.effectiveDisplay.rawValue
+            info.screenFits = await display(config).screenFits()
+        }
         if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
             info.records = .init(path: share.hostPath)
             // Walks the folder: off the actor.

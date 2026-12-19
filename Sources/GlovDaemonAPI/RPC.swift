@@ -669,7 +669,7 @@ public enum Results {
 
     public struct VMInfo: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
-            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records, display
+            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records, display, screenFits
             case agent = "guestService"
         }
         public var name: String
@@ -697,8 +697,10 @@ public enum Results {
         public var dns: [String]?
         /// Where a harness keeps its conversation records, when the VM has such a share.
         public var records: Records?
-        /// The display device (QEMU): `VMConfig.Display`'s raw value.
+        /// The display device (QEMU): `VMConfig.Display`'s raw value, as saved for the next start.
         public var display: String?
+        /// Whether `screen.fit` can resize the guest's screen now: the VM runs on virtio-gpu (QEMU).
+        public var screenFits: Bool?
         public init(name: String, state: String, pid: Int32? = nil, agent: GuestServiceStatus? = nil, engine: String? = nil, installFailure: String? = nil) {
             self.name = name; self.state = state; self.pid = pid; self.agent = agent; self.engine = engine; self.installFailure = installFailure
         }

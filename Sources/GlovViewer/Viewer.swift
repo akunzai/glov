@@ -212,7 +212,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     /// or restarted onto virtio-gpu, since the viewer opened.
     func updateFitting() async {
         guard let info = try? await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self) else { return }
-        fitsGuest = info.display == VMConfig.Display.virtioGPU.rawValue && info.state == "running"
+        fitsGuest = info.screenFits == true
         if fitsGuest {
             window.contentAspectRatio = .zero
             window.contentResizeIncrements = NSSize(width: 1, height: 1)
