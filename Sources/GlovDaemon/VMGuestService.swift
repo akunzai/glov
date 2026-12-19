@@ -482,8 +482,8 @@ public actor VMGuestService {
         await reconciler.reconcile(setting, force: force)
     }
 
-    /// Runs the session's reconciliation again, now that the install no longer holds the Windows setup back.
-    func reconcileAfterInstall() async { await reconciler.onSession() }
+    /// Runs the session's whole reconciliation again, as when the Guest Service connects (`GuestSettingChange.sessionPass`).
+    func reconcileSession() async { await reconciler.onSession() }
 
     @discardableResult
     public func waitForReconciliation(after previous: UInt64 = 0) async -> UInt64 {

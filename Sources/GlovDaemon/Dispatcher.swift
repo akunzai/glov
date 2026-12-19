@@ -203,7 +203,7 @@ public actor Dispatcher {
             let p = try params.decode(Params.EgressMode.self)
             let name = try resolve(p.vm)
             let declared = try tmpfsDeclared(home.loadConfig(name))
-            let result = try await editEgress(name) { egress in
+            let (before, after) = try await changeEgress(name) { egress in
                 if p.open {
                     let plain = (egress.secrets ?? []).filter(declared.contains)
                     if !plain.isEmpty, p.allowPlainSecrets != true {
@@ -216,8 +216,8 @@ public actor Dispatcher {
                     egress.plainSecrets = nil
                 }
             }
-            try await resyncSecrets([name])
-            return try JSONValue(encoding: result)
+            try await guestFollows([(name, before, after)])
+            return try JSONValue(encoding: Self.egressResult(name, after))
         case Method.trustList:
             let name = try resolve(params.decode(Params.Trust.self).vm)
             return try JSONValue(encoding: Self.trustResult(name, try isolatedConfig(name)))
@@ -230,7 +230,7 @@ public actor Dispatcher {
                 guard let pem = p.certificate else { throw RPCError(code: RPCError.invalidParams, message: "certificate: give the PEM text") }
                 do { added = try TrustedCertificate.make(name: label, pem: pem) } catch { throw RPCError(code: RPCError.failed, message: error.description) }
             } else { added = nil }
-            _ = try await editEgress(name) { egress in
+            let (before, after) = try await changeEgress(name) { egress in
                 var list = egress.trust ?? []
                 if let added {
                     if let i = list.firstIndex(where: { $0.name == added.name }) { list[i] = added } else { list.append(added) }
@@ -242,10 +242,8 @@ public actor Dispatcher {
                 }
                 egress.trust = list.isEmpty ? nil : list
             }
-            if let agent = agents[name], let problem = await agent.reconcile(.trust) {
-                throw RPCError(code: RPCError.failed, message: "saved, but \(problem); the next Guest Service session retries")
-            }
-            return try JSONValue(encoding: Self.trustResult(name, try home.loadConfig(name)))
+            try await guestFollows([(name, before, after)])
+            return try JSONValue(encoding: Self.trustResult(name, after))
         case Method.secretSet, Method.secretSource:
             let p = try params.decode(Params.Secret.self)
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
@@ -261,7 +259,8 @@ public actor Dispatcher {
             } else {
                 try await secrets.source(name, hosts: p.hosts ?? [], command: p.command ?? [], forge: forge)
             }
-            try await resyncSecrets(home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true })
+            let holders = home.vmNames().compactMap { try? home.loadConfig($0) }.filter { $0.egress?.secrets?.contains(name) == true }
+            try await guestFollows(holders.map { ($0.name, $0, $0) }, requests: [.secretValues])
             return try JSONValue(encoding: try await secrets.definition(name)?.summary)
         case Method.secretList:
             return try JSONValue(encoding: Results.Secrets(secrets: try await secrets.list().map(\.summary)))
@@ -270,13 +269,15 @@ public actor Dispatcher {
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
             guard try await secrets.remove(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
             let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
+            var changes: [(name: String, before: VMConfig, after: VMConfig)] = []
             for vm in holders {
-                _ = try await editEgress(vm) { egress in
+                let (before, after) = try await changeEgress(vm) { egress in
                     egress.secrets = egress.secrets?.filter { $0 != name }
                     if egress.secrets?.isEmpty == true { egress.secrets = nil }
                 }
+                changes.append((vm, before, after))
             }
-            try await resyncSecrets(holders)
+            try await guestFollows(changes)
             return .object([:])
         case Method.secretGrant, Method.secretRevoke:
             let p = try params.decode(Params.SecretGrant.self)
@@ -291,7 +292,7 @@ public actor Dispatcher {
             }
             let grant = method == Method.secretGrant
             let declared = try tmpfsDeclared(home.loadConfig(name))
-            _ = try await editEgress(name) { egress in
+            let (before, after) = try await changeEgress(name) { egress in
                 var granted = egress.secrets ?? []
                 if grant {
                     let plain = names.filter(declared.contains)
@@ -313,7 +314,7 @@ public actor Dispatcher {
                 }
                 egress.secrets = granted.isEmpty ? nil : granted
             }
-            try await resyncSecrets([name])
+            try await guestFollows([(name, before, after)])
             return try JSONValue(encoding: try await secretGrants(name))
         case Method.secretLogin:
             let p = try params.decode(Params.SecretLogin.self)
@@ -536,14 +537,14 @@ public actor Dispatcher {
         if let vm = machines[name], await vm.isRunning {
             throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size, balloon or port forwards")
         }
-        let home = home
-        try await Blocking.run {
-            _ = try home.update(name) { config in
+        // The VM is stopped: the markers `updateConfig` leaves carry a grown disk to the guest's next session.
+        _ = try await Blocking.run { [self] in
+            try updateConfig(name) { config, requests in
                 let outcome = try VMConfigurator().configure(
                     config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon,
                     addForwards: addForwards, removeForwardHostPorts: removeForwards, requireChange: requireChange)
                 config = outcome.config
-                if outcome.grewQEMUDisk { PendingGuestWork.mark(.partitionResize, in: config.directory) }
+                if outcome.grewQEMUDisk { requests.insert(.diskGrew) }
             }
         }
     }
@@ -552,24 +553,11 @@ public actor Dispatcher {
         let current = try home.loadConfig(name)
         if let refusal = engine(current).refusal(.dns, vm: name) { throw refusal }
         let canonical = servers.isEmpty ? [] : try VMConfig.parseDNS(servers, allowAuto: false)
-        let home = home
-        _ = try await Blocking.run {
-            try home.update(name) { config in
-                config.dns = canonical.isEmpty ? nil : canonical
-                if canonical.isEmpty {
-                    PendingGuestWork.mark(.dnsReset, in: config.directory)
-                } else {
-                    PendingGuestWork.clear(.dnsReset, in: config.directory)
-                }
-            }
+        let (before, after) = try await Blocking.run { [self] in
+            try updateConfig(name, requests: [.dnsAgain]) { $0.dns = canonical.isEmpty ? nil : canonical }
         }
-        if let agent = agents[name], await agent.isReady {
-            if let problem = await agent.reconcile(.dns) {
-                throw RPCError(code: RPCError.failed, message: "saved, but \(problem); the next Guest Service session retries")
-            }
-            return Results.DNS(vm: name, servers: canonical, applied: true)
-        }
-        return Results.DNS(vm: name, servers: canonical, applied: false)
+        let applied = try await guestFollows([(name, before, after)], requests: [.dnsAgain])
+        return Results.DNS(vm: name, servers: canonical, applied: applied)
     }
 
     private func configureSSH(_ name: String, port requestedPort: Int?) async throws -> Results.SSH {
@@ -585,25 +573,16 @@ public actor Dispatcher {
         if let clash = current.portForwards.first(where: { $0.host == port }) {
             throw ProvisionError("host port \(port) is already forwarded to guest port \(clash.guest) on VM \(name); pick another --ssh-port or remove the forward first")
         }
-        let home = home
-        try await Blocking.run {
+        let (before, after) = try await Blocking.run { [self] in
             _ = try WindowsProvisioner.ensureSSHKey(in: current.directory, vmName: name)
-            try home.update(name) { config in
-                config.sshPort = port
-                PendingGuestWork.mark(.sshSetup, in: config.directory)
-            }
+            return try updateConfig(name, requests: [.sshAgain]) { $0.sshPort = port }
         }
         let runningMachine = machines[name]
         let isRunning = if let runningMachine { await runningMachine.isRunning } else { false }
         let restartRequired = isRunning && runningMachine?.config.sshPort != port
         let keyPath = WindowsProvisioner.privateKeyPath(current.directory)
-        if let agent = agents[name], await agent.isReady {
-            if let problem = await agent.reconcile(.ssh) {
-                throw RPCError(code: RPCError.failed, message: "saved SSH port \(port), but \(problem); the next Guest Service session retries")
-            }
-            return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: true, restartRequired: restartRequired)
-        }
-        return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: false, restartRequired: restartRequired)
+        let applied = try await guestFollows([(name, before, after)], requests: [.sshAgain], lead: "saved SSH port \(port)")
+        return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: applied, restartRequired: restartRequired)
     }
 
     /// The display of `config`'s VM (`VMDisplay`), as saved and as it runs now.
@@ -867,14 +846,15 @@ public actor Dispatcher {
                 DaemonLog.write("\(name): cannot unplug the install drives, they go at the next start: \(error)")
             }
         }
-        do { try home.update(name) { config in if config.install != nil { config = config.finishingInstall() } } } catch {
+        let finished: VMConfig
+        do { finished = try home.update(name) { config in if config.install != nil { config = config.finishingInstall() } } } catch {
             DaemonLog.write("\(name): cannot record the finished install: \(error)")
             return
         }
         deleteSecretDrives(config)
         // The session's pass skipped the Windows setup (the password that must not expire among it) while installing:
         // run it now rather than at the next start or daemon reload, which may be weeks away.
-        await agents[name]?.reconcileAfterInstall()
+        _ = try? await guestFollows([(name, config, finished)])
     }
 
     func finishInstallForTesting(_ name: String) async { await finishInstall(name) }
@@ -1134,14 +1114,20 @@ public actor Dispatcher {
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
     /// re-reads vm.json for every connection, so this applies to the next one.
     private func editEgress(_ name: String, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void) async throws -> Results.Egress {
+        Self.egressResult(name, try await changeEgress(name, change).after)
+    }
+
+    /// `editEgress`, answering with the VM's vm.json before and after, for `guestFollows`.
+    private func changeEgress(
+        _ name: String, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
+    ) async throws -> (before: VMConfig, after: VMConfig) {
         try await exclusive(name) {
             _ = try await self.isolatedConfig(name)
-            let config = try self.home.update(name) { config in
+            return try self.updateConfig(name) { config in
                 var egress = config.egress ?? .init()
                 try change(&egress)
                 config.egress = egress
             }
-            return Self.egressResult(name, config)
         }
     }
 
@@ -1173,7 +1159,7 @@ public actor Dispatcher {
             }
             try await secrets.set(profile.secretName(vm: name, secret.name), hosts: secret.hosts, value: value)
         }
-        _ = try await editEgress(name) { egress in
+        let (before, after) = try await changeEgress(name) { egress in
             var subscribed = egress.subscriptions ?? []
             if !subscribed.contains(harness) { subscribed.append(harness) }
             egress.subscriptions = subscribed
@@ -1182,10 +1168,7 @@ public actor Dispatcher {
             for n in names where !granted.contains(n) { granted.append(n) }
             egress.secrets = granted
         }
-        try await resyncSecrets([name])
-        if let agent = agents[name], let problem = await agent.reconcile(.harnessMode, force: true) {
-            throw RPCError(code: RPCError.failed, message: "signed in on the Mac, but \(problem); the next Guest Service session retries")
-        }
+        try await guestFollows([(name, before, after)], requests: [.harnessSignIn, .secretValues], lead: "signed in on the Mac")
         let defined = Set(try await secrets.list().map(\.name))
         return .init(vm: name, harness: harness, command: sub.signIn, missing: names.filter { !defined.contains($0) })
     }
@@ -1202,7 +1185,7 @@ public actor Dispatcher {
         let others = (try home.loadConfig(name).harnesses ?? []).filter { $0 != harness }.compactMap { h in harnessProfiles.first { $0.name == h } }
         let subscribedOthers = Set(try home.loadConfig(name).egress?.subscriptions ?? [])
         let needed = Set(others.flatMap { p in p.runtime + (subscribedOthers.contains(p.name) ? p.subscription?.runtime ?? [] : []) } + profile.runtime)
-        _ = try await editEgress(name) { egress in
+        let (before, after) = try await changeEgress(name) { egress in
             egress.subscriptions = egress.subscriptions?.filter { $0 != harness }
             if egress.subscriptions?.isEmpty == true { egress.subscriptions = nil }
             egress.allow.removeAll { sub.runtime.contains($0) && !needed.contains($0) }
@@ -1210,10 +1193,7 @@ public actor Dispatcher {
             if egress.secrets?.isEmpty == true { egress.secrets = nil }
         }
         for n in names { _ = try await secrets.remove(n) }
-        try await resyncSecrets([name])
-        if let agent = agents[name], let problem = await agent.reconcile(.harnessMode, force: true) {
-            throw RPCError(code: RPCError.failed, message: "signed out on the Mac, but \(problem); the next Guest Service session retries")
-        }
+        try await guestFollows([(name, before, after)], requests: [.harnessSignIn, .secretValues], lead: "signed out on the Mac")
         return .init(vm: name, harness: harness)
     }
 
@@ -1249,18 +1229,64 @@ public actor Dispatcher {
         }
     }
 
-    /// Brings the `tmpfs` secrets of each running VM in `names` up to date, after a grant, revoke or value change.
-    /// Throws when one could not be delivered, so the caller hears of a revoked value still in a guest.
-    private func resyncSecrets(_ names: [String]) async throws {
+    /// Changes VM `name`'s vm.json with `edit`, which may add requests vm.json does not show, and leaves the pending-work
+    /// markers the change implies (`GuestSettingChange`) while still holding the vm.json lock, so that of two changes in a
+    /// row the later one's markers stay. Answers vm.json before and after, for `guestFollows`.
+    private nonisolated func updateConfig(
+        _ name: String, requests: Set<GuestSettingChange.Request> = [],
+        _ edit: (inout VMConfig, inout Set<GuestSettingChange.Request>) throws -> Void
+    ) throws -> (before: VMConfig, after: VMConfig) {
+        var before: VMConfig?
+        let after = try home.update(name) { config in
+            before = config
+            var requests = requests
+            try edit(&config, &requests)
+            GuestSettingChange.derive(from: before ?? config, to: config, requests: requests).writeMarkers(in: config.directory)
+        }
+        return (before ?? after, after)
+    }
+
+    private nonisolated func updateConfig(
+        _ name: String, requests: Set<GuestSettingChange.Request> = [], _ edit: (inout VMConfig) throws -> Void
+    ) throws -> (before: VMConfig, after: VMConfig) {
+        try updateConfig(name, requests: requests) { config, _ in try edit(&config) }
+    }
+
+    /// Brings each VM's guest in line with a change to it (`GuestSettingChange`, from its vm.json before and after, and
+    /// `requests`; `updateConfig` left its pending-work markers): applies the affected guest settings now where the
+    /// Guest Service runs, the Windows setup only where it answers. Throws `<lead>, but <problems>; the next Guest Service session retries`
+    /// when one did not apply, so the caller hears of a revoked value still in a guest. Returns whether every guest had a
+    /// session to apply them in.
+    @discardableResult
+    private func guestFollows(
+        _ changes: [(name: String, before: VMConfig, after: VMConfig)], requests: Set<GuestSettingChange.Request> = [],
+        lead: String = "saved"
+    ) async throws -> Bool {
         var problems: [String] = []
-        for name in names {
-            guard let agent = agents[name] else { continue }
-            if let problem = await agent.reconcile(.tmpfsSecrets) { problems.append("\(name): \(problem)") }
-            if let problem = await agent.reconcile(.gitSignIns) { problems.append("\(name): \(problem)") }
+        var applied = true, tmpfs = false
+        for (name, before, after) in changes {
+            let change = GuestSettingChange.derive(from: before, to: after, requests: requests)
+            tmpfs = tmpfs || change.settings.contains(.tmpfsSecrets)
+            guard let agent = agents[name] else {
+                applied = false
+                continue
+            }
+            let ready = await agent.isReady
+            if !ready { applied = false }
+            if change.sessionPass { await agent.reconcileSession() }
+            for setting in change.settings where ready || !GuestSettingChange.waitsForAnsweringGuest.contains(setting) {
+                if let problem = await agent.reconcile(setting, force: setting == .harnessMode && requests.contains(.harnessSignIn)) {
+                    problems.append("\(name): \(problem)")
+                }
+            }
         }
         guard problems.isEmpty else {
-            throw RPCError(code: RPCError.failed, message: "saved, but \(problems.joined(separator: "; ")); the next Guest Service session retries, or stop the VM to clear its tmpfs")
+            throw RPCError(
+                code: RPCError.failed,
+                message: "\(lead), but \(problems.joined(separator: "; ")); the next Guest Service session retries"
+                    + (tmpfs ? ", or stop the VM to clear its tmpfs" : ""))
         }
+        return applied
     }
 
     private func secretGrants(_ name: String) async throws -> Results.SecretGrants {
