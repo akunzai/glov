@@ -82,6 +82,8 @@ public actor VMGuestService {
 
     let config: VMConfig
     let channel: GuestChannel
+    /// Every request to the Guest Service goes through this, not through `channel` (which keeps the session and its events).
+    let client: GuestServiceClient
     private var jobs: [String: Job] = [:]
     private var running: [Int: Job] = [:]
     private var finishedOrder: [String] = []
@@ -137,6 +139,7 @@ public actor VMGuestService {
         self.guestServiceDirectory = guestServiceDirectory
         self.config = config
         self.channel = channel
+        client = GuestServiceClient(vm: config.name, channel: channel)
         // Log files outlive the daemon; never reuse a job id whose log is still on disk. Those of an earlier daemon
         // count as finished jobs: the newest are kept within `maxFinishedJobs`, and later jobs push them out in turn.
         let existing = (try? FileManager.default.contentsOfDirectory(atPath: config.jobsDirectory)) ?? []
@@ -207,7 +210,7 @@ public actor VMGuestService {
 
     func syncGuestClock() async {
         let millis = Int(clock.date.timeIntervalSince1970 * 1000)
-        do { _ = try await channel.request("time.sync", ["unixMillis": .int(millis)]) } catch {
+        do { _ = try await client.timeSync(unixMillis: millis) } catch {
             DaemonLog.write("time.sync failed for \(config.name): \(error)")
             // A session event handled late (after guestRestored reset the channel) sends this while the channel
             // reconnects; leave the clock to the next session rather than drop it.
@@ -227,23 +230,18 @@ public actor VMGuestService {
 
     /// Whether `path` exists in the guest; false too when the Guest Service cannot answer.
     func guestFileExists(_ path: String) async -> Bool {
-        guard let r = try? await channel.request("file.stat", ["path": .string(path)]) else { return false }
-        return r["exists"] == .bool(true)
+        (try? await client.fileStat(path))?.exists == true
     }
 
     /// Reads up to the last `maxBytes` of `path` from the guest; nil when missing, a directory, or unreadable.
     func guestFileTail(_ path: String, maxBytes: Int = 8192) async -> String? {
-        guard let stat = try? await channel.request("file.stat", ["path": .string(path)]),
-              stat["exists"] == .bool(true), stat["isDir"] != .bool(true),
-              case .int(let size)? = stat["size"]
-        else { return nil }
+        guard let stat = try? await client.fileStat(path), stat.exists, !stat.isDir else { return nil }
+        let size = stat.size
         if size <= 0 { return "" }
         let length = min(size, maxBytes, 524_288)
         let offset = size - length
-        guard let r = try? await channel.request("file.read", ["path": .string(path), "offset": .int(offset), "length": .int(length)]),
-              case .string(let b64)? = r["data"], let data = Data(base64Encoded: b64)
-        else { return nil }
-        return WindowsInstall.decodeGuestText(data, dropPartialFirstLine: offset > 0)
+        guard let chunk = try? await client.fileRead(path, offset: offset, length: length) else { return nil }
+        return WindowsInstall.decodeGuestText(chunk.data, dropPartialFirstLine: offset > 0)
     }
 
     public func status() async -> Results.GuestServiceStatus {
@@ -266,10 +264,7 @@ public actor VMGuestService {
         let status = await status()
         guard status.state == "ready" else { return (nil, "Guest Service \(status.state)" + (status.problem.map { ": " + $0 } ?? "")) }
         do {
-            let r = try await channel.request("guest.stats", timeout: .seconds(5), cancellable: true)
-            return (try r.decode(Results.GuestStats.self), nil)
-        } catch GuestServiceError.remote(let code, _) where code == RPCError.methodNotFound {
-            return (nil, "Guest Service \(status.version ?? "") has no guest.stats; update it with 'glov vm guest update \(config.name)'")
+            return (try await client.guestStats(), nil)
         } catch {
             return (nil, "\(error)")
         }
@@ -411,7 +406,7 @@ public actor VMGuestService {
     let clock: any GlovClock
 
     /// Asks a Windows Guest Service to restart the guest; it answers before the guest goes down.
-    func requestReboot() async throws { _ = try await channel.request("power.reboot") }
+    func requestReboot() async throws { try await client.powerReboot() }
 
     // MARK: share mounts
 
@@ -555,15 +550,11 @@ public actor VMGuestService {
     private func startJob(_ p: Params.Exec, maintenance: Bool = false) async throws -> Job {
         guard !isUpdating || maintenance else { throw GuestServiceUpdateError("Guest Service update in progress; retry after it finishes") }
         guard !p.argv.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "argv must not be empty") }
-        var params: [String: JSONValue] = ["argv": .array(p.argv.map { .string($0) }), "stdin": .bool(p.stdin != nil)]
-        if let cwd = p.cwd { params["cwd"] = .string(cwd) }
-        if let env = p.env { params["env"] = .object(env.mapValues { .string($0) }) }
-        if let user = p.as { params["as"] = .string(user) }
+        let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: p.env, as: p.as)
 
         startsInFlight += 1
         defer { startsInFlight -= 1; if startsInFlight == 0 { orphans = [:] } }
-        let result = try await channel.request("exec.start", .object(params))
-        guard case .int(let pid)? = result["pid"] else { throw GuestServiceError.protocolViolation("exec.start returned no pid") }
+        let pid = try await client.execStart(start)
 
         try FileManager.default.createDirectory(atPath: config.jobsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let id = maintenance ? "maintenance-" + UUID().uuidString : "j\(nextJob)"
@@ -575,9 +566,8 @@ public actor VMGuestService {
         for event in orphans.removeValue(forKey: pid) ?? [] { handleJobEvent(event) }
 
         if let text = p.stdin {
-            let data = JSONValue.object(["pid": .int(pid), "data": .string(Data(text.utf8).base64EncodedString()), "eof": true])
-            do { _ = try await channel.request("exec.stdin", data) } catch {
-                _ = try? await channel.request("exec.kill", ["pid": .int(pid)])
+            do { try await client.execStdin(pid: pid, data: Data(text.utf8), eof: true) } catch {
+                try? await client.execKill(pid: pid)
                 throw error
             }
         }
@@ -621,6 +611,6 @@ public actor VMGuestService {
         let job = try job(p.jobId)
         if job.lost { throw RPCError(code: RPCError.failed, message: "job \(job.id) was lost when the Guest Service reconnected; it may still run in the guest, so kill it by name with exec") }
         if let code = job.code { throw RPCError(code: RPCError.failed, message: "job \(job.id) already exited with code \(code)") }
-        _ = try await channel.request("exec.kill", ["pid": .int(job.pid)])
+        try await client.execKill(pid: job.pid)
     }
 }
