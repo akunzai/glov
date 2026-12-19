@@ -101,18 +101,8 @@ struct VMDisplay {
     /// `display.set`: asks a Windows guest for a `width` x `height` screen; it switches to that mode when its driver has
     /// it, else to the largest that fits, and answers with the mode.
     private func setSize(width: Int, height: Int, in guest: VMGuestService) async throws -> Results.ScreenFit {
-        let r: JSONValue
-        do {
-            r = try await guest.channel.request("display.set", ["width": .int(width), "height": .int(height)])
-        } catch GuestServiceError.remote(let code, _) where code == RPCError.methodNotFound {
-            throw RPCError(
-                code: RPCError.failed,
-                message: "VM \(name)'s Guest Service cannot set the screen size: update it with glov vm guest update \(name)")
-        }
-        guard case .int(let w)? = r["width"], case .int(let h)? = r["height"] else {
-            throw GuestServiceError.protocolViolation("display.set answered without a width and height")
-        }
-        return .init(width: w, height: h)
+        let size = try await guest.client.displaySet(width: width, height: height)
+        return .init(width: size.width, height: size.height)
     }
 
     /// Puts viogpudo (`files`, by name) into a Windows guest's driver store, so a virtio-gpu device gets its driver as

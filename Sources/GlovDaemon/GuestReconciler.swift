@@ -63,6 +63,7 @@ public actor GuestReconciler {
 
     public struct GuestOps: Sendable {
         public var sessionInfo: @Sendable () async -> GuestInfo?
+        /// Sends a request to the Guest Service; `client` is the only caller.
         public var request: @Sendable (_ method: String, _ params: JSONValue) async throws -> JSONValue
         public var execMaintenance: @Sendable (_ params: Params.Exec) async throws -> Results.ExecRun
         public var writeFile: @Sendable (_ path: String, _ text: String) async throws -> Void
@@ -77,6 +78,12 @@ public actor GuestReconciler {
             self.request = request
             self.execMaintenance = execMaintenance
             self.writeFile = writeFile
+        }
+
+        /// The Guest Service's methods over `request`.
+        func client(vm: String) -> GuestServiceClient {
+            let request = request
+            return GuestServiceClient(vm: vm) { method, params, _, _ in try await request(method, params ?? [:]) }
         }
     }
 
@@ -327,14 +334,10 @@ public actor GuestReconciler {
         guard let source = desired.tmpfsSecrets, let list = await source() else { return nil }
         guard let info = await ops.sessionInfo(), info.os == "linux" else { return nil }
         guard !Task.isCancelled else { return nil }
-        let params: JSONValue = .object([
-            "owner": .string(CloudInitSeed.user),
-            "secrets": .array(list.map { .object(["name": .string($0.name), "data": .string(Data($0.value.utf8).base64EncodedString())]) }),
-        ])
         // Before the request: a guest whose answer is lost may have written them all the same.
         if !list.isEmpty { secretsBoot = info.bootId }
         do {
-            _ = try await ops.request("secrets.sync", params)
+            try await ops.client(vm: vmName).secretsSync(owner: CloudInitSeed.user, secrets: list)
             DaemonLog.write("\(vmName): tmpfs secrets now \(list.isEmpty ? "none" : list.map(\.name).joined(separator: ", "))")
             return nil
         } catch {
@@ -555,12 +558,11 @@ public actor GuestReconciler {
 
     /// A guest text file, nil when it does not exist. Harness settings are small: one read.
     private func readGuestText(_ path: String) async throws -> String? {
-        let stat = try await ops.request("file.stat", ["path": .string(path)])
-        guard stat["exists"] == .bool(true) else { return nil }
-        let r = try await ops.request("file.read", ["path": .string(path), "offset": .int(0), "length": .int(524_288)])
-        guard case .string(let b64)? = r["data"], let data = Data(base64Encoded: b64) else { throw GuestServiceError.protocolViolation("file.read returned no data") }
-        guard r["eof"] == .bool(true) || data.count < 524_288 else { throw RPCError(code: RPCError.failed, message: "\(path) is too large") }
-        return String(decoding: data, as: UTF8.self)
+        let guest = ops.client(vm: vmName)
+        guard try await guest.fileStat(path).exists else { return nil }
+        let chunk = try await guest.fileRead(path, offset: 0, length: 524_288)
+        guard chunk.eof || chunk.data.count < 524_288 else { throw RPCError(code: RPCError.failed, message: "\(path) is too large") }
+        return String(decoding: chunk.data, as: UTF8.self)
     }
 
     /// Replaces a guest file whole, written by `as` ("system" or "user") so a user's file stays the user's.

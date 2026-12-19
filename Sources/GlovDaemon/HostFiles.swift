@@ -58,30 +58,13 @@ extension VMGuestService {
         return base.hasSuffix(sep) || base.hasSuffix("/") ? base + name : base + sep + name
     }
 
-    private func notFound(_ error: any Error) -> Bool {
-        if case GuestServiceError.remote(let code, _) = error { return code == 2 }
-        return false
-    }
-
-    private func stat(_ path: String) async throws -> (exists: Bool, isDir: Bool, size: Int) {
-        do {
-            let r = try await channel.request("file.stat", ["path": .string(path)])
-            guard case .bool(true)? = r["exists"] else { return (false, false, 0) }
-            var size = 0
-            if case .int(let n)? = r["size"] { size = n }
-            return (true, r["isDir"] == .bool(true), size)
-        } catch { if notFound(error) { return (false, false, 0) }; throw error }
-    }
 
     private func readChunk(_ path: String, offset: Int) async throws -> (Data, eof: Bool) {
         var retried = false
         while true {
             do {
-                let r = try await channel.request("file.read", ["path": .string(path), "offset": .int(offset), "length": .int(Self.chunk)], timeout: fileReadTimeout)
-                guard case .string(let b64)? = r["data"], let data = Data(base64Encoded: b64) else {
-                    throw GuestServiceError.protocolViolation("file.read returned no data")
-                }
-                return (data, r["eof"] == .bool(true) || data.isEmpty)
+                let chunk = try await client.fileRead(path, offset: offset, length: Self.chunk, timeout: fileReadTimeout)
+                return (chunk.data, chunk.eof)
             } catch {
                 // Reads are safe to repeat at the same offset; never retry a write whose reply was lost.
                 if case GuestServiceError.timeout = error, !retried {
@@ -94,16 +77,14 @@ extension VMGuestService {
     }
 
     private func writeChunk(_ path: String, offset: Int, _ data: Data) async throws {
-        var params: [String: JSONValue] = ["path": .string(path), "offset": .int(offset), "data": .string(data.base64EncodedString())]
-        if offset == 0 { params["truncate"] = true; params["mkdirs"] = true }
-        _ = try await channel.request("file.write", .object(params))
+        try await client.fileWrite(path, offset: offset, data: data, truncate: offset == 0, mkdirs: offset == 0)
     }
 
     // MARK: text files
 
     func fileRead(_ p: Params.FileRead) async throws -> Results.FileRead {
         let limit = min(p.maxBytes ?? Self.maxReadFile, Self.maxReadFile)
-        let info = try await stat(p.path)
+        let info = try await client.fileStat(p.path)
         guard info.exists else { throw RPCError(code: RPCError.failed, message: "no such file in the guest: \(p.path)") }
         guard !info.isDir else { throw RPCError(code: RPCError.failed, message: "\(p.path) is a directory in the guest; use copy_from_vm for directories") }
         guard info.size <= limit else {
@@ -180,7 +161,7 @@ extension VMGuestService {
     func copyFromVM(_ p: Params.CopyFromVM, current: VMConfig) async throws -> Results.Copy {
         let policy = HostPathPolicy(current, hostWrites: true)
         var dest = try policy.resolve(p.hostPath)
-        let source = try await stat(p.guestPath)
+        let source = try await client.fileStat(p.guestPath)
         guard source.exists else { throw RPCError(code: RPCError.failed, message: "no such path in the guest: \(p.guestPath)") }
         var summary = Results.Copy(files: 0, bytes: 0, skipped: [])
         let fm = FileManager.default
@@ -219,16 +200,14 @@ extension VMGuestService {
         func fetchTree(_ guest: String, _ host: String, depth: Int) async throws {
             guard depth <= Self.maxDepth else { throw RPCError(code: RPCError.failed, message: "directory tree deeper than \(Self.maxDepth) levels at \(guest)") }
             try fm.createDirectory(atPath: try policy.resolve(host), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let listing = try await channel.request("file.list", ["path": .string(guest)])
-            guard case .array(let entries)? = listing["entries"] else { throw GuestServiceError.protocolViolation("file.list returned no entries") }
-            for entry in entries {
-                guard case .string(let name)? = entry["name"] else { continue }
+            for entry in try await client.fileList(guest) {
+                let name = entry.name
                 // The names come from the guest: one that is a path would write outside the destination.
                 guard !name.isEmpty, name != ".", name != "..", !name.contains(where: { "/\\:\0".contains($0) }) else {
                     summary.skipped.append(guest + ": " + String(reflecting: name))
                     continue
                 }
-                if entry["isDir"] == .bool(true) {
+                if entry.isDir {
                     try await fetchTree(await join(guest, name), host + "/" + name, depth: depth + 1)
                 } else {
                     try await fetch(await join(guest, name), host + "/" + name)

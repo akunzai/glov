@@ -44,14 +44,9 @@ extension VMGuestService {
             var p = Results.SyncProgress(
                 share: s.label, stage: s.stage, seconds: (clock.now - s.started) / .seconds(1), sentBytes: s.sentBytes, totalBytes: s.totalBytes)
             if s.stage == "guest listing" || s.stage == "applying",
-                let r = try? await channel.request("sync.status", ["id": .string(name)], timeout: .seconds(5), cancellable: true),
-                r["busy"] == .bool(true)
+                let r = try? await client.syncStatus(share: name), r.busy
             {
-                func int(_ k: String) -> Int { if case .int(let n)? = r[k] { n } else { 0 } }
-                func str(_ k: String) -> String { if case .string(let v)? = r[k] { v } else { "" } }
-                var seconds = 0.0
-                if case .double(let d)? = r["seconds"] { seconds = d } else if case .int(let n)? = r["seconds"] { seconds = Double(n) }
-                p.guest = .init(phase: str("phase"), path: str("path"), files: int("files"), bytes: int("bytes"), seconds: seconds)
+                p.guest = .init(phase: r.phase, path: r.path, files: r.files, bytes: r.bytes, seconds: r.seconds)
             }
             list.append(p)
         }
@@ -81,7 +76,7 @@ extension VMGuestService {
     /// Tells the guest to stop the share's listing or batch. Awaited, in a task of its own (the caller's is cancelled),
     /// so that the cancel reaches the guest before the next sync's first call. An older Guest Service does not know it.
     private func stopGuestSync(_ share: VMConfig.Share) async {
-        await Task { _ = try? await channel.request("sync.cancel", ["id": .string(share.name)], timeout: .seconds(5)) }.value
+        await Task { try? await client.syncCancel(share: share.name) }.value
     }
 
     private func log(_ message: String) { DaemonLog.write("\(config.name): \(message)") }
@@ -125,10 +120,10 @@ extension VMGuestService {
             SyncPlan(hostFiles: host.files, hostDirs: host.dirs, guestFiles: guestFiles, guestDirs: guestDirs, excludes: excludes, untouched: host.skipped)
         }
 
-        var ops: [JSONValue] = [["op": "mkdir", "path": .string(subdir)]]
-        ops += plan.deletes.map { ["op": "delete", "path": .string($0)] }
-        ops += plan.rmdirs.map { ["op": "rmdir", "path": .string($0)] }
-        ops += plan.mkdirs.map { ["op": "mkdir", "path": .string($0)] }
+        var ops: [GuestServiceClient.SyncOp] = [.mkdir(subdir)]
+        ops += plan.deletes.map { .delete($0) }
+        ops += plan.rmdirs.map { .rmdir($0) }
+        ops += plan.mkdirs.map { .mkdir($0) }
         var failures: [SyncFailure] = []
         syncProgress[share.name]?.stage = "applying"
         syncProgress[share.name]?.totalBytes = plan.writes.reduce(0) { $0 + (host.files[$1]?.size ?? 0) }
@@ -169,60 +164,48 @@ extension VMGuestService {
     }
 
     private func guestManifest(_ share: VMConfig.Share, subdir: String, excludes: ShareExcludes, verify: Bool) async throws -> GuestTree {
-        var params: [String: JSONValue] = [
-            "id": .string(share.name), "root": .string(share.guestPath), "subdir": .string(subdir), "verify": .bool(verify),
-            "exclude": try JSONValue(encoding: excludes.rules),
-        ]
+        var params = GuestServiceClient.SyncManifest(
+            id: share.name, root: share.guestPath, subdir: subdir, verify: verify, exclude: excludes.rules, offset: 0)
         var tree = GuestTree()
         var received = 0
         while true {
-            params["offset"] = .int(received)
+            params.offset = received
             // The first page walks and hashes the guest tree; the Guest Service answers heartbeats meanwhile, and sync.status
             // tells a long walk from a stuck one.
             let timeout: Duration = .seconds(received == 0 ? 3600 : 60)
-            let request: @Sendable () async throws -> JSONValue = { [params] in
-                try await self.syncRequest("sync.manifest", .object(params), timeout: timeout)
+            let request: @Sendable () async throws -> GuestServiceClient.SyncManifestPage = { [client, params] in
+                try await client.syncManifest(params, timeout: timeout)
             }
-            let page: JSONValue = try await received == 0 ? watchingProgress(share, request) : request()
-            guard case .array(let entries)? = page["entries"], case .int(let total)? = page["total"] else {
-                throw GuestServiceError.protocolViolation("sync.manifest returned no entries")
-            }
-            if received == 0, case .int(let n)? = page["hashed"] { tree.hashed = n }
-            for e in entries {
-                guard case .string(let path)? = e["path"] else { continue }
-                if e["dir"] == .bool(true) {
-                    tree.dirs.insert(path)
+            let page = try await received == 0 ? watchingProgress(share, request) : request()
+            if received == 0 { tree.hashed = page.hashed }
+            for e in page.entries {
+                if e.dir {
+                    tree.dirs.insert(e.path)
                 } else {
-                    var hash = ""
-                    if case .string(let h)? = e["hash"] { hash = h }
-                    var size = 0
-                    if case .int(let n)? = e["size"] { size = n }
-                    tree.files[path] = .init(size: size, hash: hash, modified: e["modified"] == .bool(true))
+                    tree.files[e.path] = .init(size: e.size, hash: e.hash, modified: e.modified)
                 }
             }
-            received += entries.count
-            if received >= total || entries.isEmpty { return tree }
+            received += page.entries.count
+            if received >= page.total || page.entries.isEmpty { return tree }
         }
     }
 
     typealias SyncFailure = (path: String, message: String, locked: Bool, denied: Bool)
 
     private struct Batch {
-        var ops: [JSONValue] = []
+        var ops: [GuestServiceClient.SyncOp] = []
         var size = 0
     }
 
     /// Sends `ops`, then each of `writes` (path and host hash) streamed from the host folder, in `sync.apply` calls of at
     /// most `applyBudget` bytes; the last one commits the guest manifest. Returns the bytes sent.
     private func apply(
-        _ share: VMConfig.Share, hostRoot: String, ops: [JSONValue], writes: [(path: String, hash: String)], failures: inout [SyncFailure]
+        _ share: VMConfig.Share, hostRoot: String, ops: [GuestServiceClient.SyncOp], writes: [(path: String, hash: String)], failures: inout [SyncFailure]
     ) async throws -> Int {
         var batch = Batch()
         var sent = 0
         for op in ops {
-            var cost = 64
-            if case .string(let p)? = op["path"] { cost += p.utf8.count }
-            try await add(op, cost: cost, to: &batch, share, &failures)
+            try await add(op, cost: 64 + op.path.utf8.count, to: &batch, share, &failures)
         }
         for w in writes {
             // Opened without following links: a file swapped for a symbolic link since the scan is refused.
@@ -240,12 +223,8 @@ extension VMGuestService {
                 let data = try await Blocking.run { try handle.read(upToCount: want) ?? Data() }
                 // A short read is the end; a file that ends on a chunk boundary gets an empty last op.
                 let end = data.count < want
-                var op: [String: JSONValue] = ["op": "write", "path": .string(w.path), "offset": .int(offset), "data": .string(data.base64EncodedString())]
-                if end {
-                    op["end"] = true
-                    op["hash"] = .string(w.hash)
-                }
-                try await add(.object(op), cost: 200 + w.path.utf8.count + (data.count + 2) / 3 * 4, to: &batch, share, &failures)
+                let op = GuestServiceClient.SyncOp.write(w.path, offset: offset, data: data, end: end, hash: w.hash)
+                try await add(op, cost: 200 + w.path.utf8.count + (data.count + 2) / 3 * 4, to: &batch, share, &failures)
                 offset += data.count
                 sent += data.count
                 syncProgress[share.name]?.sentBytes = sent
@@ -256,7 +235,7 @@ extension VMGuestService {
         return sent
     }
 
-    private func add(_ op: JSONValue, cost: Int, to batch: inout Batch, _ share: VMConfig.Share, _ failures: inout [SyncFailure]) async throws {
+    private func add(_ op: GuestServiceClient.SyncOp, cost: Int, to batch: inout Batch, _ share: VMConfig.Share, _ failures: inout [SyncFailure]) async throws {
         if !batch.ops.isEmpty && (batch.size + cost > Self.applyBudget || batch.ops.count >= Self.applyMaxOps) {
             try await flush(&batch, share, commit: false, &failures)
         }
@@ -265,15 +244,10 @@ extension VMGuestService {
     }
 
     private func flush(_ batch: inout Batch, _ share: VMConfig.Share, commit: Bool, _ failures: inout [SyncFailure]) async throws {
-        let params: JSONValue = ["id": .string(share.name), "root": .string(share.guestPath), "ops": .array(batch.ops), "commit": .bool(commit)]
+        let ops = batch.ops
         batch = Batch()
-        let r = try await syncRequest("sync.apply", params, timeout: .seconds(120))
-        guard case .array(let list)? = r["failures"] else { return }
-        for f in list {
-            guard case .string(let path)? = f["path"] else { continue }
-            var message = ""
-            if case .string(let m)? = f["message"] { message = m }
-            failures.append((path, message, f["locked"] == .bool(true), f["denied"] == .bool(true)))
+        for f in try await client.syncApply(share: share.name, root: share.guestPath, ops: ops, commit: commit) {
+            failures.append((f.path, f.message, f.locked, f.denied))
         }
     }
 
@@ -281,20 +255,20 @@ extension VMGuestService {
     /// `SyncStalled`, naming the file it is on, once nothing moved for `syncWatch.stall`, or as soon as the guest says
     /// three times in a row that it is idle while the answer is still missing: the request or its answer was lost on the way
     ///. An older Guest Service has no sync.status: then the request just runs to its timeout.
-    private func watchingProgress(_ share: VMConfig.Share, _ request: @escaping @Sendable () async throws -> JSONValue) async throws -> JSONValue {
+    private func watchingProgress<Page: Sendable>(_ share: VMConfig.Share, _ request: @escaping @Sendable () async throws -> Page) async throws -> Page {
         let watch = syncWatch
-        return try await withThrowingTaskGroup(of: JSONValue?.self) { group in
+        return try await withThrowingTaskGroup(of: Page?.self) { group in
             group.addTask { try await request() }
-            group.addTask { [channel, clock = watch.clock, name = config.name] in
-                var last: JSONValue?
+            group.addTask { [client, clock = watch.clock, name = config.name] in
+                var last: [String]?
                 var since = clock.now
                 var idlePolls = 0
                 while true {
                     try await clock.sleep(for: watch.interval)
-                    let status: JSONValue
+                    let status: GuestServiceClient.SyncStatus
                     do {
-                        status = try await channel.request("sync.status", ["id": .string(share.name)], timeout: .seconds(5), cancellable: true)
-                    } catch GuestServiceError.remote(let code, _) where code == RPCError.methodNotFound {
+                        status = try await client.syncStatus(share: share.name)
+                    } catch is GuestServiceTooOld {
                         return nil
                     } catch is CancellationError {
                         throw CancellationError()
@@ -303,20 +277,18 @@ extension VMGuestService {
                     }
                     // The guest ends its progress before it sends the answer, and a request slow to arrive finds it idle too:
                     // three polls in a row leave both, and a wait for an earlier call's lock (10 s), time to end.
-                    idlePolls = status["busy"] == .bool(false) ? idlePolls + 1 : 0
+                    idlePolls = status.busy ? 0 : idlePolls + 1
                     if idlePolls >= 3 {
                         throw SyncStalled(description: "the guest is not listing, yet its listing never reached the host; "
                             + "sync again, and if this repeats, run glov vm reboot \(name)")
                     }
-                    let moved: JSONValue = ["phase": status["phase"] ?? .null, "path": status["path"] ?? .null, "files": status["files"] ?? .null, "bytes": status["bytes"] ?? .null]
+                    let moved = [status.phase, status.path, String(status.files), String(status.bytes)]
                     if moved != last {
                         last = moved
                         since = clock.now
                     } else if clock.now - since >= watch.stall {
-                        var path = ""
-                        if case .string(let p)? = status["path"] { path = p }
-                        throw SyncStalled(description: status["busy"] == .bool(true) && !path.isEmpty
-                            ? "the guest made no progress for \(watch.stall) reading \(path) (another program may hold it)"
+                        throw SyncStalled(description: status.busy && !status.path.isEmpty
+                            ? "the guest made no progress for \(watch.stall) reading \(status.path) (another program may hold it)"
                             : "the guest made no progress for \(watch.stall)")
                     }
                 }
@@ -326,14 +298,6 @@ extension VMGuestService {
                 if let page = result { return page }
             }
             throw CancellationError()
-        }
-    }
-
-    private func syncRequest(_ method: String, _ params: JSONValue, timeout: Duration) async throws -> JSONValue {
-        do { return try await channel.request(method, params, timeout: timeout, cancellable: true) } catch GuestServiceError.remote(let code, _) where code == RPCError.methodNotFound {
-            throw RPCError(
-                code: RPCError.failed,
-                message: "the Guest Service of VM \(config.name) is too old for share sync (no \(method)): update glov-guest in the guest")
         }
     }
 }
