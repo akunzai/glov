@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"strings"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -125,15 +124,8 @@ func (d *Daemon) egressEdit(caller string, p api.EgressParams, allow bool) (api.
 		return api.Egress{}, proto.Errorf(proto.CodeInvalidParams, "hosts: name at least one host")
 	}
 	return d.editEgress(caller, p.VM, func(name string, e *store.Egress) error {
-		if p.MCP && !e.MCPEdits {
-			verb := "remove"
-			if allow {
-				verb = "allow"
-			}
-			return fmt.Errorf("VM %s does not let MCP clients change its egress allowlist: ask the user to run glov egress %s %s ..., or to opt in with glov egress mcp %s on", name, verb, name, name)
-		}
-		if p.Private && p.MCP {
-			return fmt.Errorf("MCP clients cannot allow private-network hosts: ask the user to run glov egress allow %s <host> --private", name)
+		if _, err := e.Applying(egress.Edit{Kind: egress.EditAllowlist, Allow: allow, MCP: p.MCP, Private: p.Private}, name, nil); err != nil {
+			return refused(err)
 		}
 		edit := egress.Removing
 		if allow {
@@ -164,21 +156,18 @@ func (d *Daemon) egressEdit(caller string, p api.EgressParams, allow bool) (api.
 // AllowPlainSecrets; restricting forgets that permission.
 func (d *Daemon) egressMode(caller string, p api.EgressModeParams) (api.Egress, error) {
 	res, err := d.editEgress(caller, p.VM, func(name string, e *store.Egress) error {
-		if !p.Open {
-			e.Open, e.PlainSecrets = false, nil
-			return nil
+		var tmpfs []string
+		if p.Open {
+			var err error
+			if tmpfs, err = d.tmpfsOf(caller, name); err != nil {
+				return err
+			}
 		}
-		plain, err := d.tmpfsAmong(caller, name, e.Secrets)
+		next, err := e.Applying(egress.Edit{Kind: egress.EditMode, Open: p.Open, AllowPlainSecrets: p.AllowPlainSecrets}, name, tmpfs)
 		if err != nil {
-			return err
+			return refused(err)
 		}
-		if len(plain) > 0 && !p.AllowPlainSecrets {
-			return plainSecretsRefusal(name, plain, "glov vm configure "+name+" --egress open --allow-plain-secrets")
-		}
-		if len(plain) == 0 {
-			plain = nil
-		}
-		e.Open, e.PlainSecrets = true, plain
+		*e = next
 		return nil
 	})
 	if err != nil {
@@ -187,10 +176,14 @@ func (d *Daemon) egressMode(caller string, p api.EgressModeParams) (api.Egress, 
 	return res, d.resyncSecrets(caller, []string{res.VM})
 }
 
-// plainSecretsRefusal is the error a terminal glov asks about before
-// repeating the call with AllowPlainSecrets.
-func plainSecretsRefusal(name string, plain []string, retry string) error {
-	return proto.Errorf(api.CodePlainSecrets, "VM %s would hold %s as real values in tmpfs while open, and then any host could receive them; if that is acceptable, run %s", name, strings.Join(plain, ", "), retry)
+// refused is err, an egress.EditRefusal as the caller gets it: a plain
+// secrets refusal carries api.CodePlainSecrets, which a terminal glov asks
+// about before repeating the call with AllowPlainSecrets.
+func refused(err error) error {
+	if r, ok := errors.AsType[*egress.EditRefusal](err); ok && r.Code == egress.EditRefusedPlainSecrets {
+		return proto.Errorf(api.CodePlainSecrets, "%s", r.Msg)
+	}
+	return err
 }
 
 func (d *Daemon) egressMCP(caller string, p api.EgressMCPParams) (api.Egress, error) {

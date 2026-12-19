@@ -188,12 +188,7 @@ public actor Dispatcher {
             guard let hosts = p.hosts, !hosts.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "hosts: name at least one host") }
             let allow = method == Method.egressAllow
             return try JSONValue(encoding: try await editEgress(name) { egress in
-                if p.mcp == true, egress.mcpEdits != true {
-                    throw RPCError(code: RPCError.failed, message: "VM \(name) does not let MCP clients change its egress allowlist: ask the user to run glov egress \(allow ? "allow" : "remove") \(name) ..., or to opt in with glov egress mcp \(name) on")
-                }
-                if p.private == true, p.mcp == true {
-                    throw RPCError(code: RPCError.failed, message: "MCP clients cannot allow private-network hosts: ask the user to run glov egress allow \(name) <host> --private")
-                }
+                egress = try Self.applying(egress, .allowlist(allow: allow, mcp: p.mcp == true, private: p.private == true), vm: name, tmpfs: [])
                 egress = try allow ? egress.allowing(hosts, privateNetworks: p.private == true) : egress.removing(hosts)
             })
         case Method.egressMCP:
@@ -204,17 +199,7 @@ public actor Dispatcher {
             let name = try resolve(p.vm)
             let declared = try tmpfsDeclared(home.loadConfig(name))
             let (before, after) = try await changeEgress(name) { egress in
-                if p.open {
-                    let plain = (egress.secrets ?? []).filter(declared.contains)
-                    if !plain.isEmpty, p.allowPlainSecrets != true {
-                        throw Self.plainSecretsRefusal(name, plain, retry: "glov vm configure \(name) --egress open --allow-plain-secrets")
-                    }
-                    egress.open = true
-                    egress.plainSecrets = plain.isEmpty ? nil : plain
-                } else {
-                    egress.open = nil
-                    egress.plainSecrets = nil
-                }
+                egress = try Self.applying(egress, .mode(open: p.open, allowPlainSecrets: p.allowPlainSecrets == true), vm: name, tmpfs: declared)
             }
             try await guestFollows([(name, before, after)])
             return try JSONValue(encoding: Self.egressResult(name, after))
@@ -293,26 +278,8 @@ public actor Dispatcher {
             let grant = method == Method.secretGrant
             let declared = try tmpfsDeclared(home.loadConfig(name))
             let (before, after) = try await changeEgress(name) { egress in
-                var granted = egress.secrets ?? []
-                if grant {
-                    let plain = names.filter(declared.contains)
-                    if egress.open == true, !plain.isEmpty {
-                        guard p.allowPlainSecrets == true else {
-                            throw Self.plainSecretsRefusal(name, plain, retry: "glov secret grant \(name) \(names.joined(separator: " ")) --allow-plain-secrets")
-                        }
-                        var allowed = egress.plainSecrets ?? []
-                        for n in plain where !allowed.contains(n) { allowed.append(n) }
-                        egress.plainSecrets = allowed
-                    }
-                    for n in names where !granted.contains(n) { granted.append(n) }
-                } else {
-                    let missing = names.filter { !granted.contains($0) }
-                    guard missing.isEmpty else {
-                        throw RPCError(code: RPCError.failed, message: "VM \(name) was not granted \(missing.joined(separator: ", "))")
-                    }
-                    granted.removeAll { names.contains($0) }
-                }
-                egress.secrets = granted.isEmpty ? nil : granted
+                let edit: VMConfig.Egress.Edit = grant ? .grant(names: names, allowPlainSecrets: p.allowPlainSecrets == true) : .revoke(names: names)
+                egress = try Self.applying(egress, edit, vm: name, tmpfs: declared)
             }
             try await guestFollows([(name, before, after)])
             return try JSONValue(encoding: try await secretGrants(name))
@@ -1205,13 +1172,12 @@ public actor Dispatcher {
         let declared = tmpfsDeclared(config)
         guard !declared.isEmpty else { return nil }
         let defined = Set((try? await secrets.list().map(\.name)) ?? [])
-        let allowed = config.egress?.open == true ? Set(config.egress?.plainSecrets ?? []) : nil
+        let (deliver, withheld) = config.egress?.tmpfsSecrets(declared) ?? ([], [])
+        for secret in withheld where defined.contains(secret) {
+            DaemonLog.write("\(name): tmpfs secret \(secret) withheld: the VM is open and the owner did not allow it (--allow-plain-secrets)")
+        }
         var out: [(name: String, value: String)] = []
-        for secret in config.egress?.secrets ?? [] where declared.contains(secret) && defined.contains(secret) {
-            if let allowed, !allowed.contains(secret) {
-                DaemonLog.write("\(name): tmpfs secret \(secret) withheld: the VM is open and the owner did not allow it (--allow-plain-secrets)")
-                continue
-            }
+        for secret in deliver where defined.contains(secret) {
             do { out.append((secret, try await secrets.value(secret))) } catch {
                 DaemonLog.write("\(name): tmpfs secret \(secret) left out: \(error)")
             }
@@ -1305,10 +1271,11 @@ public actor Dispatcher {
         (config.harnesses ?? []).compactMap { h in harnessProfiles.first { $0.name == h } }
     }
 
-    static func plainSecretsRefusal(_ name: String, _ plain: [String], retry: String) -> RPCError {
-        RPCError(
-            code: RPCError.plainSecrets,
-            message: "VM \(name) would hold \(plain.joined(separator: ", ")) as real values in tmpfs while open, and then any host could receive them; if that is acceptable, run \(retry)")
+    /// `egress` with `edit` applied (`VMConfig.Egress.applying`); a refusal reaches the caller as its RPC error.
+    static func applying(_ egress: VMConfig.Egress, _ edit: VMConfig.Egress.Edit, vm: String, tmpfs: Set<String>) throws -> VMConfig.Egress {
+        do { return try egress.applying(edit, vm: vm, tmpfs: tmpfs) } catch let refusal as VMConfig.Egress.Refusal {
+            throw RPCError(code: refusal.code == .plainSecrets ? RPCError.plainSecrets : RPCError.failed, message: refusal.message)
+        }
     }
 
     private static func trustResult(_ name: String, _ config: VMConfig) -> Results.Trust {

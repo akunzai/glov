@@ -146,35 +146,22 @@ func (d *Daemon) secretGrant(caller string, p api.SecretGrantParams, grant bool)
 		}
 	}
 	e, err := d.editEgress(caller, p.VM, func(name string, e *store.Egress) error {
+		edit := egress.Edit{Kind: egress.EditRevoke, Names: p.Names}
+		var tmpfs []string
 		if grant {
+			edit = egress.Edit{Kind: egress.EditGrant, Names: p.Names, AllowPlainSecrets: p.AllowPlainSecrets}
 			if e.Open {
-				plain, err := d.tmpfsAmong(caller, name, p.Names)
-				if err != nil {
+				var err error
+				if tmpfs, err = d.tmpfsOf(caller, name); err != nil {
 					return err
 				}
-				if len(plain) > 0 && !p.AllowPlainSecrets {
-					return plainSecretsRefusal(name, plain, "glov secret grant "+name+" "+strings.Join(p.Names, " ")+" --allow-plain-secrets")
-				}
-				for _, n := range plain {
-					if !slices.Contains(e.PlainSecrets, n) {
-						e.PlainSecrets = append(e.PlainSecrets, n)
-					}
-				}
 			}
-			for _, n := range p.Names {
-				if !slices.Contains(e.Secrets, n) {
-					e.Secrets = append(e.Secrets, n)
-				}
-			}
-			return nil
 		}
-		if missing := slices.DeleteFunc(slices.Clone(p.Names), func(n string) bool { return slices.Contains(e.Secrets, n) }); len(missing) > 0 {
-			return fmt.Errorf("VM %s was not granted %s", name, strings.Join(missing, ", "))
+		next, err := e.Applying(edit, name, tmpfs)
+		if err != nil {
+			return refused(err)
 		}
-		e.Secrets = slices.DeleteFunc(e.Secrets, func(n string) bool { return slices.Contains(p.Names, n) })
-		if len(e.Secrets) == 0 {
-			e.Secrets = nil
-		}
+		*e = next
 		return nil
 	})
 	if err != nil {
@@ -307,15 +294,14 @@ func tmpfsDeclared(r store.Record) []string {
 	return out
 }
 
-// tmpfsAmong are those of names that caller's VM name's harnesses take as
-// real values in tmpfs.
-func (d *Daemon) tmpfsAmong(caller, name string, names []string) ([]string, error) {
+// tmpfsOf are the secrets that caller's VM name's harnesses take as real
+// values in tmpfs.
+func (d *Daemon) tmpfsOf(caller, name string) ([]string, error) {
 	r, err := d.Store.Load(caller, name)
 	if err != nil {
 		return nil, err
 	}
-	declared := tmpfsDeclared(r)
-	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !slices.Contains(declared, n) }), nil
+	return tmpfsDeclared(r), nil
 }
 
 // syncTimeout bounds one secrets.sync.
@@ -347,12 +333,14 @@ func (d *Daemon) syncSecrets(owner, name string) error {
 	list := []guestSecret{}
 	var names []string
 	if r.Egress != nil {
-		for _, n := range r.Egress.Secrets {
-			if !slices.Contains(declared, n) || !slices.Contains(defined, n) {
-				continue
-			}
-			if r.Egress.Open && !slices.Contains(r.Egress.PlainSecrets, n) {
+		deliver, withheld := r.Egress.TmpfsSecrets(declared)
+		for _, n := range withheld {
+			if slices.Contains(defined, n) {
 				slog.Warn("tmpfs secret withheld: the VM is open and the owner did not allow it (--allow-plain-secrets)", "vm", name, "secret", n)
+			}
+		}
+		for _, n := range deliver {
+			if !slices.Contains(defined, n) {
 				continue
 			}
 			v, err := d.Secrets.Value(n)
