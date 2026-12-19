@@ -212,3 +212,18 @@ public actor Console {
         return try await screenshot().frame
     }
 }
+
+extension PixelSize {
+    /// The smallest and largest screen side the Guest Service's `display.set` takes (docs/guest-protocol.md).
+    public static let screenSides = 320...8192
+
+    /// The guest screen to ask for, to fill `width` x `height` pixels: the width rounded down to a multiple of 8, as
+    /// viogpudo (virtio-win 0.1.302) draws a mode of another width with a skewed row stride (a 1710-wide screen came out
+    /// sheared while 1512 and 1728 did not), and both sides at most `screenSides`' largest. Nil when a side is below
+    /// its smallest.
+    public static func screen(fitting width: Int, _ height: Int) -> PixelSize? {
+        let w = width / 8 * 8
+        guard w >= screenSides.lowerBound, height >= screenSides.lowerBound else { return nil }
+        return PixelSize(width: min(w, screenSides.upperBound), height: min(height, screenSides.upperBound))
+    }
+}

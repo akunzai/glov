@@ -36,6 +36,26 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aSwitchSavedForTheNextStartAsksForARestartNotTheSameSwitchAgain() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        // `vm display` saved virtio-gpu while the VM ran, as it must; the running machine keeps ramfb until a restart.
+        let virtio = try f.home.update("win11") { $0.display = .virtioGPU }
+
+        let pending = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
+        #expect(pending.display == "virtio-gpu", "the saved setting")
+        #expect(pending.screenFits == false, "the viewer must not fit a screen the running machine cannot resize")
+        let e = await f.failure(Method.screenFit, try JSONValue(encoding: Params.ScreenFit(vm: "win11", width: 1512, height: 950)))
+        #expect(e?.message.contains("glov vm stop win11 && glov vm start win11") == true, "\(String(describing: e))")
+        #expect(e?.message.contains("--display virtio-gpu") == false, "the switch is already saved: \(String(describing: e))")
+        #expect(!f.fake.requests.contains { $0.method == "display.set" })
+
+        await f.dispatcher.attachMachineForTesting(FixtureMachine(config: virtio, processID: nil))
+        let started = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
+        #expect(started.screenFits == true, "started again with virtio-gpu")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func switchingToVirtioGPUInstallsTheDriverFirstAndAppliesFromTheNextStart() async throws {
         let f = try await GuestServiceFixture(running: true)
         defer { f.cleanup() }
@@ -58,9 +78,9 @@ import Testing
         let r = try await f.client.call(Method.vmDisplay, Params.Display(vm: "win11", display: "virtio-gpu"), as: Results.Display.self)
         #expect(r == .init(vm: "win11", display: "virtio-gpu", restartRequired: true))
         #expect(try f.home.loadConfig("win11").display == .virtioGPU)
-        let dir = VMGuestService.displayDriverDirectory
+        let dir = VMDisplay.driverDirectory
         for (name, data) in Self.driver { #expect(f.fake.files[dir + "\\" + name] == data, "\(name)") }
-        #expect(scripts.withLock { $0.last } == VMGuestService.displayDriverScript(dir))
+        #expect(scripts.withLock { $0.last } == VMDisplay.driverScript(dir))
 
         // Back to ramfb needs no guest work; the running machine still has ramfb, so nothing waits for a restart.
         let count = scripts.withLock { $0.count }
@@ -101,7 +121,39 @@ import Testing
     }
 }
 
-/// A QEMU machine whose guest's driver lists an offered size a little later, as viogpudo does.
+extension DisplayTests {
+    @Test(.timeLimit(.minutes(1)))
+    func aFitAsksAgainOnTheClockUntilTheDriverListsTheSizeOrTheWaitEnds() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let virtio = try f.home.update("win11") { $0.display = .virtioGPU }
+        let guest = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let clock = ManualClock()
+        let display = VMDisplay(
+            home: f.home, saved: virtio, running: OfferingMachine(config: virtio, fake: f.fake, lists: false),
+            engine: QEMUEngine(home: f.home, clock: clock), clock: clock, fitWait: .seconds(3), driverFiles: { [:] })
+        func sets() -> Int { f.fake.requests.filter { $0.method == "display.set" }.count }
+
+        let listed = Task { try await display.fit(width: 2560, height: 1301, guest: guest) }
+        await clock.sleepers(atLeast: 1)
+        #expect(sets() == 1, "the driver has not listed the offered size yet")
+        f.fake.listedSizes.insert("2560x1301")
+        clock.advance(by: .milliseconds(200))
+        #expect(try await listed.value == .init(width: 2560, height: 1301))
+        #expect(sets() == 2)
+
+        let never = Task { try await display.fit(width: 2000, height: 1200, guest: guest) }
+        for _ in 0..<15 {
+            await clock.sleepers(atLeast: 1)
+            clock.advance(by: .milliseconds(200))
+        }
+        #expect(try await never.value == .init(width: 1920, height: 1080), "the largest fixed mode, once the 3 s wait ends")
+        #expect(sets() == 2 + 16)
+    }
+}
+
+/// A QEMU machine whose guest's driver lists an offered size a little later, as viogpudo does (or, without `lists`,
+/// only when the test puts it in `FakeGuestService.listedSizes`).
 actor OfferingMachine: DisplaySizeOffering {
     nonisolated let config: VMConfig
     let fake: FakeGuestService
@@ -109,13 +161,15 @@ actor OfferingMachine: DisplaySizeOffering {
     let processID: Int32? = nil
     private(set) var offers: [String] = []
     private var refusing = false
-    init(config: VMConfig, fake: FakeGuestService) { self.config = config; self.fake = fake }
+    private let lists: Bool
+    init(config: VMConfig, fake: FakeGuestService, lists: Bool = true) { self.config = config; self.fake = fake; self.lists = lists }
     func guestIsRunning() async -> Bool { true }
     func stop(timeout: Duration) async { isRunning = false }
     func refuse() { refusing = true }
     func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
         guard !refusing else { return false }
         offers.append("\(width)x\(height)")
+        guard lists else { return true }
         Task { [fake] in
             try? await Task.sleep(for: .milliseconds(300))
             fake.listedSizes.insert("\(width)x\(height)")

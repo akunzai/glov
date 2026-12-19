@@ -145,7 +145,7 @@ public actor Dispatcher {
         case Method.vmDisplay:
             let p = try params.decode(Params.Display.self)
             let name = try resolve(p.vm)
-            return try await exclusive(name) { try JSONValue(encoding: try await self.configureDisplay(name, p.display)) }
+            return try await exclusive(name) { try JSONValue(encoding: try await self.display(self.home.loadConfig(name)).configure(p.display, guest: self.agents[name]) { try self.requireControl(name) }) }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
             let name = try resolve(p.vm)
@@ -448,16 +448,7 @@ public actor Dispatcher {
         case Method.screenFit:
             let p = try params.decode(Params.ScreenFit.self)
             let (name, agent) = try agent(p.vm)
-            // What the running machine shows: a switch saved since applies from the next start.
-            let config = try machines[name]?.config ?? home.loadConfig(name)
-            guard config.engine == .qemu, config.displayDevices == [.virtioGPU] else {
-                throw RPCError(
-                    code: RPCError.failed,
-                    message: config.engine == .qemu && config.install == nil
-                        ? "VM \(name) shows ramfb, whose size is fixed: glov vm configure \(name) --display virtio-gpu"
-                        : "VM \(name)'s screen size cannot be changed")
-            }
-            return try JSONValue(encoding: await fitScreen(name, agent: agent, width: p.width, height: p.height))
+            return try JSONValue(encoding: try await display(home.loadConfig(name)).fit(width: p.width, height: p.height, guest: agent))
         case Method.execRun:
             let p = try params.decode(Params.Exec.self)
             return try JSONValue(encoding: await agent(p.vm).1.execRun(p))
@@ -615,33 +606,11 @@ public actor Dispatcher {
         return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: false, restartRequired: restartRequired)
     }
 
-    /// `vm.display`: saves a QEMU VM's display device for its next start. Before virtio-gpu, the guest gets its driver
-    /// (viogpudo): a Windows guest without it shows nothing on virtio-gpu, so this needs the VM running and ready.
-    private func configureDisplay(_ name: String, _ raw: String) async throws -> Results.Display {
-        guard let display = VMConfig.Display(rawValue: raw) else {
-            throw ProvisionError("display must be \(VMConfig.Display.allCases.map(\.rawValue).joined(separator: " or ")), not \(raw)")
-        }
-        let current = try home.loadConfig(name)
-        guard current.engine == .qemu else { throw ProvisionError("VM \(name) runs on Virtualization.framework, which has no display setting") }
-        guard current.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
-        let runningMachine = machines[name]
-        let isRunning = if let runningMachine { await runningMachine.isRunning } else { false }
-        if display == .virtioGPU, current.effectiveDisplay != .virtioGPU {
-            try requireControl(name)
-            guard isRunning, let agent = agents[name], await agent.isReady else {
-                throw ProvisionError(
-                    "start VM \(name) and wait for its Guest Service (glov vm start \(name), then glov vm wait \(name) guest-ready): "
-                        + "glov installs the virtio-gpu driver in the guest before switching")
-            }
-            let load = displayDriverFiles
-            let files = try await Blocking.run { try load() }
-            try await agent.installDisplayDriver(files)
-            DaemonLog.write("\(name): virtio-gpu driver installed in the guest")
-        }
-        let home = home
-        _ = try await Blocking.run { try home.update(name) { $0.display = display } }
-        let restartRequired = isRunning && runningMachine?.config.displayDevices != [display]
-        return .init(vm: name, display: display.rawValue, restartRequired: restartRequired)
+    /// The display of `config`'s VM (`VMDisplay`), as saved and as it runs now.
+    private func display(_ config: VMConfig) -> VMDisplay {
+        VMDisplay(
+            home: home, saved: config, running: machines[config.name], engine: engine(config), clock: clock, fitWait: screenFitWait,
+            driverFiles: displayDriverFiles)
     }
 
     /// `vm.balloon`: fixes (with `size`) or hands to glovd (`auto`) how much memory a QEMU guest keeps through its
@@ -923,26 +892,6 @@ public actor Dispatcher {
         }
     }
 
-    /// Offers the guest the size asked for (a width of a multiple of 8, which viogpudo draws without shearing), then has
-    /// the Guest Service switch to it. The driver lists an offered size a moment later, so until then the guest answers
-    /// with a fixed mode and is asked again. A machine that cannot offer sizes gets the largest fixed mode that fits.
-    private func fitScreen(_ name: String, agent: VMGuestService, width: Int, height: Int) async throws -> Results.ScreenFit {
-        let width = width / 8 * 8
-        var offered = false
-        if let machine = machines[name] as? any DisplaySizeOffering {
-            do { offered = try await machine.offerDisplaySize(width: width, height: height) } catch {
-                DaemonLog.write("\(name): cannot offer the guest a \(width)x\(height) screen, so it gets a fixed size: \(error)")
-            }
-        }
-        var fit = try await agent.fitDisplay(width: width, height: height)
-        let deadline = ContinuousClock.now + screenFitWait
-        while offered, fit != .init(width: width, height: height), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(200))
-            fit = try await agent.fitDisplay(width: width, height: height)
-        }
-        return fit
-    }
-
     /// How long `screen.fit` waits for the guest's driver to list an offered size.
     var screenFitWait = Duration.seconds(3)
 
@@ -1077,7 +1026,10 @@ public actor Dispatcher {
             if !config.portForwards.isEmpty { info.forwards = config.portForwards }
         }
         if let dns = config.dns, !dns.isEmpty { info.dns = dns }
-        if config.engine == .qemu { info.display = config.effectiveDisplay.rawValue }
+        if engine(config).refusal(.display, vm: config.name) == nil {
+            info.display = config.effectiveDisplay.rawValue
+            info.screenFits = await display(config).screenFits()
+        }
         if let share = config.shares.first(where: { $0.name == HarnessSessions.shareName }) {
             info.records = .init(path: share.hostPath)
             // Walks the folder: off the actor.
@@ -1354,7 +1306,7 @@ public actor Dispatcher {
     }
 
     /// Refuses a VM whose `agentControl` is off. Read from vm.json each time, so a change applies at once.
-    private func requireControl(_ name: String) throws {
+    private nonisolated func requireControl(_ name: String) throws {
         if try home.loadConfig(name).agentControl == false {
             throw RPCError(
                 code: RPCError.failed,

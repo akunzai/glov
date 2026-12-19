@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GlovCore
 import GlovDaemonAPI
 
 /// Input belongs to the frame the user saw; a disconnect or replacement connection invalidates queued events.
@@ -43,18 +44,16 @@ func guestPoint(_ p: CGPoint, viewSize: CGSize, frame: CGSize, clamping: Bool = 
 }
 
 /// Which screen size to ask a resizable guest for, from the view's size in points: one request per size, and the same
-/// size again once a request failed (a guest still booting, or no one signed in yet), after a growing wait. The width is rounded down to a multiple of 8, as the
-/// full-screen mode glovd gives the guest is (`HostScreen.fullScreenSize`), so full screen asks for exactly that mode.
+/// size again once a request failed (a guest still booting, or no one signed in yet), after a growing wait. Sizes are
+/// guest screens (`PixelSize.screen(fitting:)`), as the full-screen mode glovd gives the guest is
+/// (`HostScreen.fullScreenSize`), so full screen asks for exactly that mode.
 struct DisplayFitter {
-    /// `display.set`'s limits, in the Guest Service.
-    static let minSize = 320, maxSize = 8192
     private var last: (width: Int, height: Int)?
     private var failures = 0
 
     mutating func request(for view: CGSize) -> (width: Int, height: Int)? {
-        let w = Int(view.width.rounded(.down)) / 8 * 8, h = Int(view.height.rounded(.down))
-        guard w >= Self.minSize, h >= Self.minSize else { return nil }
-        let wanted = (width: min(w, Self.maxSize), height: min(h, Self.maxSize))
+        guard let size = PixelSize.screen(fitting: Int(view.width.rounded(.down)), Int(view.height.rounded(.down))) else { return nil }
+        let wanted = (width: size.width, height: size.height)
         if let last, last == wanted { return nil }
         last = wanted
         return wanted

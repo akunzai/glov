@@ -331,6 +331,7 @@ private let firmware: String? = {
         info.dns = ["1.1.1.1"]
         info.records = .init(path: "/r", files: 1, bytes: 2)
         info.display = "virtio-gpu"
+        info.screenFits = true
         let unset = Mirror(reflecting: info).children.filter { "\($0.value)" == "nil" }.map { $0.label ?? "?" }
         #expect(unset.isEmpty, "set the new fields here too: \(unset)")
         #expect(try JSONDecoder().decode(Results.VMInfo.self, from: JSONEncoder().encode(info)) == info)
