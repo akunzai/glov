@@ -5,7 +5,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration="${1:-release}"
 case "$configuration" in debug|release) ;; *) echo 'usage: tools/build.sh [debug|release]' >&2; exit 2 ;; esac
-swift build -c "$configuration"
+set -- -c "$configuration"
+if [[ "$configuration" == release ]]; then
+    # swiftbuild prunes precompiled modules unused for 4 days without rebuilding the objects that refer to them, so a
+    # later incremental build warns about every missing .pcm while it links the dSYM. Nothing ships or reads that dSYM.
+    # https://github.com/swiftlang/swift-build/blob/main/Sources/SWBUniversalPlatform/Specs/Clang.xcspec (CLANG_MODULES_PRUNE_AFTER)
+    set -- "$@" -debug-info-format none
+fi
+swift build "$@"
 bin_dir="$(swift build -c "$configuration" --show-bin-path)"
 agent_version="$(tools/version.sh)"
 for guest_os in windows linux; do
