@@ -15,6 +15,8 @@ public struct WindowsProvisioner {
     /// A Windows arm64 `glov-guest.exe`.
     public var guestServiceBinary: String
     public var firmwareCode: String
+    /// The PowerShell 7 MSI (`glov host media`) setup installs; nil installs none.
+    public var powerShell: String?
     /// The defaults of `glov vm create` for a Windows install.
     public static let defaultLanguage = "en-US", defaultEdition = "Professional"
     public static let defaultCPUs = 6, defaultMemory = "12G", defaultDiskSize = "200G"
@@ -279,9 +281,10 @@ public struct WindowsProvisioner {
         let fm = FileManager.default
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try writePrivate(Data(try WindowsAssets.autounattend(password: password, language: language, edition: edition, timeZone: timeZone).utf8), to: dir + "/autounattend.xml")
-        try Data(WindowsAssets.setupScript(publicKey: publicKey, dns: dns).utf8).write(to: URL(fileURLWithPath: dir + "/setup.ps1"))
+        try Data(WindowsAssets.setupScript(publicKey: publicKey, dns: dns, powerShell: powerShell != nil).utf8).write(to: URL(fileURLWithPath: dir + "/setup.ps1"))
         if publicKey != nil { try Data(WindowsAssets.openSSHScript.utf8).write(to: URL(fileURLWithPath: dir + "/setup-openssh-server.ps1")) }
         try fm.copyItem(atPath: guestServiceBinary, toPath: dir + "/glov-guest.exe")
+        if let powerShell { try fm.copyItem(atPath: powerShell, toPath: dir + "/" + WindowsAssets.powerShellInstaller) }
     }
 
     /// A FAT16 image (raw, `hdiutil -format UDTO`) of the unattend files; the staging directory is removed either way.
@@ -290,8 +293,9 @@ public struct WindowsProvisioner {
         try? fm.removeItem(atPath: scratch)
         defer { try? fm.removeItem(atPath: scratch) }
         try writeUnattendFiles(to: scratch, password: password, publicKey: publicKey)
-        let guestServiceSize = (try? fm.attributesOfItem(atPath: guestServiceBinary)[.size] as? UInt64) ?? 0
-        let megabytes = max(32, Int(guestServiceSize >> 20) + 16)
+        let size = [guestServiceBinary, powerShell].compactMap { $0 }
+            .reduce(UInt64(0)) { $0 + ((try? fm.attributesOfItem(atPath: $1)[.size] as? UInt64) ?? 0) }
+        let megabytes = max(32, Int(size >> 20) + 16)
         let r = try run("/usr/bin/hdiutil", [
             "create", "-quiet", "-megabytes", String(megabytes), "-fs", "MS-DOS FAT16", "-volname", "UNATTEND",
             "-layout", "MBRSPUD", "-format", "UDTO", "-srcfolder", scratch, "-o", path,

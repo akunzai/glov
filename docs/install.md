@@ -18,8 +18,9 @@
   checks Ubuntu's signature
 - Disk space: a Windows VM disk grows to tens of GiB. Install media and cloud images add several GiB more.
 
-Windows install media and virtio-win need no manual download: `glov vm create` (or `glov host media`) fetches them from Microsoft and the
-[Fedora virtio-win archive](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/),
+Windows install media, virtio-win and PowerShell 7 need no manual download: `glov vm create` (or `glov host media`) fetches them from Microsoft, the
+[Fedora virtio-win archive](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/)
+and [PowerShell's GitHub releases](https://github.com/PowerShell/PowerShell/releases),
 verifies them and caches them under `~/Library/Caches/glov/windows/` (about 11 GiB). Set `GLOV_CACHE` to put
 the cache on another disk.
 

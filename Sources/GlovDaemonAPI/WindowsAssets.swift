@@ -23,7 +23,9 @@ public enum WindowsAssets {
     public static var vendoredOpenSSHScript: String { openSSHScript }
 
     /// PowerShell snippet that sets the network profile to Private, runs `setup-openssh-server.ps1` at `scriptPath`
-    /// for `publicKey`, checks `$LASTEXITCODE`, and removes the temporary script in `finally`.
+    /// for `publicKey`, checks `$LASTEXITCODE`, and removes the temporary script in `finally`. The guest may already have an
+    /// OpenSSH setup, whose administrator keys the script keeps: drop them once it succeeded, so only `publicKey` signs in
+    /// and a failure locks nobody out.
     public static func openSSHInstallCommand(scriptPath: String, publicKey: String) -> String {
         let escapedScript = scriptPath.replacingOccurrences(of: "'", with: "''")
         let escapedKey = publicKey.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "'", with: "''")
@@ -33,6 +35,8 @@ public enum WindowsAssets {
             + "$global:LASTEXITCODE = 0; "
             + "& '\(escapedScript)' -UseWin32OpenSSH -PublicKey '\(escapedKey)' -DisablePasswordAuth; "
             + "if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw \"setup-openssh-server.ps1 exited $LASTEXITCODE\" } "
+            + #"Set-Content -LiteralPath "$env:ProgramData\ssh\administrators_authorized_keys" -Encoding ascii "#
+            + "-Value '\(escapedKey)' "
             + "} finally { Remove-Item -Force -ErrorAction SilentlyContinue '\(escapedScript)' }"
     }
 
@@ -86,8 +90,9 @@ public enum WindowsAssets {
     }
 
     /// `setup.ps1`, run at first logon. With `dns` it overrides the VirtIO NIC's DNS servers before any download; with
-    /// `publicKey` it installs OpenSSH, key only, through `openSSHScript`.
-    public static func setupScript(publicKey: String?, dns: [String] = []) -> String {
+    /// `publicKey` it installs OpenSSH, key only, through `openSSHScript`; with `powerShell`, PowerShell 7 from
+    /// `powerShellInstaller` next to it.
+    public static func setupScript(publicKey: String?, dns: [String] = [], powerShell: Bool = false) -> String {
         let dnsSection = dns.isEmpty ? nil : """
 
                 $step = 'DNS'
@@ -103,6 +108,7 @@ public enum WindowsAssets {
         return setupTemplate
             .replacingOccurrences(of: "@LOG@", with: setupLogPath)
             .replacingOccurrences(of: "@DNS@\n", with: dnsSection ?? "")
+            .replacingOccurrences(of: "@POWERSHELL@\n", with: powerShell ? powerShellSection : "")
             .replacingOccurrences(of: "@OPENSSH@\n", with: ssh ?? "")
             .replacingOccurrences(of: "@DONE@", with: setupDoneMarker)
             .replacingOccurrences(of: "@FAILED@", with: setupFailedMarker)
@@ -268,6 +274,7 @@ public enum WindowsAssets {
                 }
             } catch { Write-Warning "balloon service: $_" }
             @DNS@
+            @POWERSHELL@
             @OPENSSH@
             try { Stop-Transcript } catch {}
             Set-Content -Path '@DONE@' -Value (Get-Date -Format o)
@@ -282,11 +289,30 @@ public enum WindowsAssets {
 
         """#
 
+    /// The PowerShell 7 MSI on the unattend image.
+    static let powerShellInstaller = "powershell.msi"
+
+    static let powerShellSection = #"""
+
+            $step = 'PowerShell 7'
+            # Before OpenSSH, whose script makes an installed pwsh.exe the default shell. Optional: a failure is logged only.
+            # https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows
+            try {
+                $msi = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$PSScriptRoot\powershell.msi`"", '/qn', '/norestart',
+                    '/l*', 'C:\glov-setup-powershell.log', 'ADD_PATH=1', 'REGISTER_MANIFEST=1', 'USE_MU=1', 'ENABLE_MU=1')
+                # 3010: installed, a restart is pending.
+                if ($msi.ExitCode -notin 0, 3010) { throw "msiexec exited $($msi.ExitCode), see C:\glov-setup-powershell.log" }
+                # The running Guest Service keeps the PATH it started with, without pwsh.exe, and passes it to `glov exec`.
+                Restart-Service GlovGuestService
+            } catch { Write-Warning "PowerShell 7: $_" }
+
+        """#
+
     static let openSSHSection = #"""
 
             $step = 'OpenSSH'
             # OpenSSH, key only (vm create --ssh). setup-openssh-server.ps1 next to this file is an unmodified copy of
-            # https://gist.github.com/akunzai/1a61e403f38948fcdbcaf5f139be0728 at revision 5518803.
+            # https://gist.github.com/akunzai/1a61e403f38948fcdbcaf5f139be0728 at revision 74c1a2e.
             # The OpenSSH firewall rule only covers the Private profile; slirp comes up as Public.
             Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
             # The built-in OpenSSH 9.5 (Feature on Demand) sshd crashes as a service on 26300; use Win32-OpenSSH.

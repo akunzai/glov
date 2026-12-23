@@ -21,6 +21,7 @@ description: glov CLI gotchas. Use when running commands or moving files in a Wi
 
 ## `glov exec`
 
+- A Windows VM made by a current `glov vm create` has PowerShell 7 (`pwsh`), and `glov ssh <vm>` opens it: a program's non-zero exit code comes back as 1 unless the command ends in `; exit $LASTEXITCODE` (`glov exec` returns it as is); an older VM may have only `powershell.exe` and open `cmd.exe`. `exec` has no default shell: name one.
 - Poll a trivial command (`glov exec <vm> --as user -- cmd.exe /d /c exit 0`) before the first `--as user` run, waiting on its exit code (see `glov exec --help`) until it succeeds or a deadline passes.
 - Run `glov host install` and `glov vm guest update` only between runs: each cuts off running `exec` jobs.
 - For jobs longer than the calling process, use the MCP tools `exec_start` / `exec_read` (`glov mcp`): the daemon owns the job.

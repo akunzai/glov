@@ -124,7 +124,7 @@ swift build
 .build/debug/glov vm wait win guest-ready --timeout 3600
 ```
 
-- `vm create` reuses the cached ISO and virtio-win (`glov host media`), else downloads and builds them first. It writes
+- `vm create` reuses the cached ISO, virtio-win and PowerShell 7 MSI (`glov host media`), else downloads and builds them first. It writes
   `disk.qcow2`, `vars.fd`, `secrets/admin-password` (0600), `secrets/unattend.cdr` and, with `--ssh`,
   `secrets/id_ed25519`; vm.json lists the ISO, virtio-win and the unattend image as `extraDrives` and under `install`.
 - `vm start` boots EDK2, which offers the CD, times out and runs the UEFI shell; 30 s after the start
@@ -137,6 +137,9 @@ swift build
   install fails. The install drives are unplugged, gone from vm.json, and `secrets/unattend.cdr` is deleted. The next start
   has no `usb-storage` in its QEMU command line. A full install takes 10 to 15 minutes; after 60 minutes, or if the VM
   stops first, it is `install-failed`, `secrets/unattend.cdr` is deleted too, and `vm start` refuses it: `glov vm delete <vm>` and create it again.
+- In the guest: `glov exec <vm> -- pwsh -NoProfile -Command '$PSVersionTable.PSVersion'` prints the pinned 7.6 version right after
+  the install, and with `--ssh`, `glov ssh <vm> -- '$PSVersionTable.PSVersion.Major; exit 7'` prints 7 and exits 7,
+  and `glov ssh <vm> -- 'cmd /c exit 7; exit $LASTEXITCODE'` exits 7.
 - In the guest: `C:\glov-setup.log` (setup's transcript), `glov-guest` running as a service, no
   `C:\Windows\Panther\unattend*.xml`. With `--ssh`, key auth works with `secrets/id_ed25519` and password auth is refused
   (`ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password` gets `Permission denied`).
@@ -353,7 +356,8 @@ downloads that language's ESD from Microsoft only, refuses it unless its SHA1 ma
 `wimlib-imagex` and `hdiutil makehybrid` (about 3 minutes and 10 GiB). Editions are the ESD's images: `Professional`
 or `Core`. glov never hosts or mirrors Windows media. It also fetches virtio-win 0.1.302 from the Fedora archive:
 the noarch RPM, checked against the archive's `CHECKSUM` (which lists no ISO), unpacked to
-`$GLOV_CACHE/windows/virtio-win-0.1.302.iso`.
+`$GLOV_CACHE/windows/virtio-win-0.1.302.iso`. The PowerShell 7 arm64 MSI comes from its GitHub release into the same folder,
+checked against the SHA-256 pinned in `WindowsMedia`.
 
 - Cache: `$GLOV_CACHE/windows/<sha1>/` holds the ESD and `<Edition>.iso` (default `~/Library/Caches/glov`);
   set `GLOV_CACHE` to another disk when the system disk is small. A second run prints the cached ISO without
