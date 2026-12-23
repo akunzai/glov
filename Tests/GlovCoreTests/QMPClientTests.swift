@@ -44,6 +44,20 @@ import Testing
         #expect(event?.data?["reason"] == "guest-shutdown")
     }
 
+    @Test(.timeLimit(.minutes(1))) func resetsYieldsOnlyResetsAfterTheCallAndEndsWithTheConnection() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let client = try await QMPClient.connect(socketPath: try FakeQMPServer(dir: dir).path)
+        _ = try await client.execute("system_reset")
+        let resets = await client.resets()
+        _ = try await client.execute("shutdown")
+        _ = try await client.execute("system_reset")
+        await #expect(throws: QMPError.closed) { try await client.execute("hangup") }
+        var count = 0
+        for await _ in resets { count += 1 }
+        #expect(count == 1)
+    }
+
     @Test func failsPendingCommandsAndEndsEventsWhenServerHangsUp() async throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
