@@ -44,6 +44,15 @@ func runToExit(_ process: Process) async throws {
     }
 }
 
+extension Pipe {
+    /// The end that feeds a child process. Without F_SETNOSIGPIPE, a child that exits before reading its input would kill
+    /// the test process with SIGPIPE; with it, the write fails with EPIPE.
+    var writerToChild: FileHandle {
+        _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return fileHandleForWriting
+    }
+}
+
 /// Environment that ignores the host's global and system git configuration so tests do not depend on `~/.gitconfig`.
 func isolatedGitEnvironment() -> [String: String] {
     var env = ProcessInfo.processInfo.environment

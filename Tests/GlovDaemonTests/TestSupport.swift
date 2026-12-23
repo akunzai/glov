@@ -95,6 +95,15 @@ final class DaemonProcess {
     }
 }
 
+extension Pipe {
+    /// The end that feeds a child process. Without F_SETNOSIGPIPE, a child that exits before reading its input would kill
+    /// the test process with SIGPIPE; with it, the write fails with EPIPE.
+    var writerToChild: FileHandle {
+        _ = fcntl(fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        return fileHandleForWriting
+    }
+}
+
 /// `glov mcp` as a child process, speaking newline-delimited JSON-RPC on stdio.
 final class MCPSession: @unchecked Sendable {  // used from one test at a time
     private let process = Process()
@@ -119,7 +128,7 @@ final class MCPSession: @unchecked Sendable {  // used from one test at a time
 
     private func send(_ object: [String: Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: object) + Data("\n".utf8)
-        let input = stdin.fileHandleForWriting
+        let input = stdin.writerToChild
         try await Blocking.run { try input.write(contentsOf: data) }  // a pipe write blocks once the child stops reading
     }
 
@@ -164,7 +173,7 @@ func runglov(
     // A termination handler, not waitUntilExit, which can miss the exit while other tests spawn processes.
     let (od, ed) = try await withCancellableChild(p) {
         // Pipe reads and writes block, and Task.detached still runs on the cooperative pool.
-        let toChild = input.fileHandleForWriting
+        let toChild = input.writerToChild
         // A child that exits before reading its input closes the pipe (EPIPE); its status and output are what the test checks.
         await Blocking.run {
             try? toChild.write(contentsOf: Data(stdin.utf8))

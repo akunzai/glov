@@ -52,7 +52,7 @@ import Testing
             p.terminationHandler = { _ in exit.yield(); exit.finish() }
             try p.run()
             // Pipe I/O blocks, so off the cooperative pool; `try?` because a helper that answers without reading closes it (EPIPE).
-            let toChild = stdin.fileHandleForWriting, fromChild = stdout.fileHandleForReading
+            let toChild = stdin.writerToChild, fromChild = stdout.fileHandleForReading
             await Blocking.run {
                 try? toChild.write(contentsOf: Data(input.utf8))
                 try? toChild.close()
