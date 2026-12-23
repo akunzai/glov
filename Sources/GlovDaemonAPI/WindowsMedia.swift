@@ -183,6 +183,27 @@ public struct WindowsMedia: MediaDownloads {
         return iso
     }
 
+    /// PowerShell 7, pinned to the 7.6 LTS line: 7.7 and later ship no MSI, and MSIX does not cover system services, which the
+    /// Guest Service and sshd are (https://devblogs.microsoft.com/powershell/powershell-msi-deprecation/). For a new 7.6.x, take
+    /// the version and the asset's SHA-256 from https://github.com/PowerShell/PowerShell/releases.
+    public static let powerShellVersion = "7.6.11"
+    static let powerShellSHA256 = "acb5b9c62d4ee060a62421e6fb1e862707a34ae1e850f989691f0fc3477aa72b"
+    var powerShellSHA256 = Self.powerShellSHA256
+
+    /// The cached PowerShell 7 MSI, fetching it from its GitHub release when missing.
+    public func powerShellMSI() throws -> String {
+        let fm = FileManager.default
+        let name = "PowerShell-\(Self.powerShellVersion)-win-arm64.msi", msi = cache + "/" + name
+        if fm.fileExists(atPath: msi) {
+            log("cached: \(msi)")
+            return msi
+        }
+        try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let url = URL(string: "https://github.com/PowerShell/PowerShell/releases/download/v\(Self.powerShellVersion)/\(name)")!
+        try downloadVerified(url, to: msi, expected: powerShellSHA256, SHA256.self, "SHA-256")
+        return msi
+    }
+
     /// The files of virtio-win's Windows 11 arm64 virtio-gpu driver (viogpudo), read from the cached ISO (fetched when
     /// missing): what `pnputil /add-driver` needs, keyed by file name.
     public func displayDriver() throws -> [String: Data] {

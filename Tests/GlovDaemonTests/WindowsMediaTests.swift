@@ -242,6 +242,25 @@ import Testing
     }
 }
 
+@Suite struct PowerShellMediaTests {
+    @Test func theMSIIsDownloadedOnceAndCheckedAgainstThePinnedDigest() throws {
+        let tests = try WindowsMediaTests()
+        defer { try? FileManager.default.removeItem(atPath: tests.cache) }
+        let name = "PowerShell-\(WindowsMedia.powerShellVersion)-win-arm64.msi"
+        var m = tests.media(files: [name: Data("fake msi".utf8)])
+        #expect(throws: MediaError.self, "not the pinned file") { try m.powerShellMSI() }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: tests.cache).isEmpty)
+
+        m.powerShellSHA256 = "dd557c41cb30d23430bc0631c468632f6e27d7f17bc22b1057a275b078f1e687"
+        let msi = try m.powerShellMSI()
+        #expect(msi == tests.cache + "/" + name)
+        #expect(tests.calls.list.last?.1[0] == "https://github.com/PowerShell/PowerShell/releases/download/v\(WindowsMedia.powerShellVersion)/\(name)")
+        let before = tests.calls.list.count
+        #expect(try m.powerShellMSI() == msi)
+        #expect(tests.calls.list.count == before)
+    }
+}
+
 final class ToolCalls: @unchecked Sendable {
     private let lock = NSLock()
     private var _list: [(String, [String])] = []

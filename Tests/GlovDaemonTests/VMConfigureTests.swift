@@ -326,11 +326,15 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: keyPath + ".pub"))
     }
 
-    @Test func openSSHInstallCommandConfiguresProfileRunsScriptAndCleansUp() {
+    @Test func openSSHInstallCommandConfiguresProfileRunsScriptAndCleansUp() throws {
         let cmd = WindowsAssets.openSSHInstallCommand(scriptPath: #"C:\Windows\Temp\s.ps1"#, publicKey: "ssh-ed25519 AAAAC3 user's@host\n")
         #expect(cmd.contains("Set-NetConnectionProfile -NetworkCategory Private"))
         #expect(cmd.contains("& 'C:\\Windows\\Temp\\s.ps1' -UseWin32OpenSSH -PublicKey 'ssh-ed25519 AAAAC3 user''s@host' -DisablePasswordAuth"))
-        #expect(cmd.contains("setup-openssh-server.ps1 exited $LASTEXITCODE"))
+        // An existing OpenSSH setup keeps no other administrator key, but loses them only once the script succeeded.
+        let checked = try #require(cmd.range(of: "setup-openssh-server.ps1 exited $LASTEXITCODE"))
+        let onlyOurs = try #require(cmd.range(
+            of: #"Set-Content -LiteralPath "$env:ProgramData\ssh\administrators_authorized_keys" -Encoding ascii -Value 'ssh-ed25519 AAAAC3 user''s@host'"#))
+        #expect(checked.upperBound < onlyOurs.lowerBound)
         #expect(cmd.contains("finally { Remove-Item -Force -ErrorAction SilentlyContinue 'C:\\Windows\\Temp\\s.ps1' }"))
     }
 

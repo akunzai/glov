@@ -12,7 +12,7 @@ install phase as it goes; `--no-start` only creates it, and the install then run
 `vm create` prepares a VM that installs Windows 11 Arm64 unattended: a 200G thin qcow2 disk, UEFI variables, a TPM, 6
 vCPUs and 12G of memory (`--disk-size`, `--cpus`, `--memory`), and the install media for `--language` and `--edition`
 (default en-US Professional; also `Core`; other languages from the catalog, e.g. `--language zh-TW`). An en-US guest has only the US keyboard, so keys typed over QMP never go through an IME. The guest's time zone is the host's, mapped to a Windows ID with Unicode CLDR's `windowsZones.xml`; `--time-zone "Taipei Standard Time"` overrides it, and a host zone without a mapping leaves Setup's default (Pacific) with a note. The first `vm start` boots the installer by itself and Setup runs unattended:
-virtio drivers, the Guest Service, an Administrators account `glov` that signs in automatically, with a random password that never expires
+virtio drivers, the Guest Service, PowerShell 7 (7.6 LTS, kept current by Microsoft Update; Windows PowerShell stays), an Administrators account `glov` that signs in automatically, with a random password that never expires
 in `<vm>/secrets/`. `vm status` says `installing` until the Guest Service is ready and setup is done, which takes 10 to 15 minutes, and
 `vm wait <vm> guest-ready` returns only then; the install media are then detached. Meanwhile both show the phase:
 `booting the installer` and `Windows Setup` are told apart by the time since the first start alone, so an installer that never
@@ -23,7 +23,8 @@ and create it again.
 
 The guest is driven through the Guest Service. To also reach it over SSH, add `--ssh`: OpenSSH is installed for key
 authentication only, with the key in `<vm>/secrets/id_ed25519`, and `--ssh-port` (or a free port) on `127.0.0.1` forwards
-to it. `glov ssh win11` opens a shell (`glov ssh win11 -- hostname` runs one command): it replaces itself with
+to it. `glov ssh win11` opens PowerShell 7 (`glov ssh win11 -- hostname` runs one command in it; without PowerShell 7
+in the guest, both use `cmd.exe`): it replaces itself with
 `/usr/bin/ssh` as user `glov` with that key, and keeps host keys in `<vm>/known_hosts`, not `~/.ssh/known_hosts`. If
 the Mac is on a VPN that breaks QEMU's `10.0.2.3` DNS forwarder, pass `--dns 1.1.1.1,8.8.8.8` at creation or switch
 any time with `glov vm configure win11 --dns 1.1.1.1,8.8.8.8` (`--dns auto` resets to DHCP).
@@ -39,6 +40,12 @@ To build .NET Framework projects in the guest, install Visual Studio Build Tools
 `glov vm reboot win11`: it restarts Windows through the Guest Service and returns once the new boot's Guest Service is
 ready, so the next command never runs on the old boot. If that takes too long, the error says whether Windows got as far
 as resetting the machine, and how busy the VM is; `glovd.log` has the time of the reset.
+
+If PowerShell 7 cannot be downloaded, `vm create` warns and goes on without it; if its installer fails in the guest, the
+reason is in `C:\glov-setup.log`. To send `cmd.exe` syntax over SSH, call it: `glov ssh win11 -- 'cmd /c "dir & ver"'`.
+PowerShell turns a program's exit code other than 0 into 1; to get the code itself, end the command with it:
+`glov ssh win11 -- 'cmd /c exit 7; exit $LASTEXITCODE'` (`glov exec` always returns the program's own).
+`glov vm configure <vm> --ssh` on a VM that has PowerShell 7 also makes it the SSH shell.
 
 ## Screen size and full screen
 

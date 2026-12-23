@@ -476,6 +476,9 @@ struct VMCommand: AsyncParsableCommand {
             let virtio = try media.virtioISO()
             var p = WindowsProvisioner(
                 name: name, iso: iso, virtio: virtio, guestServiceBinary: guestService, firmwareCode: firmware)
+            do { p.powerShell = try media.powerShellMSI() } catch {
+                FileHandle.standardError.write(Data("warning: the VM gets no PowerShell 7: \(error)\n".utf8))
+            }
             p.language = language
             p.edition = esd.edition
             p.timeZone = try WindowsAssets.timeZone(requested: timeZone, hostIdentifier: TimeZone.current.identifier)

@@ -107,6 +107,7 @@ import Testing
         #expect(try fm.contentsOfDirectory(atPath: with).sorted() == ["autounattend.xml", "glov-guest.exe", "setup-openssh-server.ps1", "setup.ps1"])
         #expect(try fm.attributesOfItem(atPath: without + "/autounattend.xml")[.posixPermissions] as? Int == 0o600)
         #expect(fm.contents(atPath: with + "/glov-guest.exe") == Data("MZ fake agent".utf8))
+        #expect(try !String(contentsOfFile: without + "/setup.ps1", encoding: .utf8).contains("msiexec"), "no MSI, no install step")
 
         let xml = try String(contentsOfFile: without + "/autounattend.xml", encoding: .utf8)
         #expect(xml.components(separatedBy: "<Value>Secret123</Value>").count == 3, "account and AutoLogon")
@@ -137,6 +138,45 @@ import Testing
         #expect(withDNS.contains("Set-DnsClientServerAddress -InterfaceIndex $n.ifIndex -ServerAddresses @('1.1.1.1','8.8.8.8')"))
         #expect(withDNS.range(of: "glov-guest.exe\" install")!.lowerBound < withDNS.range(of: "Set-DnsClientServerAddress")!.lowerBound)
         #expect(withDNS.range(of: "Set-DnsClientServerAddress")!.lowerBound < withDNS.range(of: "setup-openssh-server.ps1\" -Use")!.lowerBound)
+    }
+
+    @Test func powerShell7IsInstalledFromTheUnattendImageBeforeOpenSSH() throws {
+        var f = try Fixture()
+        defer { f.cleanup() }
+        let fm = FileManager.default
+        let msi = Data("fake msi".utf8)
+        fm.createFile(atPath: f.home.path + "/pwsh.msi", contents: msi)
+        f.p.powerShell = f.home.path + "/pwsh.msi"
+        let dir = f.home.path + "/u"
+        try f.p.writeUnattendFiles(to: dir, password: "x", publicKey: "ssh-ed25519 AAAAC3Nza glov@win\n")
+        #expect(fm.contents(atPath: dir + "/powershell.msi") == msi)
+
+        let setup = try String(contentsOfFile: dir + "/setup.ps1", encoding: .utf8)
+        #expect(!setup.contains("@POWERSHELL@"))
+        let install = try #require(setup.range(of: #"'/i', "`"$PSScriptRoot\powershell.msi`"""#))
+        // The Guest Service comes first; OpenSSH comes after, as its script looks for pwsh.exe to make it the default shell.
+        #expect(setup.range(of: "glov-guest.exe\" install")!.lowerBound < install.lowerBound)
+        #expect(install.lowerBound < setup.range(of: "setup-openssh-server.ps1\" -Use")!.lowerBound)
+        // The Guest Service restarts to pick up the PATH with pwsh.exe, before setup reports it is done.
+        let restart = try #require(setup.range(of: "Restart-Service GlovGuestService"))
+        #expect(install.lowerBound < restart.lowerBound)
+        #expect(restart.lowerBound < setup.range(of: WindowsAssets.setupDoneMarker)!.lowerBound)
+        // A failed install is only logged: setup goes on without PowerShell 7.
+        #expect(setup.contains(#"catch { Write-Warning "PowerShell 7: $_" }"#))
+        #expect(WindowsAssets.openSSHScript.contains(#""$env:ProgramFiles\PowerShell\7\pwsh.exe""#))
+    }
+
+    @Test(.enabled(if: toolsAvailable, "qemu-img is required")) func theUnattendImageHasRoomForPowerShell7() async throws {
+        var f = try Fixture()
+        defer { f.cleanup() }
+        // Random bytes, larger than the image without it.
+        let msi = f.home.path + "/pwsh.msi"
+        FileManager.default.createFile(atPath: msi, contents: Data((0..<(40 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31) }))
+        f.p.powerShell = msi
+        let p = f.p, home = f.home
+        try await offPool { _ = try p.create(in: home) }
+        let image = home.directory(of: "win") + "/secrets/unattend.cdr"
+        #expect(try FileManager.default.attributesOfItem(atPath: image)[.size] as? Int ?? 0 >= 56 << 20)
     }
 
     @Test func autounattendFollowsLanguageAndEdition() throws {
@@ -200,7 +240,7 @@ import Testing
 
     @Test func theVendoredOpenSSHScriptIsByteForByteTheGistRevision() {
         let digest = SHA256.hash(data: Data(WindowsAssets.openSSHScript.utf8)).map { String(format: "%02x", $0) }.joined()
-        #expect(digest == "eb092ef4e39993d09712f070677a3de45f1dfe060f6ef22e5eab6815c09487af")
+        #expect(digest == "c7e1db868aaa45e7ffe9d6f17efa4c7a9ba9f2dd3e242a740aa14c2ee020c1f6")
     }
 
     @Test func badInputsAreRefusedBeforeAnythingIsWritten() throws {
