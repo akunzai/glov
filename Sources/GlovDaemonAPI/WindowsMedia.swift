@@ -185,7 +185,8 @@ public struct WindowsMedia: MediaDownloads {
 
     /// PowerShell 7, pinned to the 7.6 LTS line: 7.7 and later ship no MSI, and MSIX does not cover system services, which the
     /// Guest Service and sshd are (https://devblogs.microsoft.com/powershell/powershell-msi-deprecation/). For a new 7.6.x, take
-    /// the version and the asset's SHA-256 from https://github.com/PowerShell/PowerShell/releases.
+    /// the version and the asset's SHA-256 from https://github.com/PowerShell/PowerShell/releases, and
+    /// update the manual install in docs/windows.md.
     public static let powerShellVersion = "7.6.11"
     static let powerShellSHA256 = "acb5b9c62d4ee060a62421e6fb1e862707a34ae1e850f989691f0fc3477aa72b"
     var powerShellSHA256 = Self.powerShellSHA256

@@ -47,6 +47,31 @@ PowerShell turns a program's exit code other than 0 into 1; to get the code itse
 `glov ssh win11 -- 'cmd /c exit 7; exit $LASTEXITCODE'` (`glov exec` always returns the program's own).
 `glov vm configure <vm> --ssh` on a VM that has PowerShell 7 also makes it the SSH shell.
 
+## Add PowerShell 7 to an existing VM
+
+Only `vm create` installs PowerShell 7. On a running VM that has none, install the same version by hand (exit code 0 or 3010
+is a success), then restart Windows so the Guest Service sees the new `PATH`:
+
+```sh
+glov exec win11 -- powershell -NoProfile -Command '
+$ErrorActionPreference = "Stop"; $ProgressPreference = "SilentlyContinue"
+$msi = "$env:TEMP\pwsh.msi"
+Invoke-WebRequest -UseBasicParsing -OutFile $msi https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-arm64.msi
+if ((Get-FileHash $msi).Hash -ne "acb5b9c62d4ee060a62421e6fb1e862707a34ae1e850f989691f0fc3477aa72b") { throw "SHA-256 mismatch" }
+$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i", $msi, "/qn", "/norestart", "ADD_PATH=1", "REGISTER_MANIFEST=1", "USE_MU=1", "ENABLE_MU=1"
+Remove-Item $msi
+exit $p.ExitCode'
+glov vm reboot win11
+```
+
+To make it the SSH shell too:
+
+```sh
+glov exec win11 -- powershell -NoProfile -Command 'Set-ItemProperty HKLM:\SOFTWARE\OpenSSH DefaultShell "C:\Program Files\PowerShell\7\pwsh.exe"'
+```
+
+`glov vm configure win11 --ssh` does that as well, but also removes other administrators' SSH keys and turns password sign-in off.
+
 ## Screen size and full screen
 
 A Windows VM has a virtio-gpu display: `glov view` fits the guest's screen to its window, and to the whole screen in
