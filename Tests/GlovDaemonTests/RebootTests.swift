@@ -47,6 +47,57 @@ import Testing
         #expect(status.state == "running")
     }
 
+    /// A reboot that times out on a machine that reports resets, with `during` run once power.reboot was asked for.
+    private func timeoutMessage(resetBefore: Bool = false, during: @Sendable (ResettingMachine) async -> Void = { _ in }) async throws -> String {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let machine = ResettingMachine(config: f.config)
+        await f.dispatcher.attachMachineForTesting(machine)
+        if resetBefore { await machine.reset() }
+        async let failed = failure(f, timeout: 2)
+        await eventually { !f.fake.requests("power.reboot").isEmpty }
+        await during(machine)
+        return try #require(try await failed).message
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aTimeoutAfterAResetSaysTheNewBootDidNotFinish() async throws {
+        let message = try await timeoutMessage { await $0.reset() }
+        #expect(message.contains("the machine was reset ") && message.contains(" s ago"), "\(message)")
+        #expect(!message.contains("has not been reset"), "\(message)")
+        // This process stands in for QEMU's.
+        #expect(message.contains("% CPU, where 100% is one busy vCPU of "), "\(message)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aTimeoutWithoutAResetSaysWindowsDidNotFinishShuttingDown() async throws {
+        let message = try await timeoutMessage()
+        #expect(message.contains("has not been reset since the restart was requested"), "\(message)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aResetFromBeforeTheRequestDoesNotCount() async throws {
+        let message = try await timeoutMessage(resetBefore: true)
+        #expect(message.contains("has not been reset since the restart was requested"), "\(message)")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theWatchLogsEachReset() async throws {
+        let machine = ResettingMachine(config: VMConfig(name: "win11", directory: "/tmp", firmwareCode: "/code.fd", tpm: false))
+        let logged = Counter()
+        let watch = await RebootWatch(machine) { if $0.contains("reset the machine") { logged.add() } }
+        await machine.reset()
+        await eventually { logged.value == 1 }
+        await machine.reset()
+        await eventually { logged.value == 2 }
+        #expect(watch.summary()?.contains("the machine was reset 0 s ago") == true)
+    }
+
+    @Test func aMachineThatReportsNoResetsClaimsNothingAboutThem() {
+        #expect(RebootWatch.describe(watching: false, sinceReset: nil, cpuPercent: nil, cpus: 6) == nil)
+        #expect(RebootWatch.describe(watching: false, sinceReset: nil, cpuPercent: 99.6, cpus: 6) == "the VM uses 100% CPU, where 100% is one busy vCPU of 6")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func aWindowsGuestWhoseGuestServiceIsNotReadyIsNotRebooted() async throws {
         let f = try await GuestServiceFixture(running: true)
@@ -133,6 +184,23 @@ import Testing
         let error = try #require(try await failure(f))
         #expect(error.message.contains("not running"), "\(error.message)")
         #expect(f.fake.requests("power.reboot").isEmpty)
+    }
+}
+
+/// A machine whose resets the test makes, as QEMU's RESET events; this process stands in for QEMU's.
+private actor ResettingMachine: ResetReporting {
+    nonisolated let config: VMConfig
+    var isRunning = true
+    var processID: Int32? { getpid() }
+    private var watchers: [AsyncStream<Void>.Continuation] = []
+    init(config: VMConfig) { self.config = config }
+    func guestIsRunning() async -> Bool { isRunning }
+    func stop(timeout: Duration) async { isRunning = false }
+    func reset() { for w in watchers { w.yield() } }
+    func resets() -> AsyncStream<Void> {
+        let (stream, cont) = AsyncStream<Void>.makeStream()
+        watchers.append(cont)
+        return stream
     }
 }
 

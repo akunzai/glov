@@ -53,7 +53,8 @@ func isolatedGitEnvironment() -> [String: String] {
 }
 
 /// In-process QMP server for one client: greets, then answers
-/// `qmp_capabilities`/`echo` with `{}`, `fail` with an error, `shutdown` with a SHUTDOWN event then `{}`.
+/// `qmp_capabilities`/`echo` with `{}`, `fail` with an error, `shutdown` with a SHUTDOWN event then `{}`,
+/// `system_reset` with a STOP and a RESET event then `{}`.
 /// `received` records every command name.
 final class FakeQMPServer: @unchecked Sendable {
     let path: String
@@ -96,6 +97,10 @@ final class FakeQMPServer: @unchecked Sendable {
                 case "fail": send(fd, #"{"error":{"class":"GenericError","desc":"boom"},"id":\#(id)}"#)
                 case "shutdown":
                     send(fd, #"{"event":"SHUTDOWN","data":{"guest":true,"reason":"guest-shutdown"},"timestamp":{"seconds":1,"microseconds":2}}"#)
+                    send(fd, #"{"return":{},"id":\#(id)}"#)
+                case "system_reset":
+                    send(fd, #"{"event":"STOP","timestamp":{"seconds":1,"microseconds":2}}"#)
+                    send(fd, #"{"event":"RESET","data":{"guest":true,"reason":"guest-reset"},"timestamp":{"seconds":1,"microseconds":2}}"#)
                     send(fd, #"{"return":{},"id":\#(id)}"#)
                 case "snapshot-save": send(fd, #"{"return":{},"id":\#(id)}"#)
                 case "query-jobs": close(fd); close(listener); return  // QEMU dies mid-job

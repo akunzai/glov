@@ -37,7 +37,8 @@ question.
 
 To build .NET Framework projects in the guest, install Visual Studio Build Tools with `--includeRecommended`, then
 `glov vm reboot win11`: it restarts Windows through the Guest Service and returns once the new boot's Guest Service is
-ready, so the next command never runs on the old boot.
+ready, so the next command never runs on the old boot. If that takes too long, the error says whether Windows got as far
+as resetting the machine, and how busy the VM is; `glovd.log` has the time of the reset.
 
 ## Screen size and full screen
 

@@ -676,10 +676,11 @@ public actor Dispatcher {
     /// a Fast Startup shutdown; the QEMU process stays); a Linux (VZ) guest is stopped with ACPI and started again by the
     /// host, which needs no Guest Service and so also restarts a guest whose Guest Service is not answering (a guest that
     /// reboots itself would stay in the same VZ process). Only the restart holds the VM's lock: the wait
-    /// leaves `vm stop` free. On timeout nothing is forced.
+    /// leaves `vm stop` free. On timeout nothing is forced, and the error says whether a Windows guest got as far as
+    /// resetting the machine (`RebootWatch`).
     private func rebootVM(_ name: String, timeout: Double, force: Bool) async throws -> Results.VMInfo {
         guard timeout.isFinite, timeout > 0 else { throw RPCError(code: RPCError.invalidParams, message: "timeout must be a positive number of seconds") }
-        let previous: String? = try await exclusive(name) {
+        let (previous, watch): (String?, RebootWatch?) = try await exclusive(name) {
             guard let vm = await self.machines[name], await vm.isRunning else { throw GlovError.notRunning }
             let config = try self.home.loadConfig(name)
             if config.install != nil {
@@ -697,7 +698,7 @@ public actor Dispatcher {
                 await self.dropConsole(name)
                 await self.stopGuestService(name)
                 try await self.startVM(name)
-                return previous
+                return (previous, nil)
             }
             // Never a hard reset: without a Guest Service to ask, the caller decides how to restart.
             guard status.state == "ready" else {
@@ -706,8 +707,9 @@ public actor Dispatcher {
                     message: "the Guest Service of VM \(name) is not ready (\(status.state)\(status.problem.map { ": " + $0 } ?? "")), so it cannot restart Windows; restart the VM with \(manual)")
             }
             try await agent.prepareReboot(force: force)
+            let watch = await RebootWatch(vm, log: DaemonLog.vm(name))
             try await agent.requestReboot()
-            return previous
+            return (previous, watch)
         }
         let deadline = ContinuousClock.now + .seconds(timeout)
         while true {
@@ -720,14 +722,16 @@ public actor Dispatcher {
                 rebooted.agent = status
                 return rebooted
             }
+            if ContinuousClock.now >= deadline - .seconds(1) { watch?.sampleCPU() }
             if ContinuousClock.now >= deadline {
+                let seen = watch?.summary().map { ": \($0)" } ?? ""
                 let current = await info(name)
                 let agent = current.agent ?? status
                 let state = (agent?.state ?? "stopped") + (agent?.problem.map { ": " + $0 } ?? "")
                     + (agent?.state == "ready" ? ", still the boot from before the reboot" : "")
                 throw RPCError(
                     code: RPCError.failed,
-                    message: "VM \(name) did not finish rebooting within \(timeout.formatted()) s (VM \(current.state), Guest Service \(state)); look at the guest with 'glov vm screenshot \(name) -o <file>' before deciding on 'glov vm stop --force \(name)'")
+                    message: "VM \(name) did not finish rebooting within \(timeout.formatted()) s (VM \(current.state), Guest Service \(state))\(seen); look at the guest with 'glov vm screenshot \(name) -o <file>' before deciding on 'glov vm stop --force \(name)'")
             }
             try await Task.sleep(for: .milliseconds(100))
         }

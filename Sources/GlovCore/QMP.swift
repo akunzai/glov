@@ -82,6 +82,18 @@ public actor QMPClient {
         return stream
     }
 
+    /// Yields each time QEMU resets the machine (its `RESET` event) after this call; ends when the connection closes.
+    public func resets() -> AsyncStream<Void> {
+        let events = events()
+        let (stream, cont) = AsyncStream<Void>.makeStream()
+        let relay = Task {
+            for await event in events where event.name == "RESET" { cont.yield() }
+            cont.finish()
+        }
+        cont.onTermination = { _ in relay.cancel() }
+        return stream
+    }
+
     /// Ends the reader, which then closes the fd (see `UnixSocket.Handle`).
     public func close() { handle.shutdown() }
 

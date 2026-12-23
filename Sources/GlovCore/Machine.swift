@@ -20,6 +20,12 @@ public protocol DisplaySizeOffering: Machine {
     func offerDisplaySize(width: Int, height: Int) async throws -> Bool
 }
 
+/// A machine that tells when its guest resets it (QEMU), which a guest does at the end of a restart's shutdown.
+public protocol ResetReporting: Machine {
+    /// Yields at each reset after this call; ends with the machine.
+    func resets() async throws -> AsyncStream<Void>
+}
+
 /// A machine the host reaches over vsock (VZ): `connect` opens a connection to a Guest Service port.
 public protocol VsockMachine: Machine {
     /// A blocking file descriptor the caller owns.
@@ -31,6 +37,10 @@ extension VMConfig.Engine {
     public func unsupported(_ what: String) -> GlovError {
         .unsupported("\(what): not supported for \(self == .vz ? "VZ (Linux)" : rawValue) VMs yet")
     }
+}
+
+extension VirtualMachine: ResetReporting {
+    public func resets() async throws -> AsyncStream<Void> { await (try qmpClient()).resets() }
 }
 
 extension VirtualMachine: Machine {
