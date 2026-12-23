@@ -16,7 +16,7 @@ import Testing
         try p.run()
         // A script that refuses exits before reading its input (EPIPE); the deprecated `write(_:)` raises on that and
         // kills the test process. Off the cooperative pool, since a pipe write blocks.
-        let toChild = input.fileHandleForWriting
+        let toChild = input.writerToChild
         await Blocking.run {
             try? toChild.write(contentsOf: Data(stdin.utf8))
             try? toChild.close()
