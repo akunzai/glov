@@ -1,4 +1,5 @@
 import CoreGraphics
+import GlovDaemonAPI
 import Testing
 
 @testable import GlovViewer
@@ -18,6 +19,26 @@ import Testing
         state.frameReceived(connectionID: "replacement")
         #expect(!state.accepts(resumed))
         #expect(state.accepts(try #require(state.ticket)))
+    }
+
+    @Test func inputBelongsToTheScreenAWindowsGlovdNamed() throws {
+        var state = ViewerInputState()
+        state.frameReceived(connectionID: "relay", screen: "7/0", size: CGSize(width: 1280, height: 800))
+        let first = try #require(state.ticket)
+        #expect(first.seen == Params.Seen(width: 1280, height: 800, connectionID: "7/0"))
+        // It names its size, which glovd compares; a drag that began on it is another matter.
+        state.frameReceived(connectionID: "relay", screen: "7/0", size: CGSize(width: 800, height: 600))
+        #expect(state.accepts(first) && state.ticket != first)
+        state.frameReceived(connectionID: "relay", screen: "8/0", size: CGSize(width: 800, height: 600))
+        #expect(!state.accepts(first))
+        state.frameReceived(connectionID: "mac", size: CGSize(width: 800, height: 600))
+        #expect(state.ticket?.seen == nil)
+    }
+
+    @Test func staleInputIsNoFailureOfTheVM() {
+        #expect(describeFailure(RPCError(code: RPCError.staleInput, message: "restarted")).stale)
+        #expect(describeFailure(RemoteDaemonError.staleInput).stale)
+        #expect(!describeFailure(RPCError(code: RPCError.failed, message: "restarted")).stale)
     }
 }
 

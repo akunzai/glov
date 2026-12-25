@@ -92,6 +92,8 @@ type command struct {
 	// agent is glov claude's (codex's, agy's); egress and allowPlain are
 	// its --egress and --allow-plain-secrets for a new VM.
 	agent agentOptions
+	// remote is where the command's glovd is, if not on this PC.
+	remote remoteOptions
 }
 
 type usageError string
@@ -119,6 +121,23 @@ func regrouped(args []string) ([]string, error) {
 }
 
 func parse(args []string) (command, error) {
+	remote, args, err := cutRemote(args)
+	if err != nil {
+		return command{}, err
+	}
+	cmd, err := parseLocal(args)
+	if err != nil || remote.host == "" || cmd.name == "help" {
+		return cmd, err
+	}
+	if !slices.Contains(remoteCommands, cmd.name) {
+		return command{}, usageError(fmt.Sprintf("glov %s is not supported with --remote, only %s: run it on %s", strings.Join(args[:min(2, len(args))], " "), strings.Join(remoteCommands, ", "), remote.host))
+	}
+	cmd.remote = remote
+	return cmd, nil
+}
+
+// parseLocal parses a command line without the options of remoteOptions.
+func parseLocal(args []string) (command, error) {
 	if page, ok, err := helpRequest(args); err != nil || ok {
 		cmd := command{name: "help"}
 		if page != "" {
@@ -138,6 +157,11 @@ func parse(args []string) (command, error) {
 			return command{}, usageError("usage: glov mcp")
 		}
 		return command{name: "mcp"}, nil
+	case "relay":
+		if len(args) > 1 {
+			return command{}, usageError("usage: glov relay")
+		}
+		return command{name: "relay"}, nil
 	case "view":
 		rest, readOnly := flag(args[1:], "read-only")
 		rest, logFPS := flag(rest, "log-fps")

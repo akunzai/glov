@@ -6,7 +6,16 @@ import GlovDaemonAPI
 let invocation: ClientInvocation
 do { invocation = try ClientInvocation(Array(CommandLine.arguments.dropFirst())) }
 catch { Glov.exit(withError: error) }
-let remoteDaemon = invocation.options.remote.map { RemoteDaemon(host: $0, home: invocation.options.remoteHome) }
+#if DEBUG
+// For tests of glov itself, which cannot give /usr/bin/ssh another configuration. A release has no such setting.
+let sshExecutable = ProcessInfo.processInfo.environment["GLOV_TEST_SSH"] ?? "/usr/bin/ssh"
+#else
+let sshExecutable = "/usr/bin/ssh"
+#endif
+let remoteDaemon = invocation.options.remote.map {
+    // An MCP server has far more tools than a relay passes on.
+    RemoteDaemon(host: $0, home: invocation.options.remoteHome, sshExecutable: sshExecutable, relays: invocation.arguments.first != "mcp")
+}
 
 // `glov view` is a plain synchronous command so AppKit gets the main thread; everything else is async.
 // `glov claude ...` is `glov agent claude ...`, for every harness profile's command or name.
@@ -19,7 +28,7 @@ if arguments.first == "view" {
     View.main(Array(arguments.dropFirst()))
 } else {
     let notice: Task<String?, Never>? = {
-        guard remoteDaemon == nil else { return nil }
+        guard remoteDaemon == nil, arguments.first != RelayCommand.configuration.commandName else { return nil }
         let version = GlovVersion.string
         let exePath = UpgradeCommand.resolvedExecutablePath()
         let env = ProcessInfo.processInfo.environment

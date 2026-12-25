@@ -28,13 +28,14 @@ public struct DaemonClient: Sendable {
         try await callWithConnectionID(method, params, expectedConnectionID: expectedConnectionID).result
     }
 
-    public func callWithConnectionID(_ method: String, _ params: JSONValue? = nil, expectedConnectionID: String? = nil) async throws -> (result: JSONValue, connectionID: String?) {
-        if let remote { return try await remote.call(method, params, expectedConnectionID: expectedConnectionID) }
+    /// `relayed` is added to `params` where the call goes through a `glov relay`.
+    public func callWithConnectionID(_ method: String, _ params: JSONValue? = nil, expectedConnectionID: String? = nil, relayed: [String: JSONValue] = [:]) async throws -> (result: JSONValue, connectionID: String?) {
+        if let remote { return try await remote.call(method, params, expectedConnectionID: expectedConnectionID, relayed: relayed) }
         return try await callOnSocket(method, params)
     }
 
     /// Pin the handshake and operation to one accepted socket, even if the daemon restarts between them.
-    func callOnSocket(_ method: String, _ params: JSONValue?, remoteConnectionID: String? = nil,
+    func callOnSocket(_ method: String, _ params: JSONValue?, remote: (host: String, connectionID: String)? = nil,
                       expectedConnectionID: String? = nil) async throws -> (result: JSONValue, connectionID: String?) {
         let fd: Int32
         do {
@@ -44,7 +45,7 @@ public struct DaemonClient: Sendable {
         }
         let handle = UnixSocket.Handle(fd: fd)
         defer { handle.shutdown() } // the reader closes the fd after its last read
-        var replies = UnixSocket.lines(fd: fd, onEnd: { handle.close() }).makeAsyncIterator()
+        var replies = UnixSocket.lines(fd: fd, limit: remote == nil ? .max : Relay.maxLine, onEnd: { handle.close() }).makeAsyncIterator()
         func exchange(_ method: String, _ params: JSONValue?, id: JSONValue) async throws -> JSONValue {
             let request = try JSONEncoder().encode(RPCRequest(id: id, method: method, params: params)) + Data("\n".utf8)
             guard await handle.send(request), let line = await replies.next() else { throw DaemonClientError.closed }
@@ -57,12 +58,12 @@ public struct DaemonClient: Sendable {
         var connectionID: String?
         var operationStarted = false
         do {
-            if let remoteConnectionID {
+            if let remote {
                 let info: Results.DaemonInfo
                 do { info = try await exchange(Method.daemonInfo, nil, id: 0).decode(Results.DaemonInfo.self) }
-                catch let error as RPCError where error.code == RPCError.methodNotFound { throw RemoteDaemonError.incompatible }
-                guard info.protocolVersion == DaemonProtocol.version else { throw RemoteDaemonError.incompatible }
-                connectionID = remoteConnectionID + ":" + info.instanceID
+                catch let error as RPCError where error.code == RPCError.methodNotFound { throw RemoteDaemonError.incompatible(host: remote.host) }
+                guard info.protocolVersion == DaemonProtocol.version else { throw RemoteDaemonError.incompatible(host: remote.host) }
+                connectionID = remote.connectionID + ":" + info.instanceID
                 if let expectedConnectionID, expectedConnectionID != connectionID { throw RemoteDaemonError.staleInput }
             }
             operationStarted = true
@@ -70,8 +71,8 @@ public struct DaemonClient: Sendable {
         } catch let error as RemoteDaemonError { throw error }
         catch let error as RPCError { throw error }
         catch {
-            guard remoteConnectionID != nil else { throw error }
-            if operationStarted { throw RemoteDaemonError.outcomeUnknown(method: method, reason: "\(error)") }
+            guard let remote else { throw error }
+            if operationStarted { throw RemoteDaemonError.outcomeUnknown(method: method, reason: "\(remote.host): \(error)") }
             throw RemoteDaemonError.connection("\(error)")
         }
     }

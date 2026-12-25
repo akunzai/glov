@@ -25,6 +25,9 @@ through Windows' Host Compute Service, with `glovd` running as the user, a small
 that need SYSTEM, and the Guest Service on `hv_sock`. It also has
 isolated harness VMs (Linux), disk-only snapshots and `glov view` for Windows VMs, but no live snapshots.
 
+`glov --remote <host> view <vm>` opens that window onto a VM of another computer, over your own SSH, between Macs and
+Windows PCs in any direction ([Remote access](docs/remote.md)).
+
 ```mermaid
 flowchart LR
   client["MCP client"] -- stdio --> mcp["glov mcp"]
@@ -80,7 +83,7 @@ glov view win11
 - [Linux VMs](docs/linux.md): Ubuntu and Debian, and live host folder shares
 - [Run a coding agent in an isolated VM](docs/isolated-harness-vms.md): the threat model, setup, egress and its limits
 - [Networking](docs/networking.md): what each engine's network reaches, isolated VMs, model API keys and port forwards
-- [Remote access](docs/remote.md): driving the VMs of another Mac over SSH
+- [Remote access](docs/remote.md): the VMs of another Mac or Windows PC over SSH
 - [Updates and resource use](docs/operations.md): updating the Guest Service, and `glov vm stats`
 - [Naming](docs/naming.md): the naming contract
 - [The Guest Service protocol](docs/guest-protocol.md)

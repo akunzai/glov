@@ -23,13 +23,21 @@ type Conn interface {
 // ErrStale reports input for a connection that is gone. It was not sent.
 var ErrStale = errors.New("the connection this input was made on has ended")
 
+// Client is one connection to a glovd: an *rpc.Client or a *relay.Conn.
+type Client interface {
+	Call(ctx context.Context, method string, params, result any) error
+	// Err is why the connection ended, or nil while it is up.
+	Err() error
+	Close() error
+}
+
 // Redialer is a Conn over one connection at a time, made anew once it ended.
 type Redialer struct {
 	// Dial connects to glovd.
-	Dial func(context.Context) (*rpc.Client, error)
+	Dial func(context.Context) (Client, error)
 
 	mu     sync.Mutex // held while connecting
-	client *rpc.Client
+	client Client
 	made   int
 }
 
@@ -49,7 +57,7 @@ func (r *Redialer) Call(ctx context.Context, on, method string, params, result a
 	return id, err
 }
 
-func (r *Redialer) connection(ctx context.Context, on string) (*rpc.Client, string, error) {
+func (r *Redialer) connection(ctx context.Context, on string) (Client, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	up := r.client != nil && r.client.Err() == nil

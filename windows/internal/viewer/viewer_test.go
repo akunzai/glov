@@ -454,7 +454,7 @@ func TestDecodeRefusesAHugePicture(t *testing.T) {
 
 func TestRedialer(t *testing.T) {
 	var ends []net.Conn
-	r := &Redialer{Dial: func(context.Context) (*rpc.Client, error) {
+	r := &Redialer{Dial: func(context.Context) (Client, error) {
 		if len(ends) == 2 {
 			return nil, errors.New("glovd is not running")
 		}
@@ -472,7 +472,7 @@ func TestRedialer(t *testing.T) {
 		t.Errorf("on the same connection: %q, %v", again, err)
 	}
 	ends[0].Close()
-	<-r.client.Done()
+	<-r.client.(*rpc.Client).Done()
 	if _, err := r.Call(t.Context(), id, "m", nil, &n); !errors.Is(err, ErrStale) || len(ends) != 1 {
 		t.Errorf("input for a connection that ended: %v, %d connections", err, len(ends))
 	}
@@ -488,7 +488,7 @@ func TestRedialer(t *testing.T) {
 	if _, err := r.Call(hung, second, "hang", nil, nil); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
-	<-r.client.Done() // so glovd gives up what waited
+	<-r.client.(*rpc.Client).Done() // so glovd gives up what waited
 	r.Close()
 	if _, err := r.Call(t.Context(), "", "m", nil, &n); err == nil || err.Error() != "glovd is not running" {
 		t.Error(err)

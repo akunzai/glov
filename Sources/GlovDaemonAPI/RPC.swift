@@ -27,6 +27,10 @@ public struct RPCError: Codable, Error, Sendable, Equatable, CustomStringConvert
     /// The change would let a `tmpfs` secret's real value reach any host (an open VM): repeat it with
     /// `allowPlainSecrets` once the owner confirms.
     public static let plainSecrets = -32002
+    /// A Windows glovd's refusal of input meant for a connection to the screen, or a screen size, that is no longer the VM's.
+    public static let staleInput = -32003
+    /// In `Relay.Hello` only: no glovd runs on the host.
+    public static let notRunning = -32010
 
     public var code: Int
     public var message: String
@@ -331,41 +335,59 @@ public enum Params {
         public init(vm: String, maxWidth: Int? = nil, region: Region? = nil) { self.vm = vm; self.maxWidth = maxWidth; self.region = region }
     }
 
+    /// The picture that input was made on, for a glovd that gave it a `connectionID`: it refuses the input as
+    /// `RPCError.staleInput` once that is no longer the VM's screen.
+    public struct Seen: Sendable, Equatable {
+        public var width: Int, height: Int
+        public var connectionID: String
+        public init(width: Int, height: Int, connectionID: String) { self.width = width; self.height = height; self.connectionID = connectionID }
+    }
+
     public struct Click: Codable, Sendable {
         public var vm: String
         public var x: Int, y: Int
         public var button: String?
         public var count: Int?
-        public init(vm: String, x: Int, y: Int, button: String? = nil, count: Int? = nil) {
+        public var frameWidth: Int?, frameHeight: Int?, connectionID: String?
+        public init(vm: String, x: Int, y: Int, button: String? = nil, count: Int? = nil, seen: Seen? = nil) {
             self.vm = vm; self.x = x; self.y = y; self.button = button; self.count = count
+            frameWidth = seen?.width; frameHeight = seen?.height; connectionID = seen?.connectionID
         }
     }
 
     public struct Move: Codable, Sendable {
         public var vm: String
         public var x: Int, y: Int
-        public init(vm: String, x: Int, y: Int) { self.vm = vm; self.x = x; self.y = y }
+        public var frameWidth: Int?, frameHeight: Int?, connectionID: String?
+        public init(vm: String, x: Int, y: Int, seen: Seen? = nil) {
+            self.vm = vm; self.x = x; self.y = y
+            frameWidth = seen?.width; frameHeight = seen?.height; connectionID = seen?.connectionID
+        }
     }
 
     public struct Drag: Codable, Sendable {
         public var vm: String
         public var fromX: Int, fromY: Int, toX: Int, toY: Int
         public var button: String?
-        public init(vm: String, fromX: Int, fromY: Int, toX: Int, toY: Int, button: String? = nil) {
+        public var frameWidth: Int?, frameHeight: Int?, connectionID: String?
+        public init(vm: String, fromX: Int, fromY: Int, toX: Int, toY: Int, button: String? = nil, seen: Seen? = nil) {
             self.vm = vm; self.fromX = fromX; self.fromY = fromY; self.toX = toX; self.toY = toY; self.button = button
+            frameWidth = seen?.width; frameHeight = seen?.height; connectionID = seen?.connectionID
         }
     }
 
     public struct TypeText: Codable, Sendable {
         public var vm: String
         public var text: String
-        public init(vm: String, text: String) { self.vm = vm; self.text = text }
+        public var connectionID: String?
+        public init(vm: String, text: String, seen: Seen? = nil) { self.vm = vm; self.text = text; connectionID = seen?.connectionID }
     }
 
     public struct Key: Codable, Sendable {
         public var vm: String
         public var key: String
-        public init(vm: String, key: String) { self.vm = vm; self.key = key }
+        public var connectionID: String?
+        public init(vm: String, key: String, seen: Seen? = nil) { self.vm = vm; self.key = key; connectionID = seen?.connectionID }
     }
 
     /// `exec.run` and `exec.start`; `timeout` (seconds, default 30, at most 50) only applies to `exec.run`.
@@ -461,8 +483,10 @@ public enum Params {
         public var vm: String
         public var x: Int, y: Int
         public var dx: Int?, dy: Int?
-        public init(vm: String, x: Int, y: Int, dx: Int? = nil, dy: Int? = nil) {
+        public var frameWidth: Int?, frameHeight: Int?, connectionID: String?
+        public init(vm: String, x: Int, y: Int, dx: Int? = nil, dy: Int? = nil, seen: Seen? = nil) {
             self.vm = vm; self.x = x; self.y = y; self.dx = dx; self.dy = dy
+            frameWidth = seen?.width; frameHeight = seen?.height; connectionID = seen?.connectionID
         }
     }
 }
@@ -669,13 +693,15 @@ public enum Results {
 
     public struct VMInfo: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
-            case name, state, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records, display, screenFits
+            case name, state, os, pid, engine, installFailure, install, warning, egress, ssh, forwards, dns, records, display, screenFits
             case agent = "guestService"
         }
         public var name: String
         /// "running" or "stopped"; for a VM `vm create` is installing Windows on, "installing" (running) until the install
         /// is done, or "install-failed".
         public var state: String
+        /// "windows" for a Windows VM of a Windows PC; a Mac tells none.
+        public var os: String?
         public var pid: Int32?
         /// Only while the VM runs.
         public var agent: GuestServiceStatus?
@@ -826,6 +852,8 @@ public enum Results {
         public var width: Int, height: Int
         /// Size of the whole screen in screenshot pixels; input coordinates are relative to it.
         public var frameWidth: Int, frameHeight: Int
+        /// A Windows glovd's name for its connection to the screen, for `Params.Seen`.
+        public var connectionID: String?
         public init(png: String, width: Int, height: Int, frameWidth: Int, frameHeight: Int) {
             self.png = png; self.width = width; self.height = height; self.frameWidth = frameWidth; self.frameHeight = frameHeight
         }
