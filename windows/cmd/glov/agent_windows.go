@@ -176,10 +176,17 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 		// Whatever the session's end, bring the guest's commits back.
 		repo.fetch(vm, branch)
 	}
-	if _, ok := errors.AsType[exitCode](sshErr); ok {
+	return sessionEnd(sshErr)
+}
+
+// sessionEnd drops the harness's own exit code from what runSSH returned, but
+// not ssh's for a failure of its own, such as to sign in.
+func sessionEnd(err error) error {
+	const sshFailed = 255
+	if code, ok := errors.AsType[exitCode](err); ok && code != sshFailed {
 		return nil
 	}
-	return sshErr
+	return err
 }
 
 // runProjectFetch is glov vm fetch: the guest's branches of a project's VM
