@@ -6,8 +6,9 @@ enum AppIcon {
     enum Variant: Equatable { case plain, windows, linux }
 
     /// Windows runs on the `qemu` engine and Linux on `vz`; anything else gets the plain mark.
-    static func variant(engine: String?) -> Variant {
-        switch engine {
+    static func variant(engine: String?, os: String? = nil) -> Variant {
+        if os == "windows" { return .windows }  // of a Windows PC
+        return switch engine {
         case "qemu": .windows
         case "vz": .linux
         default: .plain

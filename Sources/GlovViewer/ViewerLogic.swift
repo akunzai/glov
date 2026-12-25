@@ -8,20 +8,30 @@ struct ViewerInputState {
     struct Ticket: Equatable, Sendable {
         let generation: Int
         let connectionID: String?
+        /// A Windows glovd's name for its connection to the screen (`Results.Screenshot`).
+        var screen: String?
+        /// The size of the frame that coordinates are of.
+        var size = CGSize.zero
+
+        /// What tells such a glovd which picture the input was made on.
+        var seen: Params.Seen? { screen.map { Params.Seen(width: Int(size.width), height: Int(size.height), connectionID: $0) } }
     }
     private var generation = 0
     private var connected = false
-    private var connectionID: String?
-    var ticket: Ticket? { connected ? Ticket(generation: generation, connectionID: connectionID) : nil }
+    private var latest = Ticket(generation: 0, connectionID: nil)
+    var ticket: Ticket? {
+        connected ? Ticket(generation: generation, connectionID: latest.connectionID, screen: latest.screen, size: latest.size) : nil
+    }
 
-    mutating func frameReceived(connectionID: String?) {
-        if connected && self.connectionID != connectionID { generation += 1 }
-        self.connectionID = connectionID
+    mutating func frameReceived(connectionID: String?, screen: String? = nil, size: CGSize = .zero) {
+        if connected && (latest.connectionID != connectionID || latest.screen != screen) { generation += 1 }
+        latest = Ticket(generation: generation, connectionID: connectionID, screen: screen, size: size)
         connected = true
     }
 
     mutating func disconnected() { connected = false; generation += 1 }
-    func accepts(_ ticket: Ticket) -> Bool { self.ticket == ticket }
+    /// Takes input made on a frame of another size too: it names that.
+    func accepts(_ ticket: Ticket) -> Bool { connected && ticket.generation == generation }
 }
 
 /// Where the frame sits inside a view of `viewSize`, scaled to fit and centred (letterboxed).
@@ -128,8 +138,10 @@ enum KeyMapper {
     }
 }
 
-/// A message for the window when a daemon call fails, and whether it means input is refused rather than the VM or daemon being away.
-func describeFailure(_ error: Error) -> (text: String, inputRefused: Bool) {
+/// A message for the window when a daemon call fails, whether it means input is refused rather than the VM or daemon being
+/// away, and whether the input was only for a picture that is gone, which the next frame puts right.
+func describeFailure(_ error: Error) -> (text: String, inputRefused: Bool, stale: Bool) {
     let text = "\(error)"
-    return (text, text.contains("agent control is disabled"))
+    let stale = if case RemoteDaemonError.staleInput = error { true } else { (error as? RPCError)?.code == RPCError.staleInput }
+    return (text, text.contains("agent control is disabled"), stale)
 }

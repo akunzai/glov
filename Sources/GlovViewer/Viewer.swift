@@ -24,6 +24,8 @@ struct Frame: @unchecked Sendable {
     /// Size of the whole screen in screenshot pixels; input coordinates are relative to it.
     let size: CGSize
     let connectionID: String?
+    /// A Windows glovd's connection to the screen.
+    let screen: String?
     let payloadBytes: Int
     let roundTrip: Duration
 }
@@ -32,13 +34,17 @@ struct Frame: @unchecked Sendable {
 func fetchFrame(vm: String, client: DaemonClient) async throws -> Frame {
     let started = ContinuousClock.now
     // The guest's own pixels: the window scales them, and a full-screen guest is wider than the daemon's 1280 default.
-    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm, maxWidth: 8192)))
+    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm, maxWidth: Relay.maxSide)),
+        relayed: ["aside": true])  // a Windows glovd then keeps an agent's coordinates those of its own screenshot
     let shot = try reply.result.decode(Results.Screenshot.self)
-    guard let data = Data(base64Encoded: shot.png), let src = CGImageSourceCreateWithData(data as CFData, nil),
+    guard (1...Relay.maxSide).contains(shot.frameWidth), (1...Relay.maxSide).contains(shot.frameHeight) else {
+        throw DaemonClientError.badReply("a screen of \(shot.frameWidth)x\(shot.frameHeight)")
+    }
+    guard let data = Data(base64Encoded: shot.png), Relay.isPicture(data), let src = CGImageSourceCreateWithData(data as CFData, nil),
         let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
     else { throw DaemonClientError.badReply("screenshot is not a PNG") }
     return Frame(image: image, size: CGSize(width: shot.frameWidth, height: shot.frameHeight), connectionID: reply.connectionID,
-                 payloadBytes: shot.png.utf8.count, roundTrip: ContinuousClock.now - started)
+                 screen: shot.connectionID, payloadBytes: shot.png.utf8.count, roundTrip: ContinuousClock.now - started)
 }
 
 enum InputOp: Sendable {
@@ -147,7 +153,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     var frameTime = Duration.zero
     var inputTime = Duration.zero
     var inputCount = 0
-    /// The guest's screen follows the window (virtio-gpu); otherwise the window keeps the guest's aspect ratio.
+    /// The guest's screen follows the window (virtio-gpu, and not read-only); otherwise the window keeps the guest's aspect ratio.
     var fitsGuest = false
     var fitter = DisplayFitter()
     var fitTask: Task<Void, Never>?
@@ -204,7 +210,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     /// Replaces the plain Dock icon with the badge for the VM's guest OS, so two viewers are told apart at a glance.
     func badgeIcon() async {
         guard let info = try? await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self) else { return }
-        let variant = AppIcon.variant(engine: info.engine)
+        let variant = AppIcon.variant(engine: info.engine, os: info.os)
         if variant != .plain, let image = AppIcon.image(variant) { NSApplication.shared.applicationIconImage = image }
     }
 
@@ -212,7 +218,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     /// or restarted onto virtio-gpu, since the viewer opened.
     func updateFitting() async {
         guard let info = try? await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self) else { return }
-        fitsGuest = info.screenFits == true
+        fitsGuest = info.screenFits == true && !readOnly
         if fitsGuest {
             window.contentAspectRatio = .zero
             window.contentResizeIncrements = NSSize(width: 1, height: 1)
@@ -229,8 +235,8 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     /// Asks the guest for the window's size once it has stopped changing (a live resize sends many).
     func scheduleFit(after delay: Duration = .milliseconds(400)) {
-        guard fitsGuest else { return }
         fitTask?.cancel()
+        guard fitsGuest, !readOnly else { return }
         fitTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
@@ -240,7 +246,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     func fit() async {
         let size = screen.bounds.size
-        guard let wanted = fitter.request(for: size) else { return }
+        guard !readOnly, let wanted = fitter.request(for: size) else { return }
         do {
             _ = try await client.call(Method.screenFit, Params.ScreenFit(vm: vm, width: wanted.width, height: wanted.height), as: Results.ScreenFit.self)
             fitter.succeeded()
@@ -290,8 +296,8 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     func show(_ frame: Frame) {
         if logFps, pacer.failing { FileHandle.standardError.write(Data("viewer: frame stream recovered\n".utf8)) }
         // A nil ticket is a new connection too: frames without a connection ID would otherwise compare equal to it.
-        let firstOfConnection = inputState.ticket == nil || inputState.ticket?.connectionID != frame.connectionID
-        inputState.frameReceived(connectionID: frame.connectionID)
+        let firstOfConnection = inputState.ticket.map { $0.connectionID != frame.connectionID || $0.screen != frame.screen } ?? true
+        inputState.frameReceived(connectionID: frame.connectionID, screen: frame.screen, size: frame.size)
         screen.layer?.opacity = 1
         if screen.frameSize != frame.size {
             let first = screen.frameSize == .zero
@@ -352,29 +358,32 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
             guard !readOnly, !inputRefused, inputState.accepts(ticket) else { continue }
             let started = ContinuousClock.now
             do {
-                try await deliver(op, connectionID: ticket.connectionID)
+                try await deliver(op, on: ticket)
                 inputTime += ContinuousClock.now - started
                 inputCount += 1
             } catch {
                 let f = describeFailure(error)
-                if f.inputRefused { inputRefused = true } else { inputState.disconnected(); setProblem(f.text) }
+                if f.inputRefused { inputRefused = true } else {
+                    inputState.disconnected()
+                    if !f.stale { setProblem(f.text) }
+                }
                 refreshBanner()
             }
         }
     }
 
-    func deliver(_ op: InputOp, connectionID: String?) async throws {
-        let vm = vm
+    func deliver(_ op: InputOp, on ticket: ViewerInputState.Ticket) async throws {
+        let vm = vm, seen = ticket.seen
         func call<P: Encodable>(_ method: String, _ p: P) async throws {
-            _ = try await client.call(method, try JSONValue(encoding: p), expectedConnectionID: connectionID)
+            _ = try await client.call(method, try JSONValue(encoding: p), expectedConnectionID: ticket.connectionID)
         }
         switch op {
-        case .move(let x, let y): try await call(Method.move, Params.Move(vm: vm, x: x, y: y))
-        case .click(let x, let y, let b, let n): try await call(Method.click, Params.Click(vm: vm, x: x, y: y, button: b, count: n))
-        case .drag(let f, let t): try await call(Method.drag, Params.Drag(vm: vm, fromX: f.0, fromY: f.1, toX: t.0, toY: t.1))
-        case .scroll(let x, let y, let dx, let dy): try await call(Method.scroll, Params.Scroll(vm: vm, x: x, y: y, dx: dx, dy: dy))
-        case .action(.type(let s)): try await call(Method.type, Params.TypeText(vm: vm, text: s))
-        case .action(.key(let k)), .keyCombo(let k): try await call(Method.key, Params.Key(vm: vm, key: k))
+        case .move(let x, let y): try await call(Method.move, Params.Move(vm: vm, x: x, y: y, seen: seen))
+        case .click(let x, let y, let b, let n): try await call(Method.click, Params.Click(vm: vm, x: x, y: y, button: b, count: n, seen: seen))
+        case .drag(let f, let t): try await call(Method.drag, Params.Drag(vm: vm, fromX: f.0, fromY: f.1, toX: t.0, toY: t.1, seen: seen))
+        case .scroll(let x, let y, let dx, let dy): try await call(Method.scroll, Params.Scroll(vm: vm, x: x, y: y, dx: dx, dy: dy, seen: seen))
+        case .action(.type(let s)): try await call(Method.type, Params.TypeText(vm: vm, text: s, seen: seen))
+        case .action(.key(let k)), .keyCombo(let k): try await call(Method.key, Params.Key(vm: vm, key: k, seen: seen))
         }
     }
 
@@ -404,7 +413,8 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc func toggleReadOnly() {
         readOnly.toggle()
-        inputState.disconnected()
+        if readOnly { fitTask?.cancel() }
+        inputState.disconnected()  // the next frame then decides on fitting anew
         readOnlyItem?.state = readOnly ? .on : .off
         refreshBanner()
     }
