@@ -45,6 +45,7 @@ func runView(cmd command) error {
 	}}
 	defer conn.Close()
 	return window.Run(ctx, viewer.Title(vm, ""), func(changed func()) *viewer.Viewer {
+		fmt.Fprintln(os.Stderr, viewer.Hint(vm, "", cmd.readOnly))
 		return viewer.New(conn, viewer.Options{VM: vm, ReadOnly: cmd.readOnly, Local: true, LogFPS: cmd.logFPS, Log: os.Stderr, Changed: changed})
 	})
 }

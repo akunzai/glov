@@ -4,6 +4,14 @@ import Testing
 
 @testable import GlovViewer
 
+@Suite struct ViewerHintTests {
+    @Test func saysWhereCtrlCEndsTheViewer() {
+        #expect(viewerHint(vm: "win", host: nil, readOnly: false)
+            == "Viewing win. To end, close the window or press Ctrl+C here; keys pressed in the window go to the VM.")
+        #expect(viewerHint(vm: "win", host: "pc", readOnly: true) == "Viewing win @ pc. To end, close the window or press Ctrl+C here.")
+    }
+}
+
 @Suite struct ViewerConnectionTests {
     @Test func inputRequiresAFrameAndNeverSurvivesADisconnect() throws {
         var state = ViewerInputState()

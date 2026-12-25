@@ -47,6 +47,19 @@ func Title(vm, host string) string {
 	return vm + " - glov"
 }
 
+// Hint tells the terminal how to end the viewer. The window opens in front, so
+// a Ctrl+C meant for the terminal easily goes to the guest.
+func Hint(vm, host string, readOnly bool) string {
+	if host != "" {
+		vm += " @ " + host
+	}
+	hint := "Viewing " + vm + ". To end, close the window or press Ctrl+C here"
+	if !readOnly {
+		hint += "; keys pressed in the window go to the VM"
+	}
+	return hint + "."
+}
+
 // Options are what New takes besides the connection.
 type Options struct {
 	VM       string

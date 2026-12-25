@@ -229,7 +229,8 @@ The window shows the VM's screen about 10 times a second and sends it your keybo
 elevation and is a plain client of `glovd`: closing it, or Ctrl+C in its terminal, leaves the VM running. A Linux VM has no
 screen, so use `glov vm console` for it.
 
-- **Keys.** While input is forwarded, Alt, F10 and Alt+F4 go to the guest; in read-only mode they work the window.
+- **Keys.** While input is forwarded, Alt, F10, Alt+F4 and Ctrl+C go to the guest; in read-only mode the first three
+  work the window. To end the viewer with Ctrl+C, press it in the terminal.
   Shortcuts with the Windows key and Ctrl+Alt+Delete stay with this PC: Input > Send Ctrl+Alt+Delete sends the latter.
   Only printable US-ASCII can be typed, and the guest needs a US keyboard layout ([above](#screen-and-input)); the
   window turns your input method off for itself. A click or drag reaches the guest when you release the button.

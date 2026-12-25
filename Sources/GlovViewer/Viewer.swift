@@ -201,6 +201,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         // `activate()` is ignored and the window opens behind it; only the deprecated forced form brings it forward.
         NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeFirstResponder(screen)
+        FileHandle.standardError.write(Data((viewerHint(vm: vm, host: client.remoteHost, readOnly: readOnly) + "\n").utf8))
         refreshBanner()
         Task { await sendLoop() }
         Task { await pollLoop() }
