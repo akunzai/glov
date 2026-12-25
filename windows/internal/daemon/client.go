@@ -19,7 +19,7 @@ var ErrNotRunning = errors.New("glovd is not running (glov host install sets it 
 // handshake checks that glovd on c speaks this glov's protocol and
 // returns the client; it closes c on error.
 func handshake(ctx context.Context, c net.Conn, notify rpc.NotifyFunc) (*rpc.Client, error) {
-	client := rpc.New(c, notify)
+	client := rpc.NewMax(c, notify, api.MaxFrame)
 	var info api.Info
 	if err := client.Call(ctx, api.MethodInfo, nil, &info); err != nil {
 		client.Close()

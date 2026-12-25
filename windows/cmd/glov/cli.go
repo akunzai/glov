@@ -48,6 +48,9 @@ type command struct {
 	// ref, verify and watch are share sync's and share status's.
 	ref           string
 	verify, watch bool
+	// output and maxWidth are vm screenshot's.
+	output   string
+	maxWidth int
 	// noStart is vm create's --no-start.
 	noStart bool
 	// noSessions is vm create's --no-sessions: with --harness, no
@@ -253,6 +256,29 @@ func parse(args []string) (command, error) {
 				return command{}, usageError("usage: glov vm console <vm> [--follow]")
 			}
 			return command{name: "vm console", vm: rest[0], watch: follow || f}, nil
+		case "screenshot":
+			rest := slices.Clone(args[2:])
+			if i := slices.Index(rest, "-o"); i >= 0 {
+				rest[i] = "--output"
+			}
+			cmd := command{name: "vm screenshot"}
+			pos, err := options(rest, map[string]func(string) error{
+				"output": func(v string) error { cmd.output = v; return nil },
+				"max-width": func(v string) (err error) {
+					if cmd.maxWidth, err = strconv.Atoi(v); err != nil || cmd.maxWidth < 1 {
+						return fmt.Errorf("--max-width %s: want a positive number", v)
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				return command{}, usageError("glov vm screenshot: " + err.Error())
+			}
+			if len(pos) != 1 || pos[0] == "" || cmd.output == "" {
+				return command{}, usageError("usage: glov vm screenshot <vm> -o <file> [--max-width N]")
+			}
+			cmd.vm = pos[0]
+			return cmd, nil
 		case "land":
 			rest, yes := flag(args[2:], "yes")
 			if len(rest) < 1 || len(rest) > 2 || rest[0] == "" || strings.HasPrefix(rest[0], "-") || (len(rest) == 2 && strings.HasPrefix(rest[1], "-")) {

@@ -3,14 +3,19 @@ package vmrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"time"
 
+	"github.com/Microsoft/go-winio"
 	"github.com/Microsoft/go-winio/pkg/guid"
+	"golang.org/x/sys/windows"
 
+	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/guest"
 	"github.com/akunzai/glov/windows/internal/rpc"
+	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
 // guest is the running VM id's Guest Service connection and boot.
@@ -109,4 +114,49 @@ func (m *Manager) Dial(ctx context.Context, id string, port uint32) (net.Conn, e
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return guest.DialPort(ctx, vmID, port)
+}
+
+// displayWait is how long DialDisplay looks for the pipe of a VM that runs:
+// one that just started has none yet, and one that is stopping none any more.
+const displayWait = 2 * time.Second
+
+// DialDisplay connects to the RDP server of the running VM id's display.
+func (m *Manager) DialDisplay(ctx context.Context, id string) (net.Conn, error) {
+	for start := time.Now(); ; {
+		if !m.Running(id) {
+			return nil, ErrNotRunning
+		}
+		c, err := dialDisplay(ctx, broker.DisplayPipe(id), winsec.SYSTEM)
+		if !errors.Is(err, ErrNoDisplay) || time.Since(start) >= displayWait {
+			return c, err
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// dialDisplay connects to the pipe at path, which must be wantOwner's: any
+// user can make a pipe of that name while the VM is off, but only Windows
+// one that SYSTEM owns, as it does for a VM's worker process. The server
+// learns nothing about who connects.
+func dialDisplay(ctx context.Context, path, wantOwner string) (net.Conn, error) {
+	c, err := winio.DialPipeContext(ctx, path)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return nil, ErrNoDisplay
+	}
+	if err != nil {
+		return nil, fmt.Errorf("connect to the VM's display: %w", err)
+	}
+	owner, err := winsec.PipeOwner(c)
+	if err == nil && owner != wantOwner {
+		err = fmt.Errorf("%s is owned by %s, not %s: another program holds the VM's display pipe", path, owner, wantOwner)
+	}
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
 }

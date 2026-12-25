@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +28,10 @@ import (
 // fakeRunner runs VMs in memory. A started VM's Guest Service is ready
 // unless guestSilent is set.
 type fakeRunner struct {
-	mu       sync.Mutex
-	running  map[string]bool
+	mu      sync.Mutex
+	running map[string]bool
+	// display is what DialDisplay does; nil refuses.
+	display  func() (net.Conn, error)
 	started  []vmrun.Spec
 	adopted  []string
 	released []string
@@ -127,6 +130,12 @@ func (f *fakeRunner) Stop(ctx context.Context, id string, force bool) error {
 		return vmrun.ErrNotRunning
 	}
 	delete(f.running, id)
+	for _, spec := range slices.Backward(f.started) {
+		if spec.ID == id {
+			spec.OnStopped()
+			break
+		}
+	}
 	f.stops = append(f.stops, force)
 	return nil
 }
@@ -581,6 +590,13 @@ func (f *fakeRunner) DialSSH(_ context.Context, id string) (io.ReadWriteCloser, 
 	a, b := net.Pipe()
 	go func() { io.Copy(b, b); b.Close() }()
 	return a, nil
+}
+
+func (f *fakeRunner) DialDisplay(_ context.Context, id string) (net.Conn, error) {
+	if f.display != nil {
+		return f.display()
+	}
+	return nil, vmrun.ErrNoDisplay
 }
 
 func TestSSHRelay(t *testing.T) {

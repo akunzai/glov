@@ -23,7 +23,7 @@ On a Mac:
 On a Windows PC, the same `glov` commands and MCP tools drive Linux guests (Ubuntu or Debian) and Windows 11 guests
 through Windows' Host Compute Service, with `glovd` running as the user, a small `glov-broker` service making the HCS calls
 that need SYSTEM, and the Guest Service on `hv_sock`. It also has
-isolated harness VMs (Linux) and disk-only snapshots, but no VM window, screenshots or live snapshots.
+isolated harness VMs (Linux) and disk-only snapshots, but no VM window or live snapshots.
 
 ```mermaid
 flowchart LR

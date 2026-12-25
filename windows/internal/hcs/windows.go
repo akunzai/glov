@@ -4,8 +4,8 @@ package hcs
 
 import "strconv"
 
-// WindowsVM describes a Windows VM: Secure Boot, no TPM, and one network
-// adapter.
+// WindowsVM describes a Windows VM: Secure Boot, no TPM, a screen, a keyboard,
+// a pointer and one network adapter.
 type WindowsVM struct {
 	// Owner, User, CPUs, MemoryMiB, Disk and KeepRunning are LinuxVM's.
 	Owner       string
@@ -19,7 +19,17 @@ type WindowsVM struct {
 	Media []string
 	// Adapter is the VM's network adapter.
 	Adapter Adapter
+	// Display is the named pipe the VM's worker process serves its screen
+	// and input on, over RDP; only User can open it.
+	Display string
 }
+
+// ScreenWidth and ScreenHeight are a Windows VM's screen, the size the macOS
+// edition gives its guests.
+const (
+	ScreenWidth  = 1280
+	ScreenHeight = 800
+)
 
 // Adapter is a network adapter on an HCN endpoint. ID names the device in the
 // guest: the same one on every start, or the guest installs it anew.
@@ -62,6 +72,13 @@ func (v WindowsVM) Document() map[string]any {
 				"NetworkAdapters": map[string]any{v.Adapter.ID: map[string]string{
 					"EndpointId": v.Adapter.EndpointID, "MacAddress": v.Adapter.MacAddress,
 				}},
+				"VideoMonitor": map[string]any{
+					"HorizontalResolution": ScreenWidth, "VerticalResolution": ScreenHeight,
+					// Without AccessSids only administrators could open it.
+					"ConnectionOptions": map[string]any{"NamedPipe": v.Display, "AccessSids": []string{v.User}},
+				},
+				"Keyboard": map[string]any{},
+				"Mouse":    map[string]any{},
 			},
 		},
 	}

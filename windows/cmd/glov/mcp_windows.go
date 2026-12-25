@@ -22,8 +22,8 @@ import (
 
 // glov mcp serves the macOS edition's MCP tools (Sources/glov/MCPCommand.swift)
 // over stdio, with the same names, descriptions and input schemas where this
-// edition has the feature. Tools it lacks (screenshot and input) are
-// absent, not failing at call time; snapshots are disk-only. Each call dials glovd as
+// edition has the feature; snapshots are disk-only, and only Windows VMs have
+// a screen. Each call dials glovd as
 // the user, so glovd authorizes it against the owner's SID as it does
 // the CLI, and host files are read and written as the user.
 
@@ -48,37 +48,41 @@ func (s *mcpServer) server() *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "glov", Version: version}, nil)
 	for _, t := range mcpTools {
 		srv.AddTool(t.tool(), func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			text, err := s.call(ctx, t, req.Params.Arguments)
+			content, err := s.call(ctx, t, req.Params.Arguments)
 			if err != nil {
 				r := &mcp.CallToolResult{}
 				r.Content = []mcp.Content{&mcp.TextContent{Text: err.Error()}}
 				r.IsError = true
 				return r, nil
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+			return &mcp.CallToolResult{Content: content}, nil
 		})
 	}
 	return srv
 }
 
-func (s *mcpServer) call(ctx context.Context, t mcpTool, raw []byte) (string, error) {
+func (s *mcpServer) call(ctx context.Context, t mcpTool, raw []byte) ([]mcp.Content, error) {
 	var a mcpArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &a); err != nil {
-			return "", fmt.Errorf("arguments: %v", err)
+			return nil, fmt.Errorf("arguments: %v", err)
 		}
 	}
 	for _, r := range t.required {
 		if !a.has(r) {
-			return "", fmt.Errorf("%s needs %s", t.name, r)
+			return nil, fmt.Errorf("%s needs %s", t.name, r)
 		}
 	}
 	c, err := s.dial(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer c.Close()
-	return t.run(ctx, c, a)
+	if t.name == "screenshot" {
+		return screenshot(ctx, c, a)
+	}
+	text, err := t.run(ctx, c, a)
+	return []mcp.Content{&mcp.TextContent{Text: text}}, err
 }
 
 // mcpArgs holds every tool's arguments; each tool reads its own.
@@ -108,6 +112,19 @@ type mcpArgs struct {
 	Denied    bool              `json:"denied"`
 	Limit     int               `json:"limit"`
 	Name      string            `json:"name"`
+	MaxWidth  *int              `json:"maxWidth"`
+	Region    *api.Region       `json:"region"`
+	X         *int              `json:"x"`
+	Y         *int              `json:"y"`
+	FromX     *int              `json:"fromX"`
+	FromY     *int              `json:"fromY"`
+	ToX       *int              `json:"toX"`
+	ToY       *int              `json:"toY"`
+	DX        int               `json:"dx"`
+	DY        int               `json:"dy"`
+	Button    string            `json:"button"`
+	Count     *int              `json:"count"`
+	Key       string            `json:"key"`
 }
 
 // mcpCursor is exec_read's cursor, a number, or egress_log's, a string.
@@ -145,6 +162,20 @@ func (a mcpArgs) has(name string) bool {
 		return a.Share != ""
 	case "hosts":
 		return len(a.Hosts) > 0
+	case "x":
+		return a.X != nil
+	case "y":
+		return a.Y != nil
+	case "fromX":
+		return a.FromX != nil
+	case "fromY":
+		return a.FromY != nil
+	case "toX":
+		return a.ToX != nil
+	case "toY":
+		return a.ToY != nil
+	case "key":
+		return a.Key != ""
 	}
 	return true
 }
@@ -217,6 +248,37 @@ func vmCall(method string, params func(a mcpArgs) (any, error)) func(context.Con
 }
 
 func vmOnly(a mcpArgs) (any, error) { return api.VMParams{VM: a.VM}, nil }
+
+const frameHint = "Take a screenshot first: x and y are pixels of the most recent screenshot of this VM (origin top-left, full frame)."
+
+var (
+	xProp      = prop("integer", "Screenshot pixel, from the left.")
+	yProp      = prop("integer", "Screenshot pixel, from the top.")
+	buttonProp = prop("string", "left (default), right or middle.")
+)
+
+// screenshot answers with the picture and what its pixels are.
+func screenshot(ctx context.Context, c conn, a mcpArgs) ([]mcp.Content, error) {
+	var shot api.Screenshot
+	if err := call(ctx, c, api.MethodScreenshot, api.ScreenshotParams{VM: a.VM, MaxWidth: a.MaxWidth, Region: a.Region}, &shot); err != nil {
+		return nil, err
+	}
+	return []mcp.Content{
+		&mcp.ImageContent{Data: shot.PNG, MIMEType: "image/png"},
+		&mcp.TextContent{Text: fmt.Sprintf("%dx%d px; full frame %dx%d. Coordinates use full-frame pixels.", shot.Width, shot.Height, shot.FrameWidth, shot.FrameHeight)},
+	}, nil
+}
+
+// inputCall sends keyboard or pointer input.
+func inputCall(method string, params func(a mcpArgs) any) func(context.Context, conn, mcpArgs) (string, error) {
+	return func(ctx context.Context, c conn, a mcpArgs) (string, error) {
+		var done api.Done
+		if err := call(ctx, c, method, params(a), &done); err != nil {
+			return "", err
+		}
+		return jsonText(done)
+	}
+}
 
 var snapshotNameProp = prop("string", "Snapshot name: A-Z a-z 0-9 . _ - (1 to 64 characters).")
 
@@ -292,6 +354,45 @@ var mcpTools = []mcpTool{
 		},
 		run: vmCall(api.MethodVMWait, func(a mcpArgs) (any, error) {
 			return api.WaitParams{VM: a.VM, State: a.State, Timeout: a.Timeout}, nil
+		})},
+	{name: "screenshot", required: []string{"vm"},
+		description: "Capture the VM screen as a PNG. Take one before any click, move, drag or scroll: those coordinates refer to the pixels of the last screenshot, so re-take it after the screen changes. region crops the result but coordinates stay relative to the full frame.",
+		properties: map[string]any{
+			"maxWidth": prop("integer", "Scale down to this width (default 1280)."),
+			"region": map[string]any{
+				"type": "object", "description": "Crop, in full-frame screenshot pixels.",
+				"properties": map[string]any{"x": prop("integer", "Left"), "y": prop("integer", "Top"), "width": prop("integer", "Width"), "height": prop("integer", "Height")},
+				"required":   []string{"x", "y", "width", "height"},
+			},
+		}},
+	{name: "click", required: []string{"vm", "x", "y"}, description: "Click at a position. " + frameHint,
+		properties: map[string]any{"x": xProp, "y": yProp, "button": buttonProp, "count": prop("integer", "2 for a double click (default 1).")},
+		run: inputCall(api.MethodClick, func(a mcpArgs) any {
+			return api.ClickParams{VM: a.VM, X: *a.X, Y: *a.Y, Button: a.Button, Count: a.Count}
+		})},
+	{name: "move", required: []string{"vm", "x", "y"}, description: "Move the pointer. " + frameHint,
+		properties: map[string]any{"x": xProp, "y": yProp},
+		run:        inputCall(api.MethodMove, func(a mcpArgs) any { return api.ClickParams{VM: a.VM, X: *a.X, Y: *a.Y} })},
+	{name: "drag", required: []string{"vm", "fromX", "fromY", "toX", "toY"},
+		description: "Press at one position, drag to another and release. Coordinates are pixels of the last screenshot; take one first.",
+		properties: map[string]any{
+			"fromX": prop("integer", "Start x (screenshot pixel)."), "fromY": prop("integer", "Start y (screenshot pixel)."),
+			"toX": prop("integer", "End x (screenshot pixel)."), "toY": prop("integer", "End y (screenshot pixel)."), "button": buttonProp,
+		},
+		run: inputCall(api.MethodDrag, func(a mcpArgs) any {
+			return api.DragParams{VM: a.VM, FromX: *a.FromX, FromY: *a.FromY, ToX: *a.ToX, ToY: *a.ToY, Button: a.Button}
+		})},
+	{name: "type", required: []string{"vm", "text"},
+		description: "Type text on a US keyboard layout (printable ASCII, newline and tab). Click the target field first.",
+		properties:  map[string]any{"text": prop("string", "Text to type.")},
+		run:         inputCall(api.MethodType, func(a mcpArgs) any { return api.TypeParams{VM: a.VM, Text: *a.Text} })},
+	{name: "key", required: []string{"vm", "key"}, description: "Press a key or chord, e.g. enter, esc, tab, f5, ctrl+alt+delete, win+r.",
+		properties: map[string]any{"key": prop("string", "Key or chord joined with +.")},
+		run:        inputCall(api.MethodKey, func(a mcpArgs) any { return api.KeyParams{VM: a.VM, Key: a.Key} })},
+	{name: "scroll", required: []string{"vm", "x", "y"}, description: "Scroll the wheel at a position. " + frameHint,
+		properties: map[string]any{"x": xProp, "y": yProp, "dx": prop("integer", "Ticks right (negative: left)."), "dy": prop("integer", "Ticks down (negative: up).")},
+		run: inputCall(api.MethodScroll, func(a mcpArgs) any {
+			return api.ScrollParams{VM: a.VM, X: *a.X, Y: *a.Y, DX: a.DX, DY: a.DY}
 		})},
 	{name: "exec", required: []string{"vm", "argv"},
 		description: "Run a command in the guest and wait. " + shellHint + " Returns after at most `timeout` seconds (default 30, max 50) either way: with the exit code, or, when the command is still running, with a job id to follow using exec_read (use exec_start for work you know is long, such as builds). The reply holds the exit code, the last 50 lines of output (stdout and stderr interleaved) and the line count, never the whole output; exec_read from cursor 0 reads all of it.",

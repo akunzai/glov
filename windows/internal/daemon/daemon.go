@@ -19,6 +19,7 @@ import (
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/display"
 	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/harness"
 	"github.com/akunzai/glov/windows/internal/provision"
@@ -94,6 +95,8 @@ type Daemon struct {
 	gitSyncs    sync.Map // VM name -> *sync.Mutex, see syncGitSignIns
 	modeSyncs   sync.Map // VM name -> *sync.Mutex, see syncHarnessMode
 
+	displays display.Displays // the VMs' screens, see onDisplay
+
 	// PruneImages removes the cached base images inUse rejects, except the
 	// newest of each distro; nil prunes nothing. busy means a Prepare holds
 	// the cache.
@@ -161,6 +164,7 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 		}
 		return d.status(ctx, r), nil
 	})
+	d.displayMethods(ctx, caller, s)
 	s.HandleAsync(api.MethodGuestCheck, func(p api.VMParams) (api.GuestCheck, error) {
 		return d.guestCheck(ctx, caller, p)
 	})

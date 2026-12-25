@@ -199,6 +199,9 @@ func UninstallBroker(out io.Writer) error {
 	if err := (&broker.NATNetworks{Host: broker.HCN{}}).Remove(); err != nil {
 		return fmt.Errorf("remove the Windows VMs' networks: %w", err)
 	}
+	if err := (&broker.DisplayCertificate{Host: broker.MachineCerts{}}).Remove(); err != nil {
+		return err
+	}
 	_ = eventlog.Remove(BrokerName)
 	if err := removeInstallDir(BrokerInstallDir()); err != nil {
 		return err

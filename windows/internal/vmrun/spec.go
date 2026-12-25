@@ -42,6 +42,9 @@ type Spec struct {
 	// the Guest Service becomes ready (a boot, or a reconnect), as macOS
 	// delivers a harness's tmpfs secrets.
 	OnReady func()
+	// OnStopped, if set, runs once the VM has stopped, before it can start
+	// again: it must not block.
+	OnStopped func()
 	// OnNotify, if set, receives the Guest Service's notifications that
 	// the VM's session does not handle itself (sync.changed), on the
 	// session's read loop: it must not block.

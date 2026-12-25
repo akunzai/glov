@@ -133,7 +133,8 @@ edition has, with the same names and input schemas: the `vm_*` tools, `exec`, `e
 `file_read`, `file_write`, `copy_to_vm`, `copy_from_vm`, `share_sync`, the `snapshot_*` tools (disk-only: the VM must be
 stopped), and `egress_list`, `egress_allow`, `egress_remove` and `egress_log` for isolated VMs (changes refused until
 `glov egress mcp <vm> on`). They drive its Windows VMs (`glov vm create <vm> --os windows`) too, except the egress ones.
-The screenshot and input tools are absent rather than failing. It differs in these ways:
+`screenshot`, `click`, `move`, `drag`, `type`, `key` and `scroll` are for those Windows VMs; a Linux VM there has no
+screen and refuses them. It differs in these ways:
 
 - `exec` and `exec_start` take no `stdin`, and `as` defaults to root (LocalSystem in a Windows guest). `exec` keeps no log file on the host: its reply
   holds the last 50 lines and the line count, and `exec_read` from cursor 0 reads the whole output from glovd's

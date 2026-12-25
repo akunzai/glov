@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"sync"
 	"time"
@@ -40,6 +41,8 @@ type Runner interface {
 	GuestCall(ctx context.Context, id, method string, params, result any) error
 	// DialSSH connects to the guest's sshd through its SSH relay.
 	DialSSH(ctx context.Context, id string) (io.ReadWriteCloser, error)
+	// DialDisplay connects to the RDP server of a Windows VM's display.
+	DialDisplay(ctx context.Context, id string) (net.Conn, error)
 	// ExecRunning counts the VM's exec jobs that have not exited.
 	ExecRunning(id string) int
 	// ExecLost marks the VM's running exec jobs lost.
@@ -60,6 +63,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 	dir := d.Store.Dir(r.Name)
 	s := vmrun.Spec{ID: r.ID, Name: r.Name, OS: r.OS, Dir: dir, Disk: filepath.Join(dir, DiskFile),
 		BaseDisk: r.BaseDisk, CPUs: r.CPUs, MemoryMiB: r.MemoryMiB, SecureBoot: api.SecureBoot(r.Distro)}
+	s.OnStopped = func() { d.displays.Forget(r.ID) }
 	owner, name := r.Owner, r.Name
 	s.OnReady = func() { d.liveReady(name) }
 	s.OnNotify = func(method string, params jsontext.Value) { d.guestNotify(name, method, params) }

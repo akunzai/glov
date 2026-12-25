@@ -267,6 +267,19 @@ func run(cmd command) error {
 		}
 	case "vm console":
 		return printConsole(ctx, c, cmd.vm, cmd.watch)
+	case "vm screenshot":
+		p := api.ScreenshotParams{VM: cmd.vm}
+		if cmd.maxWidth > 0 {
+			p.MaxWidth = &cmd.maxWidth
+		}
+		var shot api.Screenshot
+		if err := call(ctx, c, api.MethodScreenshot, p, &shot); err != nil {
+			return err
+		}
+		if err := os.WriteFile(cmd.output, shot.PNG, 0o666); err != nil {
+			return err
+		}
+		fmt.Printf("%s: %dx%d\n", cmd.output, shot.Width, shot.Height)
 	case "vm list":
 		var vms []api.VMInfo
 		if err := call(ctx, c, api.MethodVMList, nil, &vms); err != nil {

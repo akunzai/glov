@@ -270,3 +270,24 @@ func TestFailedReplyIsLogged(t *testing.T) {
 		})
 	}
 }
+
+func TestConnWithALargerLimit(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	const limit = 3 << 20
+	go func() {
+		c := proto.NewConnMax(b, limit)
+		c.Notify("x", strings.Repeat("a", 2<<20))
+		if err := c.Notify("x", strings.Repeat("a", limit)); !errors.Is(err, proto.ErrFrameTooLarge) {
+			t.Errorf("over the limit: %v", err)
+		}
+		b.Close()
+	}()
+	body, err := proto.ReadFrameMax(a, limit)
+	if err != nil || len(body) < 2<<20 {
+		t.Fatalf("%d bytes, %v", len(body), err)
+	}
+	if _, err := proto.ReadFrameMax(a, limit); !errors.Is(err, io.EOF) {
+		t.Errorf("then %v", err)
+	}
+}

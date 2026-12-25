@@ -41,7 +41,9 @@ The contract between `glovd` (host) and `glov-guest` (guest). Both sides impleme
 
 Each message is a 4-byte big-endian unsigned length followed by that many bytes of UTF-8 JSON (a JSON-RPC 2.0 request,
 response or notification). A frame larger than 1 MiB is a protocol error: the receiver drops the connection
-(host) or discards bytes up to the next readable frame boundary it can resynchronise on (agent: it reopens the port).
+(host) or discards bytes up to the next readable frame boundary it can resynchronise on (agent: it reopens the port). On a
+Windows host, `glovd` answers `glov` over its control pipe in the same frames, with replies of up to 16 MiB for
+screenshots.
 
 The Guest Service logs a reply it fails to send (`reply not sent`, with method, frame size and error, and whether the
 frame was cut short, which leaves the host out of step). The host logs a frame that is not JSON and an

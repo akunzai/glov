@@ -45,11 +45,16 @@ type reply struct {
 
 // New starts reading rwc. notify may be nil.
 func New(rwc io.ReadWriteCloser, notify NotifyFunc) *Client {
+	return NewMax(rwc, notify, proto.MaxFrame)
+}
+
+// NewMax is New for a peer that sends frames of up to maxRead bytes.
+func NewMax(rwc io.ReadWriteCloser, notify NotifyFunc, maxRead int) *Client {
 	if notify == nil {
 		notify = func(string, jsontext.Value) {}
 	}
 	c := &Client{rwc: rwc, notify: notify, pending: map[int64]chan reply{}, done: make(chan struct{})}
-	go c.readLoop()
+	go c.readLoop(maxRead)
 	return c
 }
 
@@ -134,11 +139,11 @@ type message struct {
 	Error  *proto.Error   `json:"error"`
 }
 
-func (c *Client) readLoop() {
+func (c *Client) readLoop(maxRead int) {
 	var err error
 	for {
 		var body []byte
-		if body, err = proto.ReadFrame(c.rwc); err != nil {
+		if body, err = proto.ReadFrameMax(c.rwc, maxRead); err != nil {
 			break
 		}
 		var m message

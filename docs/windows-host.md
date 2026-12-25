@@ -13,11 +13,12 @@ Guest Service protocol, for the features it has:
   `glov vm reset` returns each task to.
 - `glov claude`, `codex` and `agy` on a project, which reaches its VM [through git](isolated-harness-vms.md#on-a-windows-host).
 - `glov snapshot list|create|revert|delete`: named snapshots of a stopped VM's disk, with its egress settings.
+- `glov vm screenshot` of a Windows VM, and the MCP tools that click, type and scroll in it
+  ([Screen and input](#screen-and-input)).
 - `glov mcp`, serving the matching MCP tools.
 
-It has no VM window or screenshots, and no live snapshots: a snapshot holds the disk of a
-stopped VM, never its memory. `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later
-one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
+It has no VM window, and no live snapshots: a snapshot holds the disk of a stopped VM, never its memory.
+`glov snapshot delete` refuses a snapshot that a later one builds on (delete the later one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
 
 ## Requirements
@@ -93,7 +94,9 @@ glov runs in two parts:
   files as the caller, refuses one under a link or junction or owned by someone else, and ties each VM to the user
   who made it, so no other user sees or drives it. `glov host install-broker` copies it to
   `%ProgramFiles%\glov\broker` and starts it; it also removes the `glovd` service that earlier builds installed,
-  leaving that service's data in `%ProgramData%\glov`. `glov host uninstall-broker` removes it once no VM runs.
+  leaving that service's data in `%ProgramData%\glov`. It also makes the
+  [certificate](#screen-and-input) Windows VMs' screens need. `glov host uninstall-broker` removes it, with that
+  certificate, once no VM runs.
 - **glovd** runs as you. `glov host install` copies `glov.exe`, `glovd.exe` and the Guest Service to
   `%LOCALAPPDATA%\glov\bin`, puts that folder on your `PATH`, has Windows start `glovd` at each sign-in and starts it
   now; `glov` also starts it when it is not running. It keeps your VMs, secrets and egress proxies in your glov home,
@@ -184,6 +187,34 @@ What differs from a Linux VM:
 - It boots with Secure Boot and no TPM, so Setup's TPM check is skipped, and BitLocker has no TPM to keep its key in.
 - It needs a glov-broker that knows Windows VMs. An older one keeps running your Linux VMs, and `vm create` names
   `glov host install-broker` before it downloads anything.
+
+### Screen and input
+
+```powershell
+glov vm screenshot win11 -o screen.png        # --max-width N scales it down (default 1280)
+```
+
+This works from the VM's first second, without the Guest Service: during Windows Setup, at the sign-in and lock screens,
+and with a UAC prompt on the secure desktop. No window opens and nothing needs elevation. Clicks, keys and scrolling go
+through the MCP tools `click`, `move`, `drag`, `type`, `key` and `scroll` ([MCP](install.md)), whose coordinates are
+pixels of the latest screenshot of that VM, whoever took it. The screen is 1280x800; what size the guest sets it to is
+what screenshots have, but glov does not resize it yet.
+
+`type` and `key` press the keys of a US keyboard. Characters outside printable US-ASCII, newline and tab are refused
+before anything is typed, and a guest set to another keyboard layout or input method types what that makes of those
+keys: add the US layout to the guest, or bring the text in as a file with `glov cp`. Typing runs at about
+10 characters a second, since some apps lose keys that come faster, so a file is also the way for long text.
+
+Windows serves the screen over RDP on a named pipe that only you can open, and lets one client in at a time. `glovd`
+keeps one connection per VM for all callers, closes it after 10 minutes without use and connects again when it dropped;
+another program of yours that opens the pipe takes the screen over until the next call. A new connection puts the
+guest's pointer in the middle of the screen, and releases what a lost one left pressed: every button, and
+every key but Menu, whose release would open a menu.
+
+The VM's process serves the screen only when the PC has a certificate for it, which Windows makes with the Hyper-V
+feature on. Without one, glov-broker makes its own when a Windows VM starts (`glov VM display` under Personal in the
+computer's certificates, `certlm.msc`): self-signed, trusted by nothing, its private key not exportable. It is replaced
+before it expires and once the PC was renamed. The connection's safety is the pipe's access list, not this certificate.
 
 ## Shares
 

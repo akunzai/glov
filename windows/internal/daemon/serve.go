@@ -16,6 +16,7 @@ import (
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	defer d.displays.Settle() // the calls of the connections that ended
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -46,16 +47,16 @@ func (d *Daemon) serveConn(ctx context.Context, c net.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// A JSON-RPC frame starts with its length, whose first byte is 0 (frames
-	// stay under 1 MiB), so a first byte of the SSH header tells them apart.
+	// stay within api.MaxFrame), so a first byte of the SSH header tells them apart.
 	r := bufio.NewReader(c)
 	if b, err := r.Peek(1); err == nil && b[0] == api.SSHHeader[0] {
 		d.relaySSH(ctx, caller, r, c)
 		return
 	}
-	conn := proto.NewConn(struct {
+	conn := proto.NewConnMax(struct {
 		io.Reader
 		io.WriteCloser
-	}{r, c})
+	}{r, c}, api.MaxFrame)
 	if err := d.methods(ctx, caller, conn.Notify).Serve(ctx, conn); err != nil && ctx.Err() == nil {
 		slog.Debug("control connection ended", "err", err)
 	}
