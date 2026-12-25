@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"uuid"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -28,6 +29,9 @@ import (
 	"github.com/akunzai/glov/windows/internal/vmname"
 	"github.com/akunzai/glov/windows/internal/vmrun"
 )
+
+// instanceID tells this process from the glovd before it.
+var instanceID = uuid.New().String()
 
 // Daemon holds what every connection shares.
 type Daemon struct {
@@ -131,7 +135,7 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 		d.endSyncs(conn, true, func(syncKey) bool { return true })
 	}()
 	s.Handle(api.MethodInfo, func(struct{}) (api.Info, error) {
-		return api.Info{ProtocolVersion: api.ProtocolVersion, Version: d.Version}, nil
+		return api.Info{ProtocolVersion: api.ProtocolVersion, Version: d.Version, InstanceID: instanceID}, nil
 	})
 	s.Handle(api.MethodQuit, func(struct{}) (struct{}, error) {
 		if d.Quit == nil {

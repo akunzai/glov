@@ -9,7 +9,6 @@ import (
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/daemon"
-	"github.com/akunzai/glov/windows/internal/rpc"
 	"github.com/akunzai/glov/windows/internal/viewer"
 	"github.com/akunzai/glov/windows/internal/viewer/window"
 	"github.com/akunzai/glov/windows/internal/winsec"
@@ -37,7 +36,13 @@ func runView(cmd command) error {
 	if err != nil {
 		return err
 	}
-	conn := &viewer.Redialer{Dial: func(ctx context.Context) (*rpc.Client, error) { return daemon.Dial(ctx, api.Pipe(me), me, nil) }}
+	conn := &viewer.Redialer{Dial: func(ctx context.Context) (viewer.Client, error) {
+		c, err := daemon.Dial(ctx, api.Pipe(me), me, nil)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}}
 	defer conn.Close()
 	return window.Run(ctx, viewer.Title(vm, ""), func(changed func()) *viewer.Viewer {
 		return viewer.New(conn, viewer.Options{VM: vm, ReadOnly: cmd.readOnly, Local: true, LogFPS: cmd.logFPS, Log: os.Stderr, Changed: changed})

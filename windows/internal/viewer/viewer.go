@@ -20,6 +20,7 @@ import (
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/relay"
 )
 
 const (
@@ -262,6 +263,9 @@ func (v *Viewer) poll(ctx context.Context, start time.Time) error {
 	if err != nil {
 		return err
 	}
+	if shot.FrameWidth < 1 || shot.FrameHeight < 1 || shot.FrameWidth > maxSide || shot.FrameHeight > maxSide {
+		return fmt.Errorf("a screen of %dx%d is not one to show", shot.FrameWidth, shot.FrameHeight)
+	}
 	v.mu.Lock()
 	frame, same := v.shown.Frame, bytes.Equal(shot.PNG, v.png)
 	v.mu.Unlock()
@@ -337,9 +341,9 @@ func (v *Viewer) away(problem string) {
 // message is a failure as the window and the terminal tell it.
 func message(err error) string {
 	if e, ok := errors.AsType[*proto.Error](err); ok {
-		return e.Message
+		return relay.Clean(e.Message)
 	}
-	return err.Error()
+	return relay.Clean(err.Error())
 }
 
 // inputRefused reports a VM whose owner lets nothing control it.

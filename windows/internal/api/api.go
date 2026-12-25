@@ -234,6 +234,8 @@ const (
 type Info struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	Version         string `json:"version"`
+	// InstanceID is another each time glovd starts.
+	InstanceID string `json:"instanceID,omitempty"`
 }
 
 // VMParams names one VM by name or unique prefix.

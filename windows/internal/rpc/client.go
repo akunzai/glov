@@ -27,6 +27,7 @@ type NotifyFunc func(method string, params jsontext.Value)
 type Client struct {
 	rwc    io.ReadWriteCloser
 	notify NotifyFunc
+	strict bool
 
 	wmu sync.Mutex // serialises frames on the wire
 
@@ -57,6 +58,17 @@ func NewMax(rwc io.ReadWriteCloser, notify NotifyFunc, maxRead int) *Client {
 	go c.readLoop(maxRead)
 	return c
 }
+
+// NewStrict is NewMax for a peer that is not trusted: a frame that is no answer
+// to a call ends the connection, and nothing the peer sends is logged.
+func NewStrict(rwc io.ReadWriteCloser, maxRead int) *Client {
+	c := &Client{rwc: rwc, strict: true, pending: map[int64]chan reply{}, done: make(chan struct{})}
+	go c.readLoop(maxRead)
+	return c
+}
+
+// errNoAnswer ends a strict connection.
+var errNoAnswer = errors.New("the peer sent something else than an answer")
 
 // Close ends the connection; pending calls fail with ErrClosed.
 func (c *Client) Close() error { return c.rwc.Close() }
@@ -148,15 +160,23 @@ func (c *Client) readLoop(maxRead int) {
 		}
 		var m message
 		if jerr := json.Unmarshal(body, &m); jerr != nil {
+			if c.strict {
+				err = errNoAnswer
+				break
+			}
 			slog.Warn("rpc frame is not JSON", "size", len(body), "err", jerr)
 			continue
 		}
-		if m.Method != "" && len(m.ID) == 0 {
+		if !c.strict && m.Method != "" && len(m.ID) == 0 {
 			c.notify(m.Method, m.Params)
 			continue
 		}
 		var id int64
 		if jerr := json.Unmarshal(m.ID, &id); jerr != nil {
+			if c.strict {
+				err = errNoAnswer
+				break
+			}
 			slog.Warn("rpc response has no usable id", "id", string(m.ID), "error", m.Error)
 			continue
 		}
@@ -167,7 +187,9 @@ func (c *Client) readLoop(maxRead int) {
 		delete(c.pending, id)
 		c.mu.Unlock()
 		if !ok {
-			slog.Info("rpc answer for a request that no longer waits", "id", id)
+			if !c.strict {
+				slog.Info("rpc answer for a request that no longer waits", "id", id)
+			}
 			continue
 		}
 		r := reply{result: m.Result}

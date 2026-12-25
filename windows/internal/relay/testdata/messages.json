@@ -1,0 +1,45 @@
+{
+  "about": "What glov relay and its clients say (docs/remote.md). The tests of the Windows edition (windows/internal/relay) and of the macOS one (Tests/GlovDaemonTests/RelayTests.swift) both read this file.",
+  "open": [
+    {"home": "", "line": {"jsonrpc": "2.0", "method": "relay.open", "params": {"protocol": 1}}},
+    {"home": "/Volumes/VMs/glov", "line": {"jsonrpc": "2.0", "method": "relay.open", "params": {"protocol": 1, "home": "/Volumes/VMs/glov"}}}
+  ],
+  "hello": [
+    {"line": "glov-relay: {\"protocol\":1,\"version\":\"0.8.0\",\"os\":\"macos\",\"instanceID\":\"A1\"}", "protocol": 1, "version": "0.8.0", "os": "macos", "instanceID": "A1"},
+    {"line": "Welcome back! glov-relay: {\"instanceID\":\"b2\",\"os\":\"windows\",\"version\":\"dev\",\"protocol\":1,\"later\":[1]}\r", "protocol": 1, "version": "dev", "os": "windows", "instanceID": "b2"},
+    {"line": "glov-relay: starting glov-relay: {\"protocol\":1,\"version\":\"0.8.0\",\"os\":\"macos\",\"error\":{\"code\":-32010,\"message\":\"start it\"}}", "protocol": 1, "version": "0.8.0", "os": "macos", "instanceID": "", "error": -32010},
+    {"line": "glov-relay: {\"protocol\":2,\"version\":\"9.0.0\"}", "protocol": 2, "version": "9.0.0", "os": "", "instanceID": ""}
+  ],
+  "notHello": ["", "Last login: today", "glov-relay: ", "glov-relay: {}", "glov-relay: {\"protocol\":", "{\"protocol\":1}"],
+  "requests": [
+    {"method": "vm.list"},
+    {"method": "vm.status", "params": {"vm": "win"}},
+    {"method": "screen.screenshot", "params": {"vm": "win", "maxWidth": 8192, "aside": true}},
+    {"method": "screen.fit", "params": {"vm": "win", "width": 1280, "height": 800}},
+    {"method": "input.click", "params": {"vm": "win", "x": 10, "y": 20, "button": "left", "count": 2, "frameWidth": 1280, "frameHeight": 800, "connectionID": "7/0"}},
+    {"method": "input.move", "params": {"vm": "win", "x": 10, "y": 20, "frameWidth": 1280, "frameHeight": 800, "connectionID": "7/0"}},
+    {"method": "input.drag", "params": {"vm": "win", "fromX": 1, "fromY": 2, "toX": 3, "toY": 4, "button": "right", "frameWidth": 1280, "frameHeight": 800, "connectionID": "7/0"}},
+    {"method": "input.scroll", "params": {"vm": "win", "x": 10, "y": 20, "dx": 1, "dy": -3, "frameWidth": 1280, "frameHeight": 800, "connectionID": "7/0"}},
+    {"method": "input.type", "params": {"vm": "win", "text": "a\n\"b\"", "connectionID": "7/0"}},
+    {"method": "input.key", "params": {"vm": "win", "key": "ctrl+alt+delete", "connectionID": "7/0"}}
+  ],
+  "refused": ["daemon.info", "daemon.quit", "vm.create", "vm.start", "vm.stop", "exec.start", "guest.call", "secret.list"],
+  "results": {
+    "vm.list": {"vms": [
+      {"name": "win", "state": "running", "os": "windows", "engine": "hcs", "guestService": {"state": "ready", "os": "windows", "version": "0.8.0"}},
+      {"name": "dev", "state": "stopped", "engine": "vz"}
+    ]},
+    "vm.status": {"name": "win", "state": "running", "os": "windows", "engine": "hcs", "screenFits": true,
+      "guestService": {"state": "ready", "os": "windows", "version": "0.8.0", "user": "glov", "bootId": "b", "connectionID": "c",
+        "update": {"state": "update-available", "currentVersion": "0.7.0", "targetVersion": "0.8.0"}}},
+    "screen.screenshot": {"png": "iVBORw0KGgo=", "width": 640, "height": 400, "frameWidth": 1280, "frameHeight": 800, "connectionID": "7/0"},
+    "screen.fit": {"width": 1280, "height": 800}
+  },
+  "errors": {"failed": -32000, "noUser": -32001, "staleInput": -32003, "notRunning": -32010, "methodNotFound": -32601, "invalidParams": -32602},
+  "clean": [
+    {"text": "plain é 文", "want": "plain é 文"},
+    {"text": "\u001b[31;1mred\u001b[0m\u001b]0;title\u0007 text\u0007\u009b", "want": "red text"},
+    {"text": "@@@@@\r\n@ WARNING @\r\n@@@@@\n\none\ttwo\n", "want": "@ WARNING @; one two"},
+    {"text": "a\u202eb\u2066c", "want": "abc"}
+  ]
+}
