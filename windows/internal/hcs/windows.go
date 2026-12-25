@@ -24,12 +24,19 @@ type WindowsVM struct {
 	Display string
 }
 
-// ScreenWidth and ScreenHeight are a Windows VM's screen, the size the macOS
-// edition gives its guests.
+// MaxScreenWidth and MaxScreenHeight are a Windows VM's largest screen mode. Its
+// driver also offers the common ones up to that, from 640x480 to 1920x1080, and
+// the guest chooses. A screenshot's PNG has to fit in api.MaxFrame as Base64,
+// which one of a 4K screen may not.
 const (
-	ScreenWidth  = 1280
-	ScreenHeight = 800
+	MaxScreenWidth  = 2560
+	MaxScreenHeight = 1600
 )
+
+// upToMaximum is the VideoMonitor's ResolutionType, which HCS takes only as a
+// number and its published schema leaves out: Hyper-V's "Maximum" (Set-VMVideo
+// -ResolutionType). Without it the guest is offered the one mode alone.
+const upToMaximum = 2
 
 // Adapter is a network adapter on an HCN endpoint. ID names the device in the
 // guest: the same one on every start, or the guest installs it anew.
@@ -73,7 +80,7 @@ func (v WindowsVM) Document() map[string]any {
 					"EndpointId": v.Adapter.EndpointID, "MacAddress": v.Adapter.MacAddress,
 				}},
 				"VideoMonitor": map[string]any{
-					"HorizontalResolution": ScreenWidth, "VerticalResolution": ScreenHeight,
+					"HorizontalResolution": MaxScreenWidth, "VerticalResolution": MaxScreenHeight, "ResolutionType": upToMaximum,
 					// Without AccessSids only administrators could open it.
 					"ConnectionOptions": map[string]any{"NamedPipe": v.Display, "AccessSids": []string{v.User}},
 				},
