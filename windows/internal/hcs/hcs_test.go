@@ -74,3 +74,33 @@ func TestLinuxVMDocument(t *testing.T) {
 		t.Errorf("Secure Boot missing: %s", b)
 	}
 }
+
+func TestWindowsVMDocument(t *testing.T) {
+	vm := WindowsVM{Owner: "o", User: "S-1-5-21-1-2-3-1001", CPUs: 6, MemoryMiB: 6144, Disk: `C:\d.vhdx`, KeepRunning: true,
+		Adapter: Adapter{ID: "nic", EndpointID: "ep", MacAddress: "00-15-5D-00-00-01"}}
+	doc := func(vm WindowsVM) string {
+		b, err := json.Marshal(vm.Document())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	installed := doc(vm)
+	for _, want := range []string{`"StopOnReset":false`, `"ApplySecureBootTemplate":"Apply"`, `"SecureBootTemplateId":"` + MicrosoftWindowsTemplate + `"`,
+		`"DiskNumber":0`, `"NetworkAdapters":{"nic":{"EndpointId":"ep","MacAddress":"00-15-5D-00-00-01"}}`, `"ShouldTerminateOnLastHandleClosed":false`,
+		`"DefaultConnectSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"`} {
+		if !strings.Contains(installed, want) {
+			t.Errorf("document lacks %s:\n%s", want, installed)
+		}
+	}
+	if strings.Contains(installed, `"Iso"`) {
+		t.Errorf("install media without an install: %s", installed)
+	}
+	vm.Media = []string{`C:\install.iso`, `C:\unattend.iso`}
+	installing := doc(vm)
+	for _, want := range []string{`"DiskNumber":1`, `"1":{"Path":"C:\\install.iso","Type":"Iso"}`, `"2":{"Path":"C:\\unattend.iso","Type":"Iso"}`} {
+		if !strings.Contains(installing, want) {
+			t.Errorf("installing: document lacks %s:\n%s", want, installing)
+		}
+	}
+}

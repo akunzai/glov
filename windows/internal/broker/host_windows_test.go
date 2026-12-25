@@ -70,7 +70,7 @@ func TestOpenDiskAcceptsTheCallersDiskAndPinsItsFolder(t *testing.T) {
 	os.WriteFile(disk, []byte("x"), 0o600)
 	ownBy(t, me, root, filepath.Dir(disk), disk)
 	c := selfPipe(t)
-	release, err := openDisk(c, me, root, disk)
+	release, err := openDisk(c, me, root, disk, diskExts)
 	if err != nil {
 		t.Fatalf("openDisk: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestOpenDiskAcceptsTheCallersDiskAndPinsItsFolder(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "dev"), filepath.Join(root, "moved")); err != nil {
 		t.Errorf("rename after release: %v", err)
 	}
-	if _, err := openDisk(c, "S-1-5-21-1-2-3-4", root, filepath.Join(root, "moved", "disk.vhdx")); err == nil {
+	if _, err := openDisk(c, "S-1-5-21-1-2-3-4", root, filepath.Join(root, "moved", "disk.vhdx"), diskExts); err == nil {
 		t.Error("accepted a disk owned by someone else")
 	}
 }
@@ -100,7 +100,7 @@ func TestOpenDiskRefusesAJunction(t *testing.T) {
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(root, "dev"), target).CombinedOutput(); err != nil {
 		t.Skipf("mklink /J: %v %s", err, out)
 	}
-	if _, err := openDisk(selfPipe(t), me, root, filepath.Join(root, "dev", "disk.vhdx")); err == nil || !strings.Contains(err.Error(), "junction") {
+	if _, err := openDisk(selfPipe(t), me, root, filepath.Join(root, "dev", "disk.vhdx"), diskExts); err == nil || !strings.Contains(err.Error(), "junction") {
 		t.Fatalf("openDisk through a junction = %v", err)
 	}
 }

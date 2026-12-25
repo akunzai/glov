@@ -26,10 +26,13 @@ const PipeName = `\\.\pipe\glov-broker`
 // stability improvement). Bump Revision only on functional broker changes
 // so routine glov releases do not prompt for elevation.
 const (
-	Protocol    = 1
+	Protocol    = 2
 	MinProtocol = 1
-	Revision    = 1
+	Revision    = 2
 )
+
+// WindowsProtocol is the first protocol whose vm.create makes Windows VMs.
+const WindowsProtocol = 2
 
 // Methods. Every method but hello and id.new names a VM ID, which must be
 // one the broker handed the calling user.
@@ -83,11 +86,17 @@ type IDParams struct {
 	ID string `json:"id"`
 }
 
+// Windows is CreateParams.OS for a Windows VM.
+const Windows = "windows"
+
 // CreateParams is vm.create's spec. Disk and Seed must be virtual disks the
 // caller owns, under the VM directory root of the caller's glov home (see
-// VMRoot); the broker opens them as the caller and refuses links and
+// UserHome); the broker opens them as the caller and refuses links and
 // junctions on the way.
 type CreateParams struct {
+	// OS is "" for a Linux VM, or Windows (WindowsProtocol): that VM gets
+	// a network adapter on its user's NAT network, which the broker makes.
+	OS        string `json:"os,omitempty"`
 	ID        string `json:"id"`
 	CPUs      int    `json:"cpus"`
 	MemoryMiB int    `json:"memoryMiB"`
@@ -96,6 +105,10 @@ type CreateParams struct {
 	// Seed, if set, is a NoCloud seed disk attached read-only.
 	Seed       string `json:"seed,omitempty"`
 	SecureBoot bool   `json:"secureBoot,omitempty"`
+	// Media are a Windows VM's install media, attached read-only: .iso
+	// files the caller owns under their glov home, checked as Disk is. The
+	// VM boots the first.
+	Media []string `json:"media,omitempty"`
 	// KeepRunning keeps the VM running when the connection that started it
 	// ends, as when glovd restarts; without it the broker turns the VM off
 	// then, as for a provisioning boot.

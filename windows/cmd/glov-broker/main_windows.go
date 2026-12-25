@@ -58,6 +58,7 @@ func main() {
 	}
 	r := &runner{data: *data, s: &broker.Server{
 		Owners: &broker.Owners{Path: filepath.Join(*data, "owners.json")}, HCS: broker.HCSSystems{}, Version: version,
+		Networks: &broker.NATNetworks{Host: broker.HCN{}},
 		SignedIn: broker.SignedIn,
 	}}
 	if isService {

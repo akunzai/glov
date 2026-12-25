@@ -44,6 +44,13 @@ const MicrosoftUEFICATemplate = "272e7447-90a4-4563-a4b9-8e4ab00526ce"
 // cannot reach the guest.
 func hvSocketSDDL(user string) string { return "D:P(A;;FA;;;SY)(A;;FA;;;" + user + ")" }
 
+func hvSocket(user string) map[string]any {
+	return map[string]any{"HvSocketConfig": map[string]string{
+		"DefaultBindSecurityDescriptor":    hvSocketSDDL(user),
+		"DefaultConnectSecurityDescriptor": hvSocketSDDL(user),
+	}}
+}
+
 // Document is the HCS compute system document for v.
 func (v LinuxVM) Document() map[string]any {
 	disks := map[string]any{"0": map[string]any{"Type": "VirtualDisk", "Path": v.Disk}}
@@ -52,11 +59,8 @@ func (v LinuxVM) Document() map[string]any {
 	}
 	devices := map[string]any{
 		"ComPorts": map[string]any{"0": map[string]string{"NamedPipe": v.Console}},
-		"HvSocket": map[string]any{"HvSocketConfig": map[string]string{
-			"DefaultBindSecurityDescriptor":    hvSocketSDDL(v.User),
-			"DefaultConnectSecurityDescriptor": hvSocketSDDL(v.User),
-		}},
-		"Scsi": map[string]any{"Primary": map[string]any{"Attachments": disks}},
+		"HvSocket": hvSocket(v.User),
+		"Scsi":     map[string]any{"Primary": map[string]any{"Attachments": disks}},
 	}
 	uefi := map[string]any{
 		"ApplySecureBootTemplate": "Skip",

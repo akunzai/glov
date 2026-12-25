@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -31,7 +32,7 @@ const PipeSDDL = "O:SYD:P(A;;GA;;;SY)(A;;0x12019b;;;AU)"
 // HCSSystems is Systems on the Host Compute Service.
 type HCSSystems struct{}
 
-func (HCSSystems) Create(id string, vm hcs.LinuxVM) (System, error) {
+func (HCSSystems) Create(id string, vm VM) (System, error) {
 	sys, err := hcs.Create(id, vm.Document())
 	if err != nil {
 		return nil, err
@@ -95,14 +96,18 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn) {
 		slog.Warn("connection refused: caller unknown", "err", err)
 		return
 	}
-	root, err := VMRoot(sid)
+	home, err := UserHome(sid)
 	if err != nil {
 		slog.Warn("connection refused", "user", sid, "err", err)
 		return
 	}
-	methods, end := s.Methods(Caller{SID: sid, Session: session, OpenDisk: func(path string) (func(), error) {
-		return openDisk(c, sid, root, path)
-	}})
+	methods, end := s.Methods(Caller{SID: sid, Session: session,
+		OpenDisk: func(path string) (func(), error) {
+			return openDisk(c, sid, filepath.Join(home, "vms"), path, diskExts)
+		},
+		// Windows' install image lies in glovd's cache, where VMs share it.
+		OpenMedia: func(path string) (func(), error) { return openDisk(c, sid, home, path, mediaExts) },
+	})
 	defer end()
 	conn := proto.NewConn(c)
 	if err := methods.Serve(ctx, conn); err != nil && ctx.Err() == nil && !errors.Is(err, io.EOF) {
@@ -110,18 +115,10 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn) {
 	}
 }
 
-// VMRoot is where user sid's VM disks may lie: the vms folder of their
-// glov home, which is the GLOV_HOME user environment variable if set, or
-// else glov under their local application data folder.
-func VMRoot(sid string) (string, error) {
-	home, err := userHome(sid)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, "vms"), nil
-}
-
-func userHome(sid string) (string, error) {
+// UserHome is user sid's glov home, whose vms folder their VM disks must lie
+// in: the GLOV_HOME user environment variable if set, or else glov under
+// their local application data folder.
+func UserHome(sid string) (string, error) {
 	if k, err := registry.OpenKey(registry.USERS, sid+`\Environment`, registry.QUERY_VALUE); err == nil {
 		v, _, err := k.GetStringValue("GLOV_HOME")
 		k.Close()
@@ -144,13 +141,20 @@ func userHome(sid string) (string, error) {
 	return filepath.Join(profile, `AppData\Local\glov`), nil
 }
 
-// openDisk checks, as the pipe client c (user sid), that path is a virtual
-// disk under root that sid owns. It opens every folder from the volume
+// diskExts and mediaExts are what vm.create's disks and install media are
+// named.
+var (
+	diskExts  = []string{".vhdx", ".vhd"}
+	mediaExts = []string{".iso"}
+)
+
+// openDisk checks, as the pipe client c (user sid), that path is a file
+// under root that sid owns, named one of exts. It opens every folder from the volume
 // root down and the file itself without following reparse points and
 // without FILE_SHARE_DELETE, refusing any reparse point, so none can be
 // renamed or replaced until release closes them.
-func openDisk(c net.Conn, sid, root, path string) (release func(), err error) {
-	if err := diskPath(root, path); err != nil {
+func openDisk(c net.Conn, sid, root, path string, exts []string) (release func(), err error) {
+	if err := diskPath(root, path, exts); err != nil {
 		return nil, err
 	}
 	var pins []windows.Handle
@@ -217,16 +221,16 @@ func openDisk(c net.Conn, sid, root, path string) (release func(), err error) {
 }
 
 // diskPath checks path's shape: a clean absolute path on a drive letter,
-// under root, naming a .vhdx or .vhd.
-func diskPath(root, path string) error {
+// under root, with one of exts.
+func diskPath(root, path string, exts []string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(filepath.VolumeName(path)) != 2 {
 		return fmt.Errorf("disk %s: want a clean absolute path on a local drive", path)
 	}
 	if !strings.HasPrefix(strings.ToLower(path), strings.ToLower(root)+`\`) {
 		return fmt.Errorf("disk %s: not under %s", path, root)
 	}
-	if ext := strings.ToLower(filepath.Ext(path)); ext != ".vhdx" && ext != ".vhd" {
-		return fmt.Errorf("disk %s: not a .vhdx or .vhd", path)
+	if !slices.Contains(exts, strings.ToLower(filepath.Ext(path))) {
+		return fmt.Errorf("disk %s: not a %s", path, strings.Join(exts, " or "))
 	}
 	return nil
 }

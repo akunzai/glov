@@ -105,13 +105,14 @@ func InstallBroker(srcDir string, out io.Writer) error {
 		}
 		cfg.BinaryPathName = windows.EscapeArg(exe)
 		cfg.StartType = mgr.StartAutomatic
+		cfg.Description = brokerDescription
 		if err := s.UpdateConfig(cfg); err != nil {
 			return fmt.Errorf("update the glov-broker service: %w", err)
 		}
 	} else {
 		s, err = m.CreateService(BrokerName, exe, mgr.Config{
 			DisplayName: "glov broker",
-			Description: "Starts and stops glov's Linux VMs for each user's glovd (glov).",
+			Description: brokerDescription,
 			StartType:   mgr.StartAutomatic,
 		})
 		if err != nil {
@@ -137,6 +138,8 @@ func InstallBroker(srcDir string, out io.Writer) error {
 	fmt.Fprintf(out, "glov-broker installed in %s and running; now run glov host install from a non-elevated shell\n", BrokerInstallDir())
 	return nil
 }
+
+const brokerDescription = "Starts and stops glov's VMs for each user's glovd (glov)."
 
 // removeLegacy stops and deletes the LocalSystem glovd service earlier
 // builds installed, and its binaries. Its data stays.
@@ -192,6 +195,9 @@ func UninstallBroker(out io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("delete the glov-broker service: %w", err)
 		}
+	}
+	if err := (&broker.NATNetworks{Host: broker.HCN{}}).Remove(); err != nil {
+		return fmt.Errorf("remove the Windows VMs' networks: %w", err)
 	}
 	_ = eventlog.Remove(BrokerName)
 	if err := removeInstallDir(BrokerInstallDir()); err != nil {
