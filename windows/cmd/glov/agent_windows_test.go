@@ -63,6 +63,9 @@ func (stubRunner) GuestCall(context.Context, string, string, any, any) error {
 func (stubRunner) DialSSH(context.Context, string) (io.ReadWriteCloser, error) {
 	return nil, vmrun.ErrNotRunning
 }
+func (stubRunner) DialDisplay(context.Context, string) (net.Conn, error) {
+	return nil, vmrun.ErrNotRunning
+}
 func (stubRunner) ExecRunning(string) int            { return 0 }
 func (stubRunner) ExecLost(string)                   {}
 func (stubRunner) Usage(string) (vmrun.Usage, error) { return vmrun.Usage{}, vmrun.ErrNotRunning }

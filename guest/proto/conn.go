@@ -14,10 +14,15 @@ import (
 type Conn struct {
 	rwc io.ReadWriteCloser
 	wmu sync.Mutex
+	max int // of a frame sent
 }
 
 // NewConn wraps a byte stream.
-func NewConn(rwc io.ReadWriteCloser) *Conn { return &Conn{rwc: rwc} }
+func NewConn(rwc io.ReadWriteCloser) *Conn { return NewConnMax(rwc, MaxFrame) }
+
+// NewConnMax is NewConn for a peer that reads frames of up to maxSent bytes.
+// The frames it reads stay within MaxFrame.
+func NewConnMax(rwc io.ReadWriteCloser, maxSent int) *Conn { return &Conn{rwc: rwc, max: maxSent} }
 
 // Close closes the underlying stream, which unblocks a pending read or write.
 func (c *Conn) Close() error { return c.rwc.Close() }
@@ -29,7 +34,7 @@ func (c *Conn) send(v any) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	if err := WriteFrame(c.rwc, body); err != nil {
+	if err := writeFrame(c.rwc, body, c.max); err != nil {
 		return fmt.Errorf("sending a %d-byte frame: %w", len(body), err)
 	}
 	return nil
@@ -56,7 +61,7 @@ type response struct {
 func (c *Conn) respond(id jsontext.Value, result any, perr *Error) error {
 	err := c.send(response{"2.0", id, result, perr})
 	if errors.Is(err, ErrFrameTooLarge) {
-		err = c.send(response{"2.0", id, nil, Errorf(CodeOS, "response larger than 1 MiB")})
+		err = c.send(response{"2.0", id, nil, Errorf(CodeOS, "response larger than %d MiB", (c.max+1)>>20)})
 	}
 	return err
 }

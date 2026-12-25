@@ -11,6 +11,9 @@ const StopTimeout = 60 * time.Second
 // ErrNotRunning is returned for a VM that is not running.
 var ErrNotRunning = errors.New("the VM is not running")
 
+// ErrNoDisplay is returned for a running VM that was made without a display.
+var ErrNoDisplay = errors.New("the VM has no display")
+
 // ExecParams are the Guest Service's exec.start parameters.
 type ExecParams struct {
 	Argv []string          `json:"argv"`

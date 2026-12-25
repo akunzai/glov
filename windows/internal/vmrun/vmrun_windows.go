@@ -308,6 +308,9 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, egressLn net.List
 		cancel()
 		// HCS calls can hang while the host shuts down; say which.
 		slow(spec.Name, "terminating the compute system", func() { sys.Terminate() })
+		if spec.OnStopped != nil {
+			spec.OnStopped()
+		}
 		// Only now may the VM start again: the broker goes by its ID, so
 		// this Terminate would turn a new run off.
 		m.mu.Lock()

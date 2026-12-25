@@ -67,6 +67,15 @@ const (
 	MethodVMDelete    = "vm.delete"
 	// MethodVMConsole reads the serial console log.
 	MethodVMConsole = "vm.console"
+	// The screen, keyboard and pointer of a Windows VM, as the macOS glovd
+	// serves them. The input methods return Done.
+	MethodScreenshot = "screen.screenshot"
+	MethodClick      = "input.click"
+	MethodMove       = "input.move"
+	MethodDrag       = "input.drag"
+	MethodType       = "input.type"
+	MethodKey        = "input.key"
+	MethodScroll     = "input.scroll"
 	// Guest commands: glov exec starts a job and reads its output until it
 	// exits; glov cp moves file contents with GuestCall's file methods,
 	// reading and writing host files itself, as the user.
@@ -369,6 +378,86 @@ type ConsoleRead struct {
 	// is gone; Data starts this boot's.
 	Restarted bool `json:"restarted"`
 	Running   bool `json:"running"`
+}
+
+// MaxFrame bounds a frame glovd sends to glov, whose length's first byte
+// stays 0 (see SSHHeader). It is far over proto.MaxFrame for screenshots.
+const MaxFrame = 1<<24 - 1
+
+// ScreenshotParams are screen.screenshot's.
+type ScreenshotParams struct {
+	VM string `json:"vm"`
+	// MaxWidth is how wide the whole screen may be, by default 1280; it is
+	// scaled down to that, never up.
+	MaxWidth *int `json:"maxWidth,omitzero"`
+	// Region cuts out a part, in pixels of the scaled screen.
+	Region *Region `json:"region,omitzero"`
+}
+
+// Region is a part of a screenshot.
+type Region struct {
+	X      int `json:"x"`
+	Y      int `json:"y"`
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// Screenshot is screen.screenshot's result. FrameWidth and FrameHeight are
+// the whole scaled screen's: the coordinates of the input methods are pixels
+// of the VM's latest one.
+type Screenshot struct {
+	PNG         []byte `json:"png"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	FrameWidth  int    `json:"frameWidth"`
+	FrameHeight int    `json:"frameHeight"`
+}
+
+// Done is the result of a method with nothing to tell.
+type Done struct {
+	OK bool `json:"ok"`
+}
+
+// ClickParams are input.click's and, without Button and Count, input.move's.
+type ClickParams struct {
+	VM string `json:"vm"`
+	X  int    `json:"x"`
+	Y  int    `json:"y"`
+	// Button is left (the default), right or middle.
+	Button string `json:"button,omitzero"`
+	// Count is 1 by default.
+	Count *int `json:"count,omitzero"`
+}
+
+// DragParams are input.drag's.
+type DragParams struct {
+	VM     string `json:"vm"`
+	FromX  int    `json:"fromX"`
+	FromY  int    `json:"fromY"`
+	ToX    int    `json:"toX"`
+	ToY    int    `json:"toY"`
+	Button string `json:"button,omitzero"`
+}
+
+// TypeParams are input.type's: printable US-ASCII, newlines and tabs.
+type TypeParams struct {
+	VM   string `json:"vm"`
+	Text string `json:"text"`
+}
+
+// KeyParams are input.key's: a key or a chord joined with +.
+type KeyParams struct {
+	VM  string `json:"vm"`
+	Key string `json:"key"`
+}
+
+// ScrollParams are input.scroll's: notches to the right and down at X, Y.
+type ScrollParams struct {
+	VM string `json:"vm"`
+	X  int    `json:"x"`
+	Y  int    `json:"y"`
+	DX int    `json:"dx,omitzero"`
+	DY int    `json:"dy,omitzero"`
 }
 
 // ExecKillParams are exec.kill's.
