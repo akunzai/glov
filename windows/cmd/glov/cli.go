@@ -51,6 +51,8 @@ type command struct {
 	// output and maxWidth are vm screenshot's.
 	output   string
 	maxWidth int
+	// readOnly and logFPS are view's.
+	readOnly, logFPS bool
 	// noStart is vm create's --no-start.
 	noStart bool
 	// noSessions is vm create's --no-sessions: with --harness, no
@@ -136,6 +138,13 @@ func parse(args []string) (command, error) {
 			return command{}, usageError("usage: glov mcp")
 		}
 		return command{name: "mcp"}, nil
+	case "view":
+		rest, readOnly := flag(args[1:], "read-only")
+		rest, logFPS := flag(rest, "log-fps")
+		if len(rest) != 1 || rest[0] == "" || strings.HasPrefix(rest[0], "-") {
+			return command{}, usageError("usage: glov view <vm> [--read-only] [--log-fps]")
+		}
+		return command{name: "view", vm: rest[0], readOnly: readOnly, logFPS: logFPS}, nil
 	case "service":
 		if len(args) >= 2 && (args[1] == "upgrade" || args[1] == "update") {
 			return parseUpgrade(args[2:])

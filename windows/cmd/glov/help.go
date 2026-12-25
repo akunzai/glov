@@ -36,7 +36,7 @@ var helpGroups = []helpGroup{
 }
 
 // topCommands are the first-level commands the top page lists after the groups.
-var topCommands = []string{"claude|codex|agy", "exec", "cp", "ssh", "mcp", "guide", "version"}
+var topCommands = []string{"claude|codex|agy", "exec", "cp", "ssh", "view", "mcp", "guide", "version"}
 
 // hiddenCommands are parse's command names that glov runs for itself, with
 // no help page: ssh's ProxyCommand and the background live-share agent.
