@@ -13,6 +13,38 @@ import (
 	"github.com/akunzai/glov/windows/internal/project"
 )
 
+func TestOpenSSHToolPrefersTheInstalledOne(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ProgramFiles", filepath.Join(dir, "pf"))
+	t.Setenv("SystemRoot", filepath.Join(dir, "win"))
+	t.Setenv("PATH", filepath.Join(dir, "git"))
+	if p, err := openSSHTool("ssh"); err == nil {
+		t.Errorf("found %s", p)
+	}
+	// Each is preferred to those before it.
+	for _, d := range []string{"git", `win\System32\OpenSSH`, `pf\OpenSSH`} {
+		want := filepath.Join(dir, d, "ssh.exe")
+		if err := os.MkdirAll(filepath.Dir(want), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(want, nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := openSSHTool("ssh"); got != want {
+			t.Errorf("got %s, %v; want %s", got, err, want)
+		}
+	}
+}
+
+func TestSessionEnd(t *testing.T) {
+	other := os.ErrNotExist
+	for err, want := range map[error]error{nil: nil, exitCode(1): nil, exitCode(255): exitCode(255), other: other} {
+		if got := sessionEnd(err); got != want {
+			t.Errorf("sessionEnd(%v) = %v, want %v", err, got, want)
+		}
+	}
+}
+
 func TestSSHArgs(t *testing.T) {
 	f := sshFiles{`C:\Users\a b\AppData\Local\glov\vms\dev`}
 	relay := sshRelayCommand(`C:\Program Files\glov\glov.exe`, "dev")
