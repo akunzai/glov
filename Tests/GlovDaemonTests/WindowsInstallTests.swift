@@ -323,6 +323,7 @@ private let firmware: String? = {
     /// `VMInfo` spells out its `CodingKeys`, so a field left out of them is silently dropped on the way to the CLI.
     @Test func everyFieldSurvivesTheWire() throws {
         var info = Results.VMInfo(name: "w", state: "installing", pid: 1, agent: .init(state: "ready"), engine: "qemu", installFailure: "x")
+        info.os = "windows"
         info.install = .init(phase: "Windows Setup", elapsedSeconds: 1, limitSeconds: 2)
         info.warning = "low memory"
         info.egress = .init(open: true, allowed: 3)

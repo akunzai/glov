@@ -326,7 +326,8 @@ public enum UnixSocket {
 
     /// Newline-delimited messages from `fd`; ends on EOF or error. Does not close `fd`.
     /// `onEnd` runs on the reader thread after its last `read`: the safe place to close the fd (see `Handle`).
-    public static func lines(fd: Int32, onEnd: @escaping @Sendable () -> Void = {}) -> AsyncStream<Data> {
+    /// A line over `limit` bytes ends it too.
+    public static func lines(fd: Int32, limit: Int = .max, onEnd: @escaping @Sendable () -> Void = {}) -> AsyncStream<Data> {
         AsyncStream { cont in
             Thread.detachNewThread {
                 defer { onEnd() }
@@ -349,6 +350,7 @@ public enum UnixSocket {
                         from = lineStart
                     }
                     if lineStart > 0 { acc.removeFirst(lineStart) }
+                    if acc.count > limit { break }
                 }
                 cont.finish()
             }

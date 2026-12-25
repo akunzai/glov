@@ -12,7 +12,7 @@ struct Glov: AsyncParsableCommand {
         commandName: cliName,
         abstract: "Control glov VMs through glovd.",
         version: GlovVersion.string,
-        subcommands: [VMCommand.self, SnapshotCommand.self, ShareCommand.self, EgressCommand.self, SecretCommand.self, DaemonCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, MCPCommand.self, Guide.self, VersionCommand.self, SSHRelayCommand.self])
+        subcommands: [VMCommand.self, SnapshotCommand.self, ShareCommand.self, EgressCommand.self, SecretCommand.self, DaemonCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, MCPCommand.self, Guide.self, VersionCommand.self, SSHRelayCommand.self, RelayCommand.self])
 }
 
 /// The daemon of the root named by $GLOV_HOME (default ~/Library/Application Support/glov).
@@ -619,6 +619,7 @@ struct Screenshot: AsyncParsableCommand {
             let shot = try await daemonClient().call(
                 Method.screenshot, Params.Screenshot(vm: vm, maxWidth: maxWidth), as: Results.Screenshot.self)
             guard let png = Data(base64Encoded: shot.png) else { throw DaemonClientError.badReply("screenshot is not base64") }
+            guard Relay.isPicture(png) else { throw DaemonClientError.badReply("screenshot is not a PNG of a screen") }
             try png.write(to: URL(fileURLWithPath: output))
             print("\(output): \(shot.width)x\(shot.height)")
         }
