@@ -18,6 +18,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// junction makes link a junction to target. It names cmd by its full path: the
+// lookup in PATH, once for each of about 150 fixtures, goes into the log go test
+// checks for its cache, which took it over a minute with a long PATH.
+func junction(t *testing.T, link, target string) {
+	t.Helper()
+	cmd := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	if b, err := exec.Command(cmd, "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v %s", err, b)
+	}
+}
+
 // hostileFixture is a share root with a world outside it a hostile guest
 // must not reach: a file and a directory beside the root, and a junction
 // (plus symbolic links, when the user may make them) inside the root that
@@ -51,13 +62,9 @@ func newHostileFixture(t *testing.T) *hostileFixture {
 			t.Fatal(err)
 		}
 	}
-	if b, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(f.dir, "j"), f.outdir).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J: %v %s", err, b)
-	}
+	junction(t, filepath.Join(f.dir, "j"), f.outdir)
 	long := filepath.Join(f.dir, "longjunction")
-	if b, err := exec.Command("cmd", "/c", "mklink", "/J", long, f.outdir).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J: %v %s", err, b)
-	}
+	junction(t, long, f.outdir)
 	if s, err := shortName(long); err == nil && !strings.EqualFold(s, "longjunction") {
 		f.short = s
 	}
@@ -449,9 +456,7 @@ func TestAJunctionSwappedInMidChangeIsNotFollowed(t *testing.T) {
 	// The junction waits beside d, so swapping is two renames, with little
 	// time between them for the host to make d again.
 	dj := filepath.Join(f.dir, "dj")
-	if b, err := exec.Command("cmd", "/c", "mklink", "/J", dj, f.outdir).CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J: %v %s", err, b)
-	}
+	junction(t, dj, f.outdir)
 	before := f.outside(t)
 	// rename tries from to to up to tries times, clearing a plain directory
 	// the host made at to meanwhile (inside the root).

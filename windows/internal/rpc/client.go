@@ -118,11 +118,13 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	err = proto.WriteFrame(c.rwc, body)
 	c.wmu.Unlock()
 	if err != nil {
-		if errors.Is(err, proto.ErrFrameCut) {
-			// The peer now reads garbage; only a new connection recovers.
-			c.Close()
+		if errors.Is(err, proto.ErrFrameTooLarge) {
+			return fmt.Errorf("%s: %w", method, err)
 		}
-		return fmt.Errorf("%s: %w", method, err)
+		// The peer is gone, or got part of the request; only a new connection
+		// recovers. It may take the reads a while to notice.
+		c.Close()
+		return fmt.Errorf("%s: %w: %w", method, ErrClosed, err)
 	}
 
 	select {
