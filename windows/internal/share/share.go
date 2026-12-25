@@ -35,7 +35,7 @@ type Share struct {
 	Exclude []string `json:"exclude,omitempty"`
 	// Guest is where glov puts the share in the guest instead of
 	// GuestPath's /mnt/<drive>/<path>, such as a harness VM's conversation
-	// records at /mnt/glov-sessions; glov share add sets none.
+	// records at /mnt/glov-sessions, or a Windows guest's WindowsGuestPath.
 	Guest string `json:"guest,omitempty"`
 	// GitDirs are git directories in a live share, relative to its root
 	// with "/" ("" for the root itself): the share agent keeps the two
@@ -125,6 +125,13 @@ func GuestPath(host string) (string, error) {
 		return "", fmt.Errorf("host path %s is a drive root; share a folder of its own", host)
 	}
 	return "/mnt/" + strings.ToLower(drive[:1]) + "/" + strings.Join(dirs, "/"), nil
+}
+
+// WindowsGuestPath is GuestPath for a Windows guest: C:\src\Proj is
+// C:\mnt\c\src\Proj.
+func WindowsGuestPath(host string) (string, error) {
+	p, err := GuestPath(host)
+	return `C:` + strings.ReplaceAll(p, "/", `\`), err
 }
 
 // Within reports whether path is dir or lies inside it, without case.

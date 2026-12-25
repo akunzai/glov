@@ -176,7 +176,7 @@ func prop(typ, description string) map[string]any {
 	return map[string]any{"type": typ, "description": description}
 }
 
-const shellHint = `Runs argv directly with no shell: pass one explicitly, e.g. ["/bin/sh", "-c", "..."].`
+const shellHint = `Runs argv directly with no shell: pass one explicitly, e.g. ["/bin/sh", "-c", "..."], or in a Windows guest ["powershell.exe", "-NoProfile", "-Command", "..."].`
 
 const allowlistHint = "The host path must be inside one of the VM's shares (a rw one when copying from the guest; glov share add) or %LOCALAPPDATA%\\glov\\scratch; anything else is refused."
 
@@ -186,7 +186,7 @@ var (
 		"argv": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": `Program and arguments, e.g. ["make", "-j4"].`},
 		"cwd":  prop("string", "Working directory in the guest."),
 		"env":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Extra environment variables."},
-		"as":   prop("string", `"system" (default: root) or "user" (the signed-in console user).`),
+		"as":   prop("string", `"system" (default: root, or LocalSystem on Windows) or "user" (the signed-in console user).`),
 	}
 )
 
@@ -251,7 +251,7 @@ func sizes(a mcpArgs) (cpus, memoryMiB, diskGiB int, err error) {
 }
 
 var mcpTools = []mcpTool{
-	{name: "vm_list", description: "List the configured VMs, whether each is running and its engine (hcs: Linux on Hyper-V).",
+	{name: "vm_list", description: "List the configured VMs, whether each is running and its engine (hcs: Hyper-V); os is windows for a Windows VM, else it runs Linux.",
 		run: func(ctx context.Context, c conn, _ mcpArgs) (string, error) {
 			var vms []api.VMInfo
 			if err := call(ctx, c, api.MethodVMList, nil, &vms); err != nil {
@@ -326,7 +326,7 @@ var mcpTools = []mcpTool{
 	{name: "file_read", required: []string{"vm", "path"},
 		description: "Read a UTF-8 text file in the guest. Files over 256 KiB are refused: use copy_from_vm for those and for binary files.",
 		properties: map[string]any{
-			"path":     prop("string", "Path in the guest, e.g. /var/log/app.log."),
+			"path":     prop("string", "Path in the guest, e.g. /var/log/app.log or C:\\work\\app.log."),
 			"maxBytes": prop("integer", "Refuse files larger than this (at most 262144)."),
 		},
 		run: fileRead},
@@ -363,7 +363,7 @@ var mcpTools = []mcpTool{
 		properties:  map[string]any{"name": snapshotNameProp},
 		run:         snapshotCall(api.MethodSnapshotDelete, "deleted")},
 	{name: "share_sync", required: []string{"vm", "share"},
-		description: "Mirror a share's host folder (glov share add) into its guest folder (/mnt/<drive>/<path>) on a running VM, before a build or a docker run for example: new and changed files are written (only when their SHA-256 differs), files deleted on the host are deleted in the guest, excluded paths are left alone. Files changed in the guest are overwritten and listed. A first sync of a large tree can take minutes; later ones move only what changed. A live share (glov share add --live) is kept in step both ways already: this only asks its agent for a full comparison.",
+		description: "Mirror a share's host folder (glov share add) into its guest folder (/mnt/<drive>/<path>, or C:\\mnt\\<drive>\\<path> in a Windows guest) on a running VM, before a build or a docker run for example: new and changed files are written (only when their SHA-256 differs), files deleted on the host are deleted in the guest, excluded paths are left alone. Files changed in the guest are overwritten and listed. A first sync of a large tree can take minutes; later ones move only what changed. A live share (glov share add --live) is kept in step both ways already: this only asks its agent for a full comparison.",
 		properties: map[string]any{
 			"share":  prop("string", "Share name, or name/subdir to sync one directory of it."),
 			"verify": prop("boolean", "Rehash every file on both sides instead of trusting unchanged stat keys."),

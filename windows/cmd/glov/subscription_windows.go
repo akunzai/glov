@@ -22,6 +22,10 @@ func runSubscription(ctx context.Context, c *rpc.Client, cmd command) error {
 	if err != nil {
 		return err
 	}
+	// glovd refuses a Windows VM: before a token is asked for.
+	if err := call(ctx, c, api.MethodSecretGrants, api.SecretGrantParams{VM: cmd.vm}, nil); err != nil {
+		return err
+	}
 	p := api.SecretLoginParams{VM: cmd.vm, Harness: name}
 	if sub.SignIn == nil {
 		if sub.PasteHint != "" {

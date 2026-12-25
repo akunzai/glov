@@ -28,6 +28,14 @@ import (
 // each ESD is what an ESD, served over http, is checked against.
 const catalogURL = "https://go.microsoft.com/fwlink/?LinkId=2156292"
 
+// Media is what a Windows VM is installed from.
+type Media struct {
+	// ISO is Windows' own bootable install image.
+	ISO string
+	// PowerShell is the PowerShell 7 installer.
+	PowerShell string
+}
+
 // arch is the media glov installs: a Windows host runs guests of its own
 // architecture, x64.
 const arch = "x64"

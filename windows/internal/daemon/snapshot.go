@@ -88,11 +88,15 @@ func (d *Daemon) snapshotListVM(caller string, p api.VMParams) (api.SnapshotList
 	return snapshotList(r), nil
 }
 
-// stoppedForSnapshot is stoppedIsolated with the Windows edition's reason:
-// it snapshots disks only.
+// stoppedForSnapshot is stoppedIsolated for Windows VMs too, with the Windows
+// edition's reason: it snapshots disks only.
 func (d *Daemon) stoppedForSnapshot(caller, ref, verb string) (store.Record, func(), error) {
-	r, unlock, err := d.lockedIsolated(caller, ref)
+	r, unlock, err := d.locked(caller, ref)
 	if err != nil {
+		return store.Record{}, nil, err
+	}
+	if err = startable(r); err != nil {
+		unlock()
 		return store.Record{}, nil, err
 	}
 	if r.ID != "" && d.VMs.Running(r.ID) {
@@ -169,11 +173,13 @@ func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo
 	}
 	r.Head = s.Name
 	r.Disk++
-	e := restoredEgress(r.Name, s.Egress, r.Egress)
-	if p.MCP {
-		narrowForMCP(&e, r.Egress)
+	if r.OS != api.Windows {
+		e := restoredEgress(r.Name, s.Egress, r.Egress)
+		if p.MCP {
+			narrowForMCP(&e, r.Egress)
+		}
+		r.Egress = &e
 	}
-	r.Egress = &e
 	if err := d.Store.Save(r); err != nil {
 		return api.VMInfo{}, err
 	}

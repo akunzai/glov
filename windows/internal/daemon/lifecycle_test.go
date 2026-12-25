@@ -59,7 +59,13 @@ type fakeRunner struct {
 	// secrets is each secrets.sync's params; secretsFail fails them.
 	secrets     []any
 	secretsFail error
+	// guestFiles are the files file.stat and file.read find, when glovd
+	// asks itself; tooOld fails CheckWindows.
+	guestFiles map[string]string
+	tooOld     error
 }
+
+func (f *fakeRunner) CheckWindows(context.Context) error { return f.tooOld }
 
 func (f *fakeRunner) ExecRunning(id string) int {
 	f.mu.Lock()
@@ -183,7 +189,7 @@ func lifecycle(t *testing.T, configure ...func(*Daemon)) (*fakeRunner, func(meth
 	f.st, f.resized = st, map[string]uint64{}
 	resize := func(disk string, size uint64) error { f.resized[disk] = size; return nil }
 	d := &Daemon{Owner: me, Store: st, Version: "test", VMs: f, ResizeDisk: resize, Callers: testCallers{},
-		GuestBinary: func() ([]byte, error) { return []byte(newGuest), nil },
+		GuestBinary: func(string) ([]byte, error) { return []byte(newGuest), nil },
 		HostMemory:  func() (api.HostMemory, error) { return api.HostMemory{Physical: 32 << 30}, nil }}
 	for _, c := range configure {
 		c(d)
@@ -464,6 +470,20 @@ func (f *fakeRunner) GuestCall(ctx context.Context, id, method string, params, r
 	}
 	if f.guestSync != nil && strings.HasPrefix(method, "sync.") {
 		return f.guestSync(ctx, method, params, result)
+	}
+	if p, ok := params.(map[string]any); ok && (method == "file.stat" || method == "file.read") {
+		f.mu.Lock()
+		text, exists := f.guestFiles[p["path"].(string)]
+		f.mu.Unlock()
+		answer := map[string]any{"exists": exists, "size": len(text)}
+		if method == "file.read" {
+			answer = map[string]any{"data": []byte(text[p["offset"].(int64):]), "eof": true}
+		}
+		b, err := json.Marshal(answer)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(b, result)
 	}
 	switch method {
 	case "file.write":

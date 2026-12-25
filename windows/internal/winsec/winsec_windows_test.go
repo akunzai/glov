@@ -355,6 +355,7 @@ func TestVMAccessIsAllowedOnlyOnVMDisks(t *testing.T) {
 	}{
 		{"disk.vhdx", false, true},
 		{"seed.vhd", false, true},
+		{"install.iso", false, true},
 		{"vm.json", false, false},
 		{"folder.vhdx", true, false},
 	} {

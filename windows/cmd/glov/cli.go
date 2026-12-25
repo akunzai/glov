@@ -196,7 +196,20 @@ func parse(args []string) (command, error) {
 					cmd.create.Distro = v
 					return nil
 				}
-				synopsis = "<vm> [--distro " + strings.Join(api.Distros, "|") + "] [--harness <name>]... [--egress open|restricted] [--no-start] [--no-sessions] [--cpus N] [--memory SIZE] [--disk-size SIZE]"
+				opts["os"] = func(v string) error {
+					switch v {
+					case api.Windows:
+						cmd.create.OS = v
+					case "linux":
+					default:
+						return fmt.Errorf("--os %s: want linux or windows", v)
+					}
+					return nil
+				}
+				for name, to := range map[string]*string{"language": &cmd.create.Language, "edition": &cmd.create.Edition, "time-zone": &cmd.create.TimeZone} {
+					opts[name] = func(v string) error { *to = v; return nil }
+				}
+				synopsis = "<vm> [--distro " + strings.Join(api.Distros, "|") + "] [--harness <name>]... [--egress open|restricted] [--no-start] [--no-sessions] [--cpus N] [--memory SIZE] [--disk-size SIZE], or <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--no-start] [--cpus N] [--memory SIZE] [--disk-size SIZE]"
 			}
 			pos, err := options(rest, opts)
 			if err != nil {
@@ -208,7 +221,14 @@ func parse(args []string) (command, error) {
 			sized := cmd.create.CPUs != 0 || cmd.create.MemoryMiB != 0 || cmd.create.DiskGiB != 0
 			switch {
 			case verb == "create":
-				cmd.create.Open = cmd.egress == "open"
+				c := &cmd.create
+				c.Open = cmd.egress == "open"
+				if c.OS == api.Windows && (c.Distro != "" || c.Isolated || cmd.egress != "" || len(c.Harnesses) > 0 || cmd.noSessions) {
+					return command{}, usageError("glov vm create: --distro, --isolated, --egress, --harness and --no-sessions are for a Linux VM; a Windows VM (--os windows) reaches the internet directly")
+				}
+				if c.OS != api.Windows && (c.Language != "" || c.Edition != "" || c.TimeZone != "") {
+					return command{}, usageError("glov vm create: --language, --edition and --time-zone go with --os windows")
+				}
 			case !sized && cmd.egress == "":
 				return command{}, usageError("glov vm configure: pass at least one of --cpus, --memory, --disk-size or --egress")
 			case sized && cmd.egress != "":

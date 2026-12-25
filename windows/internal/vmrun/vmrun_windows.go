@@ -41,6 +41,8 @@ type Host interface {
 	Shutdown(ctx context.Context, id string) error
 	Terminate(ctx context.Context, id string) error
 	Stats(ctx context.Context, id string) (broker.Stats, error)
+	// CheckWindows fails if the broker is too old to make Windows VMs.
+	CheckWindows(ctx context.Context) error
 }
 
 // Manager tracks the VMs glovd runs.
@@ -104,6 +106,9 @@ func (v brokerVM) State() (string, error) {
 // NewID asks the broker for a new VM's ID.
 func (m *Manager) NewID(ctx context.Context) (string, error) { return m.host.NewID(ctx) }
 
+// CheckWindows fails if glov-broker is too old to make Windows VMs.
+func (m *Manager) CheckWindows(ctx context.Context) error { return m.host.CheckWindows(ctx) }
+
 type running struct {
 	spec    Spec
 	sys     system
@@ -120,8 +125,9 @@ func (m *Manager) Start(spec Spec) error {
 	if err != nil {
 		return fmt.Errorf("VM ID: %w", err)
 	}
-	if spec.Egress == nil {
-		return fmt.Errorf("VM %s has no egress proxy: every VM on Windows is isolated", spec.Name)
+	isWindows := spec.OS == api.Windows
+	if !isWindows && spec.Egress == nil {
+		return fmt.Errorf("VM %s has no egress proxy: every Linux VM on Windows is isolated", spec.Name)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,11 +137,17 @@ func (m *Manager) Start(spec Spec) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	sys := brokerVM{m.host, spec.ID}
+	started := false
+	defer func() {
+		if !started {
+			revokeMedia(spec)
+		}
+	}()
 	// The VM's worker process opens its disks as the VM's own account.
 	// glovd may have reset the data directory's ACLs since, so grant
 	// again on every start. The grant is glovd's, made as the user, so it
 	// reaches only files the user may change.
-	for _, p := range slices.Concat([]string{spec.Disk}, spec.Snapshots, []string{spec.Template, spec.BaseDisk}) {
+	for _, p := range slices.Concat([]string{spec.Disk}, spec.Snapshots, []string{spec.Template, spec.BaseDisk}, spec.Media) {
 		if p == "" {
 			continue
 		}
@@ -143,47 +155,69 @@ func (m *Manager) Start(spec Spec) error {
 			return fmt.Errorf("grant the VM %s: %w", p, err)
 		}
 	}
-	ln, err := broker.ListenConsole(spec.ID)
-	if err != nil {
-		return fmt.Errorf("console pipe: %w", err)
+	closeConsole := func() {} // a Windows VM has no serial console
+	params := broker.CreateParams{ID: spec.ID, CPUs: spec.CPUs, MemoryMiB: spec.MemoryMiB, Disk: spec.Disk}
+	if isWindows {
+		params.OS, params.Media, params.KeepRunning = broker.Windows, spec.Media, len(spec.Media) == 0
+	} else {
+		params.SecureBoot, params.KeepRunning = spec.SecureBoot, true
+		ln, err := broker.ListenConsole(spec.ID)
+		if err != nil {
+			return fmt.Errorf("console pipe: %w", err)
+		}
+		closeConsole = func() { ln.Close() }
+		// Accepting before Create: the VM's worker connects to COM1 once, as
+		// the system is created, and a pipe not yet accepting answers busy.
+		go logConsole(ln, filepath.Join(spec.Dir, ConsoleLog))
 	}
-	// Accepting before Create: the VM's worker connects to COM1 once, as
-	// the system is created, and a pipe not yet accepting answers busy.
-	go logConsole(ln, filepath.Join(spec.Dir, ConsoleLog))
-	err = m.host.Create(ctx, broker.CreateParams{ID: spec.ID, CPUs: spec.CPUs, MemoryMiB: spec.MemoryMiB,
-		Disk: spec.Disk, SecureBoot: spec.SecureBoot, KeepRunning: true})
+	err = m.host.Create(ctx, params)
 	if errors.Is(err, broker.ErrAlreadyRunning) {
 		// Running unseen, as after glovd restarted: adopted rather than
 		// started twice.
-		ln.Close()
+		closeConsole()
 		m.adopt(spec, id, sys)
 		return fmt.Errorf("VM %s is already running", spec.Name)
 	}
 	if err != nil {
-		ln.Close()
+		closeConsole()
 		return fmt.Errorf("create the VM: %w", err)
 	}
 	// The egress listener can be bound only once the system exists, and
 	// must be before the guest boots.
-	egressLn, err := listenEgress(id)
-	if err != nil {
-		sys.Terminate()
-		ln.Close()
-		return fmt.Errorf("egress proxy: %w", err)
+	var egressLn net.Listener
+	if spec.Egress != nil {
+		if egressLn, err = listenEgress(id); err != nil {
+			sys.Terminate()
+			closeConsole()
+			return fmt.Errorf("egress proxy: %w", err)
+		}
 	}
 	if err := m.host.Start(ctx, spec.ID); err != nil {
-		egressLn.Close()
+		if egressLn != nil {
+			egressLn.Close()
+		}
 		sys.Terminate()
-		ln.Close()
+		closeConsole()
 		return fmt.Errorf("start the VM: %w", err)
 	}
+	started = true
 	m.track(spec, id, sys, egressLn)
-	// The pipe's name stays taken while ln is open, and the next start
-	// needs it: a worker that never connected must not hold it.
+	// The pipe's name stays taken while its listener is open, and the next
+	// start needs it: a worker that never connected must not hold it.
 	r := m.vms[spec.ID]
-	go func() { <-r.exited; ln.Close() }()
+	go func() { <-r.exited; closeConsole() }()
 	slog.Info("VM started", "vm", spec.Name)
 	return nil
+}
+
+// revokeMedia undoes Start's grants on the install media: Windows' own is
+// shared by every install.
+func revokeMedia(spec Spec) {
+	for _, p := range spec.Media {
+		if err := hcs.RevokeVmAccess(spec.ID, p); err != nil {
+			slog.Warn("revoke the VM's access", "vm", spec.Name, "path", p, "err", err)
+		}
+	}
 }
 
 // listenEgress binds the VM's egress port. Only the VM can connect to it:
@@ -196,9 +230,9 @@ func listenEgress(id guid.GUID) (net.Listener, error) {
 	return l, nil
 }
 
-// adopt tracks spec's running system sys; m.mu is held. A VM made before
-// every Windows VM was isolated has no egress proxy and keeps running
-// without one until it stops.
+// adopt tracks spec's running system sys; m.mu is held. A Windows VM has
+// no egress proxy, nor has a Linux VM made before every one was isolated,
+// which keeps running without one until it stops.
 func (m *Manager) adopt(spec Spec, id guid.GUID, sys brokerVM) {
 	var l net.Listener
 	if spec.Egress != nil {
@@ -272,14 +306,17 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, egressLn net.List
 		}
 		close(r.exited)
 		cancel()
+		// HCS calls can hang while the host shuts down; say which.
+		slow(spec.Name, "terminating the compute system", func() { sys.Terminate() })
+		// Only now may the VM start again: the broker goes by its ID, so
+		// this Terminate would turn a new run off.
 		m.mu.Lock()
 		delete(m.vms, spec.ID)
 		m.mu.Unlock()
-		// HCS calls can hang while the host shuts down; say which.
-		slow(spec.Name, "terminating the compute system", func() { sys.Terminate() })
 		if egressLn != nil {
 			egressLn.Close()
 		}
+		revokeMedia(spec)
 		j.stopped()
 		close(r.stopped)
 		slog.Info("VM stopped", "vm", spec.Name)
@@ -416,10 +453,11 @@ func slow(vm, what string, f func()) {
 	f()
 }
 
-// Release revokes the base disk grant Start added for spec's VM, so a
-// deleted VM leaves nothing behind on the shared base image, and gives
+// Release revokes the base disk and media grants Start added for spec's VM,
+// so a deleted VM leaves nothing behind on the shared images, and gives
 // its ID back to the broker.
 func (m *Manager) Release(spec Spec) error {
+	revokeMedia(spec)
 	if spec.BaseDisk != "" {
 		if err := hcs.RevokeVmAccess(spec.ID, spec.BaseDisk); err != nil {
 			return err

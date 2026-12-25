@@ -1,6 +1,6 @@
 // Package vhdx creates the VHDX files a VM boots from, with Windows' own
-// virtual disk API (virtdisk.dll): a base disk converted from a cloud image,
-// and a differencing disk per VM on top of it.
+// virtual disk API (virtdisk.dll): a base disk converted from a cloud image
+// with a differencing disk per VM on top of it, or an empty disk to install on.
 package vhdx
 
 import (
@@ -46,6 +46,18 @@ func FromVHD(src, dst string) error {
 	}
 	syscall.CloseHandle(h)
 	return os.Rename(part, dst)
+}
+
+// New creates an empty dynamic VHDX of size bytes at path.
+func New(path string, size uint64) error {
+	h, err := vhd.CreateVirtualDisk(path, vhd.VirtualDiskAccessNone, vhd.CreateVirtualDiskFlagNone, &vhd.CreateVirtualDiskParameters{
+		Version:  2,
+		Version2: vhd.CreateVersion2{MaximumSize: size, BlockSizeInBytes: BlockSize},
+	})
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	return syscall.CloseHandle(h)
 }
 
 // Differencing creates child as a differencing VHDX on parent, grown to size

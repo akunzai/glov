@@ -37,6 +37,7 @@ func (u fixedCaller) User(net.Conn) (string, error) { return string(u), nil }
 // stubRunner satisfies daemon.Runner without calling HCS or glov-broker.
 type stubRunner struct{}
 
+func (stubRunner) CheckWindows(context.Context) error { return nil }
 func (stubRunner) NewID(context.Context) (string, error) {
 	id, err := guid.NewV4()
 	return id.String(), err

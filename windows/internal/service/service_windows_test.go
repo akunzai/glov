@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/store"
 )
@@ -79,13 +80,14 @@ func TestCacheCannotMoveAwayFromVMsBaseImages(t *testing.T) {
 	st := store.Store{Root: data}
 	st.Create(store.Record{Name: "dev", Owner: "S-1-5-21-1-2-3-1001", BaseDisk: `C:\Users\a\AppData\Local\glov\cache\debian-r0\base.vhdx`})
 	st.Create(store.Record{Name: "web", Owner: "S-1-5-21-1-2-3-1001", BaseDisk: `C:\Users\a\AppData\Local\glov\cache\debian-r1\base.vhdx`})
+	st.Create(store.Record{Name: "win", Owner: "S-1-5-21-1-2-3-1001", OS: api.Windows})
 	for _, ok := range []string{`C:\Users\a\AppData\Local\glov\cache`, `c:\users\a\appdata\local\glov\CACHE\`} {
 		if err := checkVMsInCache(data, ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
 	err := checkVMsInCache(data, `D:\cache`)
-	if err == nil || !strings.Contains(err.Error(), "dev (") || !strings.Contains(err.Error(), "web (") {
+	if err == nil || !strings.Contains(err.Error(), "dev (") || !strings.Contains(err.Error(), "web (") || strings.Contains(err.Error(), "win (") {
 		t.Fatalf("moving the cache err = %v, want both VMs named", err)
 	}
 	if err := checkVMsInCache(t.TempDir(), `D:\cache`); err != nil {

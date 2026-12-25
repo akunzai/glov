@@ -36,9 +36,12 @@ import (
 // glovd seeds new VMs with it.
 const GuestBinary = "glov-guest-linux-amd64"
 
+// WindowsGuestBinary is the Guest Service built for Windows VMs.
+const WindowsGuestBinary = "glov-guest-windows-amd64.exe"
+
 // Binaries are what glov host install copies from the directory glov runs
 // from into BinDir.
-var Binaries = []string{"glov.exe", "glovd.exe", GuestBinary}
+var Binaries = []string{"glov.exe", "glovd.exe", GuestBinary, WindowsGuestBinary}
 
 // BrokerBinary is glov-broker, which glov host install also copies into
 // BinDir when it lies beside glov.exe (a release, a build), so the
@@ -356,7 +359,7 @@ func checkVMsInCache(dataDir, cache string) error {
 	}
 	var left []string
 	for _, r := range records {
-		if !inDir(r.BaseDisk, cache) {
+		if r.OS != api.Windows && !inDir(r.BaseDisk, cache) { // a Windows VM has none
 			left = append(left, fmt.Sprintf("%s (%s)", r.Name, r.BaseDisk))
 		}
 	}

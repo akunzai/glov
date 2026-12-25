@@ -156,7 +156,7 @@ jobs:
           if (Test-Path $unpack) { Remove-Item -Recurse -Force $unpack }
           Expand-Archive -Path $zip -DestinationPath $unpack
           $root = Get-ChildItem -Directory $unpack | Select-Object -First 1
-          foreach ($f in 'glov.exe', 'glovd.exe', 'glov-broker.exe', 'glov-guest-linux-amd64', 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+          foreach ($f in 'glov.exe', 'glovd.exe', 'glov-broker.exe', 'glov-guest-linux-amd64', 'glov-guest-windows-amd64.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
             $p = Join-Path $root.FullName $f
             if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) {
               throw "archive missing or empty entry: $f"

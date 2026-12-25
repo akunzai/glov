@@ -283,11 +283,11 @@ func trustedOwner(sd *windows.SECURITY_DESCRIPTOR, path, user string) error {
 // run with it.
 const VMWorkerCapability = "S-1-15-3-1024-2268835264-3721307629-241982045-173645152-1490879176-104643441-2915960892-1612460704"
 
-// isVMDisk reports whether path names a virtual disk, the only kind of file
-// glovd lets HcsGrantVmAccess open to VMs.
+// isVMDisk reports whether path names a virtual disk or an install image, the
+// only kinds of file glovd lets HcsGrantVmAccess open to VMs.
 func isVMDisk(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".vhdx" || ext == ".vhd"
+	return ext == ".vhdx" || ext == ".vhd" || ext == ".iso"
 }
 
 // vmACE reports whether an ACE is one HcsGrantVmAccess adds: explicit (not

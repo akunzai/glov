@@ -60,14 +60,6 @@ type Cache struct {
 	mu sync.Mutex
 }
 
-// Media is what a Windows VM is installed from.
-type Media struct {
-	// ISO is Windows' own bootable install image.
-	ISO string
-	// PowerShell is the PowerShell 7 installer.
-	PowerShell string
-}
-
 // Prepare returns the media for language and edition, downloading, checking
 // and converting what the cache lacks. report receives lines to show the
 // user.

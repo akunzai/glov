@@ -158,3 +158,24 @@ func TestParseCpPath(t *testing.T) {
 		}
 	}
 }
+
+func TestMkdirScriptsQuoteAndSplit(t *testing.T) {
+	if got := mkdirScripts([]string{`C:\it's`, `C:\b`}); len(got) != 1 || !strings.Contains(got[0], `('C:\it''s')`) || !strings.Contains(got[0], `('C:\b')`) {
+		t.Errorf("scripts = %q", got)
+	}
+	long := slices.Repeat([]string{`C:\` + strings.Repeat("a", 200)}, 500)
+	got := mkdirScripts(long)
+	n := 0
+	for _, s := range got {
+		if len(s) > 30000 {
+			t.Errorf("a script of %d characters", len(s))
+		}
+		n += strings.Count(s, "CreateDirectory")
+	}
+	if n != len(long) {
+		t.Errorf("%d directories in %d scripts", n, len(got))
+	}
+	if mkdirScripts(nil) != nil {
+		t.Error("no directories need a script")
+	}
+}

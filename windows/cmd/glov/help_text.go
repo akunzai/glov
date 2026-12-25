@@ -41,7 +41,7 @@ Management commands also check once a day on a
 console and print a line when a release is newer;
 GLOV_SKIP_UPDATE_CHECK=1 mutes it`},
 	}},
-	{path: "vm create", summary: "Create an isolated Linux VM", forms: []helpForm{
+	{path: "vm create", summary: "Create an isolated Linux VM, or a Windows 11 VM", forms: []helpForm{
 		{"vm create <vm> [--distro NAME] [--harness NAME]... [--no-sessions] [--egress open|restricted] [--cpus N] [--memory SIZE] [--disk-size SIZE]", `Create an isolated Linux VM from the newest build of
 ubuntu (26.04 LTS, the default) or debian (13)
 (defaults: 2 vCPUs, 4G, 32G; the disk can be at most
@@ -56,6 +56,19 @@ secret), and the user glov signed in on tty1; --egress
 open lets it reach any public host, still only through
 the egress proxy; --no-sessions keeps no conversation
 records on this host (%LOCALAPPDATA%\glov\sessions\<vm>)`},
+		{"vm create <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--cpus N] [--memory SIZE] [--disk-size SIZE]", `Install Windows 11 on a new VM, unattended, and wait
+until its Guest Service answers (defaults: en-US,
+Professional, this PC's time zone, 6 vCPUs, 12G, 200G;
+at least 2 vCPUs, 4G and 64G). The first one downloads the
+media from Microsoft (about 5 GB) and keeps them; the
+install then takes about 10 minutes. It reaches the
+internet directly, through NAT, and has no egress
+rules, secrets, coding agents, live shares or glov
+ssh. An install that fails or is interrupted
+(Ctrl+C) is not resumed: delete the VM. Windows is
+installed without a licence: activate each VM with
+one of your own. --time-zone takes a Windows ID, such
+as Taipei Standard Time (tzutil /l lists them)`},
 	}},
 	{path: "vm list", summary: "List your VMs and their state", forms: []helpForm{
 		{"vm list", `List your VMs and their state (alias: vm ls)`},
@@ -102,7 +115,8 @@ the VM's disk keeps what it holds`},
 	}},
 	{path: "vm configure", summary: "Change a stopped VM's size, or a VM's egress mode", forms: []helpForm{
 		{"vm configure <vm> [--cpus N] [--memory SIZE] [--disk-size SIZE]", `Change a stopped VM (alias: vm config); the disk only
-grows, and the guest grows / on its next boot`},
+grows, and a Linux guest grows / on its next boot (in
+a Windows one, extend C: in Disk Management)`},
 		{"vm configure <vm> --egress open|restricted [--allow-plain-secrets]", `Isolated VM, running or not: open lets the guest
 reach any public host, still only through the egress
 proxy (secrets and the egress log unchanged; private
@@ -138,7 +152,7 @@ skips fetching a running VM with a warning), and its
 glov-<vm> remote goes with it`},
 	}},
 	{path: "vm console", summary: "Print the serial console of the VM's current or last boot", forms: []helpForm{
-		{"vm console <vm> [--follow]", `Print the serial console of the VM's current or last
+		{"vm console <vm> [--follow]", `Print the serial console of a Linux VM's current or last
 boot, from firmware to login, without escape
 sequences; --follow (-f) keeps printing until Ctrl+C`},
 	}},
@@ -152,14 +166,16 @@ sequences; --follow (-f) keeps printing until Ctrl+C`},
 when it exits (background programs it started keep
 running with later output discarded; redirect their
 output to keep it, or on an older Guest Service); --cwd
-must exist; --as user runs in the signed-in user's
+must exist; Windows guests: cmd.exe /c or
+powershell.exe -Command; --as user runs in the signed-in user's
 session and exits 75 while nobody is signed in; Ctrl+C
 kills the command`},
 	}},
 	{path: "cp", summary: "Copy a file or directory between the host and a guest", forms: []helpForm{
 		{"cp <src> <dst>", `Copy a file or directory between the host and a guest;
 write the guest side as <vm>:<path>, such as
-dev:/root/proj (a one-letter prefix is a drive letter);
+dev:/root/proj or win:C:\work (a one-letter prefix is a
+drive letter);
 a directory's contents land at <dst>; the host side
 must lie in one of the VM's shares (a rw one when
 copying from the guest) or in
@@ -167,7 +183,8 @@ copying from the guest) or in
 	}},
 	{path: "share add", summary: "Share a host folder with a VM", forms: []helpForm{
 		{"share add <vm> <name> <host-folder> [--ro|--live] [--exclude PATTERN]...", `Share a host folder with a VM: the guest sees it at
-/mnt/<drive>/<path>, such as /mnt/c/src/proj; --ro
+/mnt/<drive>/<path>, such as /mnt/c/src/proj (in a
+Windows guest C:\mnt\c\src\proj); --ro
 keeps cp from the guest out of it; --live keeps the
 folder and the guest copy in step both ways while the
 VM runs (a change made on both sides keeps the newer

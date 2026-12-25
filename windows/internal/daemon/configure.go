@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -18,7 +19,8 @@ import (
 )
 
 // configure changes a stopped VM's CPUs, memory or disk size. The disk only
-// grows; the guest grows its root file system on the next boot.
+// grows; a Linux guest grows its root file system on the next boot, a Windows
+// one leaves the new space unallocated.
 func (d *Daemon) configure(caller string, p api.ConfigureParams) (api.VMInfo, error) {
 	if p.CPUs == 0 && p.MemoryMiB == 0 && p.DiskGiB == 0 {
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "pass at least one of cpus, memory or disk size")
@@ -38,6 +40,12 @@ func (d *Daemon) configure(caller string, p api.ConfigureParams) (api.VMInfo, er
 	defer unlock()
 	if d.VMs.Running(r.ID) {
 		return api.VMInfo{}, fmt.Errorf("VM %s is running: glov vm stop %s first", r.Name, r.Name)
+	}
+	if r.OS == api.Windows && p.CPUs != 0 && p.CPUs < api.MinWindowsCPUs {
+		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "a Windows VM needs at least %d cpus", api.MinWindowsCPUs)
+	}
+	if r.OS == api.Windows && p.MemoryMiB != 0 && p.MemoryMiB < api.MinWindowsMemoryMiB {
+		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "a Windows VM needs at least %d MiB of memory", api.MinWindowsMemoryMiB)
 	}
 	if p.DiskGiB != 0 && p.DiskGiB < r.DiskGiB {
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "the disk of VM %s is %d GiB and cannot shrink", r.Name, r.DiskGiB)
@@ -70,9 +78,18 @@ const removeGrace = 6 * time.Second
 // removeDir removes name's directory, retrying while something holds a
 // file in it open.
 func removeDir(st store.Store, name string) error {
+	return retryRemove(func() error { return st.Remove(name) })
+}
+
+// removeAll is os.RemoveAll with removeDir's patience.
+func removeAll(path string) error {
+	return retryRemove(func() error { return os.RemoveAll(path) })
+}
+
+func retryRemove(remove func() error) error {
 	deadline := time.Now().Add(removeGrace)
 	for {
-		err := st.Remove(name)
+		err := remove()
 		if err == nil || time.Now().After(deadline) {
 			return err
 		}

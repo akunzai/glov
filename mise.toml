@@ -21,6 +21,12 @@ dir = "guest"
 env = { GOOS = "linux", GOARCH = "amd64", CGO_ENABLED = "0" }
 run = 'go build -ldflags "-X main.version={{ exec(command="sh " ~ config_root ~ "/tools/version.sh") }}" -o ../.build/windows/glov-guest-linux-amd64 ./cmd/glov-guest'
 
+[tasks."guest:build-windows-amd64"]
+description = "Build the Windows x64 Guest Service the Windows edition installs"
+dir = "guest"
+env = { GOOS = "windows", GOARCH = "amd64", CGO_ENABLED = "0" }
+run = 'go build -ldflags "-X main.version={{ exec(command="sh " ~ config_root ~ "/tools/version.sh") }}" -o ../.build/windows/glov-guest-windows-amd64.exe ./cmd/glov-guest'
+
 [tasks."diskimage:test"]
 description = "Vet and test the disk image packages both hosts share and the Mac's glov-image helper"
 dir = "diskimage"
@@ -32,8 +38,8 @@ dir = "windows"
 run = ["go vet ./...", "go test ./..."]
 
 [tasks."windows:build"]
-description = "Build glov.exe, glovd.exe (a GUI program, so it opens no console at sign-in), glov-broker.exe and the Linux Guest Service into .build/windows, versioned by VERSION and git describe"
-depends = ["guest:build-linux-amd64"]
+description = "Build glov.exe, glovd.exe (a GUI program, so it opens no console at sign-in), glov-broker.exe and the Guest Services into .build/windows, versioned by VERSION and git describe"
+depends = ["guest:build-linux-amd64", "guest:build-windows-amd64"]
 dir = "windows"
 run = [
   'go build -ldflags "-X main.version={{ exec(command="sh " ~ config_root ~ "/tools/version.sh") }}" -o ../.build/windows/ ./cmd/glov ./cmd/glov-broker',

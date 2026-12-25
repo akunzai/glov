@@ -155,6 +155,9 @@ func run(cmd command) error {
 			}
 		}
 		fmt.Println(vm.Describe())
+		if cmd.create.OS == api.Windows {
+			fmt.Println("Windows is not activated: it needs a licence of your own")
+		}
 		if cmd.create.Open {
 			fmt.Println("isolated: no network adapter; egress open: any public host through the egress proxy (vm configure --egress restricted for the allowlist)")
 		}

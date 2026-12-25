@@ -36,6 +36,14 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	if err != nil {
 		return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
+	if r.OS == api.Windows {
+		if s.Mode == share.Live || s.Guest != "" {
+			return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s runs Windows, which has no live shares: add it without --live and run glov share sync", r.Name)
+		}
+		if s.Guest, err = share.WindowsGuestPath(s.HostPath); err != nil {
+			return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
+		}
+	}
 	r.Shares = append(slices.Clone(r.Shares), s)
 	if err := d.Store.Save(r); err != nil {
 		return api.ShareInfo{}, err

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 )
 
 // chunk is the most file.read returns at once (docs/guest-protocol.md).
@@ -72,6 +73,31 @@ func toGuest(g guestFS, src, dst string) (copied, error) {
 	// file.write creates a file's parents; this also creates the empty
 	// directories.
 	return c, g.mkdirs(dirs)
+}
+
+// psQuote doubles what ends a single-quoted PowerShell string: ' and its
+// typographic forms.
+var psQuote = strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201A", "\u201A\u201A", "\u201B", "\u201B\u201B")
+
+// mkdirScripts are the PowerShell commands that create dirs, with their
+// parents, each short enough for a Windows command line (32,767 characters).
+func mkdirScripts(dirs []string) []string {
+	var scripts []string
+	var b strings.Builder
+	for _, d := range dirs {
+		if b.Len() > 0 && b.Len()+len(d) > 16<<10 {
+			scripts = append(scripts, b.String())
+			b.Reset()
+		}
+		if b.Len() == 0 {
+			b.WriteString("$ErrorActionPreference='Stop';")
+		}
+		b.WriteString("[void][IO.Directory]::CreateDirectory('" + psQuote.Replace(d) + "');")
+	}
+	if b.Len() > 0 {
+		scripts = append(scripts, b.String())
+	}
+	return scripts
 }
 
 func putFile(g guestFS, src, dst string, c *copied) error {
