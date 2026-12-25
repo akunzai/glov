@@ -70,6 +70,8 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: HRESULT 0x%08X %s", e.Op, e.HR, e.Detail)
 }
 
+// utf16 returns s for a call, or nil for "". Convert it to uintptr only in the
+// call's own argument list, which keeps it alive until the call returns.
 func utf16(s string) *uint16 {
 	if s == "" {
 		return nil
@@ -80,8 +82,6 @@ func utf16(s string) *uint16 {
 	}
 	return p
 }
-
-func ptr(s string) uintptr { return uintptr(unsafe.Pointer(utf16(s))) }
 
 func failed(r uintptr) bool { return int32(uint32(r)) < 0 }
 
@@ -116,7 +116,7 @@ func takeString(p *uint16) string {
 // ServiceProperties queries the HCS service; it is the cheapest privilege probe.
 func ServiceProperties() (string, error) {
 	var doc *uint16
-	r, _, _ := procGetServiceProperties.Call(ptr(`{"PropertyTypes":["Basic"]}`), uintptr(unsafe.Pointer(&doc)))
+	r, _, _ := procGetServiceProperties.Call(uintptr(unsafe.Pointer(utf16(`{"PropertyTypes":["Basic"]}`))), uintptr(unsafe.Pointer(&doc)))
 	result := takeString(doc)
 	if failed(r) {
 		return result, &Error{Op: "HcsGetServiceProperties", HR: uint32(r), Detail: result}
@@ -132,7 +132,7 @@ func Create(id string, config any) (*System, error) {
 	}
 	s := &System{ID: id}
 	_, err = run("HcsCreateComputeSystem", func(op uintptr) uintptr {
-		r, _, _ := procCreateComputeSystem.Call(ptr(id), ptr(string(doc)), op, 0, uintptr(unsafe.Pointer(&s.handle)))
+		r, _, _ := procCreateComputeSystem.Call(uintptr(unsafe.Pointer(utf16(id))), uintptr(unsafe.Pointer(utf16(string(doc)))), op, 0, uintptr(unsafe.Pointer(&s.handle)))
 		return r
 	})
 	if err != nil {
@@ -147,7 +147,7 @@ func Create(id string, config any) (*System, error) {
 // Open opens an existing compute system by ID.
 func Open(id string) (*System, error) {
 	s := &System{ID: id}
-	r, _, _ := procOpenComputeSystem.Call(ptr(id), uintptr(windows.GENERIC_ALL), uintptr(unsafe.Pointer(&s.handle)))
+	r, _, _ := procOpenComputeSystem.Call(uintptr(unsafe.Pointer(utf16(id))), uintptr(windows.GENERIC_ALL), uintptr(unsafe.Pointer(&s.handle)))
 	if failed(r) {
 		return nil, &Error{Op: "HcsOpenComputeSystem", HR: uint32(r)}
 	}
@@ -184,7 +184,7 @@ func (s *System) Terminate() error {
 // answers through hv_utils. It returns once the guest has taken the request.
 func (s *System) Shutdown() error {
 	_, err := s.call("HcsShutDownComputeSystem", func(h, op uintptr) uintptr {
-		r, _, _ := procShutDownComputeSystem.Call(h, op, ptr(`{"Mechanism":"IntegrationService","Type":"Shutdown"}`))
+		r, _, _ := procShutDownComputeSystem.Call(h, op, uintptr(unsafe.Pointer(utf16(`{"Mechanism":"IntegrationService","Type":"Shutdown"}`))))
 		return r
 	})
 	return err
@@ -197,7 +197,7 @@ func (s *System) Modify(request any) error {
 		return err
 	}
 	_, err = s.call("HcsModifyComputeSystem", func(h, op uintptr) uintptr {
-		r, _, _ := procModifyComputeSystem.Call(h, op, ptr(string(doc)), 0)
+		r, _, _ := procModifyComputeSystem.Call(h, op, uintptr(unsafe.Pointer(utf16(string(doc)))), 0)
 		return r
 	})
 	return err
@@ -209,7 +209,7 @@ func (s *System) Properties(query string) (string, error) {
 		query = `{"PropertyTypes":[]}`
 	}
 	return s.call("HcsGetComputeSystemProperties", func(h, op uintptr) uintptr {
-		r, _, _ := procGetProperties.Call(h, op, ptr(query))
+		r, _, _ := procGetProperties.Call(h, op, uintptr(unsafe.Pointer(utf16(query))))
 		return r
 	})
 }
@@ -230,14 +230,14 @@ func (s *System) RuntimeID() (string, error) {
 // Enumerate lists compute systems matching the query document (empty for all).
 func Enumerate(query string) (string, error) {
 	return run("HcsEnumerateComputeSystems", func(op uintptr) uintptr {
-		r, _, _ := procEnumerateSystems.Call(ptr(query), op)
+		r, _, _ := procEnumerateSystems.Call(uintptr(unsafe.Pointer(utf16(query))), op)
 		return r
 	})
 }
 
 // GrantVmAccess adds the VM's virtual account to a file's ACL.
 func GrantVmAccess(vmID, path string) error {
-	r, _, _ := procGrantVmAccess.Call(ptr(vmID), ptr(path))
+	r, _, _ := procGrantVmAccess.Call(uintptr(unsafe.Pointer(utf16(vmID))), uintptr(unsafe.Pointer(utf16(path))))
 	if failed(r) {
 		return &Error{Op: "HcsGrantVmAccess " + path, HR: uint32(r)}
 	}
@@ -246,7 +246,7 @@ func GrantVmAccess(vmID, path string) error {
 
 // RevokeVmAccess removes what GrantVmAccess added to a file's ACL.
 func RevokeVmAccess(vmID, path string) error {
-	r, _, _ := procRevokeVmAccess.Call(ptr(vmID), ptr(path))
+	r, _, _ := procRevokeVmAccess.Call(uintptr(unsafe.Pointer(utf16(vmID))), uintptr(unsafe.Pointer(utf16(path))))
 	if failed(r) {
 		return &Error{Op: "HcsRevokeVmAccess " + path, HR: uint32(r)}
 	}
