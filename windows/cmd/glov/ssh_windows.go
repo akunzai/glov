@@ -29,11 +29,18 @@ func sshFilesFor(vm string) (sshFiles, error) {
 }
 
 // openSSHTool finds one of Windows' OpenSSH client programs (ssh,
-// ssh-keygen): the optional feature's copy first, then PATH.
+// ssh-keygen): the copy of Microsoft's installer first, which is newer than the
+// optional feature's and may be what the user's ssh_config is written for, then
+// the feature's, then PATH, where Git's may come first.
 func openSSHTool(name string) (string, error) {
-	p := filepath.Join(os.Getenv("SystemRoot"), "System32", "OpenSSH", name+".exe")
-	if _, err := os.Stat(p); err == nil {
-		return p, nil
+	for _, dir := range []string{
+		filepath.Join(os.Getenv("ProgramFiles"), "OpenSSH"),
+		filepath.Join(os.Getenv("SystemRoot"), "System32", "OpenSSH"),
+	} {
+		p := filepath.Join(dir, name+".exe")
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
 	}
 	p, err := exec.LookPath(name)
 	if err != nil {
