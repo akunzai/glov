@@ -417,7 +417,7 @@ disk and load; --watch (-w) refreshes every 2 s`},
 		{"guide [troubleshooting]", `Print the agent skill built into glov, or one of its
 references`},
 	}},
-	{path: "view", summary: "Watch and control a Windows VM in a window", forms: []helpForm{
+	{path: "view", summary: "Watch and control a VM in a window", forms: []helpForm{
 		{"view <vm> [--read-only] [--log-fps]", `Watch and control a running Windows VM in a window. It
 is a plain client of glovd: closing it, or Ctrl+C here,
 leaves the VM running, and it waits for a VM or glovd
@@ -427,7 +427,10 @@ menu sends Ctrl+Alt+Delete and turns input off and on.
 --read-only starts with input off; --log-fps prints
 frame rate, payload bandwidth and frame and input RPC
 timing every few seconds. A Linux VM has no screen: glov
-vm console`},
+vm console. With --remote <host>, here and with vm list,
+vm status and vm screenshot, the VM is one of another
+Mac or Windows PC, reached with ssh; --remote-home names
+another glov root on that Mac`},
 	}},
 	{path: "mcp", summary: "Serve the VM tools to an MCP client over stdio", forms: []helpForm{
 		{"mcp", `Serve the VM tools to an MCP client

@@ -50,7 +50,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "glov: %v\n%s", err, usageHint(os.Args[1:], err))
 		os.Exit(exitUsage)
 	}
-	notice := startNotice(os.Args[1:])
+	var notice <-chan string
+	if cmd.remote.host == "" && cmd.name != "relay" {
+		notice = startNotice(os.Args[1:])
+	}
 	if err := run(cmd); err != nil {
 		if code, ok := errors.AsType[exitCode](err); ok {
 			os.Exit(int(code))
@@ -62,6 +65,9 @@ func main() {
 }
 
 func run(cmd command) error {
+	if cmd.remote.host != "" {
+		return runRemote(cmd)
+	}
 	switch cmd.name {
 	case "help":
 		page := ""
@@ -110,6 +116,9 @@ func run(cmd command) error {
 	}
 	if cmd.name == "view" {
 		return runView(cmd)
+	}
+	if cmd.name == "relay" {
+		return runRelay()
 	}
 	if cmd.name == "ssh-relay" {
 		return runSSHRelay(context.Background(), cmd.vm)
@@ -288,11 +297,7 @@ func run(cmd command) error {
 		if err := call(ctx, c, api.MethodVMList, nil, &vms); err != nil {
 			return err
 		}
-		rows := make([]vmRow, len(vms))
-		for i, v := range vms {
-			rows[i] = vmRow{v.Name, v.Engine, v.State}
-		}
-		printList(os.Stdout, rows, "no VMs")
+		printVMs(vms, "no VMs")
 	case "vm status", "vm start", "vm stop", "vm reboot", "vm wait", "vm reset":
 		method, params := map[string]string{
 			"vm status": api.MethodVMStatus, "vm start": api.MethodVMStart, "vm stop": api.MethodVMStop, "vm reset": api.MethodVMReset,
@@ -368,6 +373,14 @@ func run(cmd command) error {
 		return fmt.Errorf("unhandled command %q", cmd.name)
 	}
 	return nil
+}
+
+func printVMs(vms []api.VMInfo, none string) {
+	rows := make([]vmRow, len(vms))
+	for i, v := range vms {
+		rows[i] = vmRow{v.Name, v.Engine, v.State}
+	}
+	printList(os.Stdout, rows, none)
 }
 
 // createWaitTimeout is how long vm create waits for a new VM's Guest

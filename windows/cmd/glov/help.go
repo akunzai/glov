@@ -39,8 +39,9 @@ var helpGroups = []helpGroup{
 var topCommands = []string{"claude|codex|agy", "exec", "cp", "ssh", "view", "mcp", "guide", "version"}
 
 // hiddenCommands are parse's command names that glov runs for itself, with
-// no help page: ssh's ProxyCommand and the background live-share agent.
-var hiddenCommands = []string{"ssh-relay", "share agent"}
+// no help page: ssh's ProxyCommand, the background live-share agent and what
+// --remote runs on the other computer.
+var hiddenCommands = []string{"ssh-relay", "share agent", "relay"}
 
 const agentHelpPath = "claude|codex|agy"
 
@@ -199,6 +200,7 @@ func helpPage(path string) string {
 		for _, p := range topCommands {
 			writeLine(&b, p, helpCommandAt(p).summary)
 		}
+		b.WriteString("\nview, vm list, vm status and vm screenshot take --remote <host> for the VMs of\nanother computer, reached with ssh.\n")
 		b.WriteString("\nRun glov help <command> for its options, such as glov help vm or glov help vm create.\n")
 	}
 	return b.String()

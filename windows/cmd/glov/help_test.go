@@ -23,7 +23,7 @@ func TestHelpTopPage(t *testing.T) {
 			t.Errorf("glov help lacks the command %s", c)
 		}
 	}
-	for _, internal := range []string{"ssh-relay", "share agent"} {
+	for _, internal := range hiddenCommands {
 		if strings.Contains(top, internal) {
 			t.Errorf("glov help lists the internal %s", internal)
 		}
@@ -51,7 +51,7 @@ func TestHelpRequest(t *testing.T) {
 			t.Errorf("helpRequest(%q) = help, %v; want the command", line, err)
 		}
 	}
-	for _, line := range []string{"help nope", "help vm nope", "help vm create extra", "help ssh-relay", "help share agent"} {
+	for _, line := range []string{"help nope", "help vm nope", "help vm create extra", "help ssh-relay", "help relay", "help share agent"} {
 		if _, _, err := helpRequest(strings.Fields(line)); !errors.As(err, new(usageError)) {
 			t.Errorf("helpRequest(%q) err = %v, want a usage error", line, err)
 		}
