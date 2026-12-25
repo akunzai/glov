@@ -437,6 +437,15 @@ func TestTitle(t *testing.T) {
 	}
 }
 
+func TestHint(t *testing.T) {
+	if got, want := Hint("win", "", false), "Viewing win. To end, close the window or press Ctrl+C here; keys pressed in the window go to the VM."; got != want {
+		t.Errorf("Hint = %q, want %q", got, want)
+	}
+	if got, want := Hint("win", "pc", true), "Viewing win @ pc. To end, close the window or press Ctrl+C here."; got != want {
+		t.Errorf("read-only: Hint = %q, want %q", got, want)
+	}
+}
+
 func TestDecodeRefusesAHugePicture(t *testing.T) {
 	var b bytes.Buffer
 	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {

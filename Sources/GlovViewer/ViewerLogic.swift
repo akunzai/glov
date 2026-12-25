@@ -3,6 +3,12 @@ import Foundation
 import GlovCore
 import GlovDaemonAPI
 
+/// Tells the terminal how to end the viewer. The window opens in front, so a Ctrl+C meant for the terminal easily goes to the guest.
+func viewerHint(vm: String, host: String?, readOnly: Bool) -> String {
+    let name = vm + (host.map { " @ " + $0 } ?? "")
+    return "Viewing \(name). To end, close the window or press Ctrl+C here\(readOnly ? "" : "; keys pressed in the window go to the VM")."
+}
+
 /// Input belongs to the frame the user saw; a disconnect or replacement connection invalidates queued events.
 struct ViewerInputState {
     struct Ticket: Equatable, Sendable {
