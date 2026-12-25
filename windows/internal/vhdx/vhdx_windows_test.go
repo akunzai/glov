@@ -90,6 +90,23 @@ func TestConvertAndDifferencing(t *testing.T) {
 	}
 }
 
+func TestNewIsEmptyAndTakesNoSpace(t *testing.T) {
+	disk := filepath.Join(t.TempDir(), "disk.vhdx")
+	if err := New(disk, 64<<30); err != nil {
+		t.Fatal(err)
+	}
+	opens(t, disk)
+	if size := virtualSize(t, disk); size != "64 GB" {
+		t.Errorf("virtual size %s", size)
+	}
+	if fi, err := os.Stat(disk); err != nil || fi.Size() > 64<<20 {
+		t.Errorf("file size %v, %v", fi.Size(), err)
+	}
+	if err := New(disk, 64<<30); err == nil {
+		t.Error("New overwrote an existing disk")
+	}
+}
+
 func TestDifferencingRefusesToShrink(t *testing.T) {
 	src := fixtureVHD(t)
 	dir := t.TempDir()

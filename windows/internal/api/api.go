@@ -175,7 +175,29 @@ type CreateParams struct {
 	Open bool `json:"open,omitzero"`
 	// Project (isolated only) makes it the VM of a project (glov claude).
 	Project *Project `json:"project,omitempty"`
+	// OS is empty for a Linux VM, or Windows; the next three are a Windows
+	// VM's only.
+	OS string `json:"os,omitempty"`
+	// Language is the Windows display language, such as zh-TW.
+	Language string `json:"language,omitempty"`
+	// Edition is Professional or Core.
+	Edition string `json:"edition,omitempty"`
+	// TimeZone is a Windows time zone ID; the default is the host's.
+	TimeZone string `json:"timeZone,omitempty"`
 }
+
+// Windows is the OS of a VM that runs Windows 11.
+const Windows = "windows"
+
+// vm.create defaults and limits of a Windows VM, as on macOS.
+const (
+	DefaultWindowsCPUs      = 6
+	DefaultWindowsMemoryMiB = 12 << 10
+	DefaultWindowsDiskGiB   = 200
+	MinWindowsCPUs          = 2
+	MinWindowsMemoryMiB     = 4 << 10
+	MinWindowsDiskGiB       = 64
+)
 
 // Project is what a project's VM (glov claude, codex or agy) belongs to:
 // the project's folder on the host, and how its files reach the guest.
@@ -398,8 +420,13 @@ const (
 // VMInfo is a VM's state, as vm.list and vm.status return it.
 type VMInfo struct {
 	Name string `json:"name"`
-	// "running" or "stopped".
+	// "running", "stopped", or for a Windows VM StateInstalling or
+	// StateInstallFailed.
 	State string `json:"state"`
+	// OS is Windows for a Windows VM, empty for a Linux one.
+	OS string `json:"os,omitempty"`
+	// InstallFailure is why a StateInstallFailed VM was not installed.
+	InstallFailure string `json:"installFailure,omitempty"`
 	// Always "hcs" on Windows ("qemu" or "vz" on macOS).
 	Engine string `json:"engine"`
 	// Isolated VMs reach out only through the egress proxy.
@@ -417,6 +444,12 @@ type VMInfo struct {
 	// Only while the VM runs.
 	GuestService *GuestService `json:"guestService,omitempty"`
 }
+
+// A Windows VM's states until Windows is installed.
+const (
+	StateInstalling    = "installing"
+	StateInstallFailed = "install-failed"
+)
 
 // GuestService is the host's view of the VM's Guest Service connection.
 type GuestService struct {
@@ -534,6 +567,12 @@ func (v VMInfo) describe() string {
 	s := v.Name + ": " + v.State
 	if v.Engine != "" {
 		s += " [" + v.Engine + "]"
+	}
+	if v.OS == Windows {
+		s += ", Windows"
+	}
+	if reason, _, _ := strings.Cut(v.InstallFailure, "\n"); reason != "" {
+		s += " (" + reason + ")"
 	}
 	if v.Template {
 		s += ", frozen (glov vm reset returns it to its template)"

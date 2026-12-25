@@ -52,8 +52,11 @@ type Daemon struct {
 	MergeDisk func(child string) error
 	// VMs runs VMs.
 	VMs Runner
-	// GuestBinary is the Linux Guest Service glovd installs.
-	GuestBinary func() ([]byte, error)
+	// GuestBinary is the Guest Service glovd installs, for a VM's OS
+	// (store.Record.OS).
+	GuestBinary func(os string) ([]byte, error)
+	// Windows is what creating a Windows VM takes.
+	Windows WindowsSetup
 	// HostMemory measures the host for vm.stats.
 	HostMemory func() (api.HostMemory, error)
 
@@ -344,6 +347,9 @@ func (d *Daemon) create(ctx context.Context, caller string, p api.CreateParams, 
 // createVM creates and provisions a VM. Then it prunes the base images no VM uses, such as the one a newer build
 // just replaced.
 func (d *Daemon) createVM(ctx context.Context, caller string, p api.CreateParams, progress func(string)) (store.Record, error) {
+	if p.OS != "" {
+		return d.newWindowsVM(ctx, caller, p, progress)
+	}
 	d.creating.Add(1)
 	r, err := d.newVM(ctx, caller, p, progress)
 	d.creating.Add(-1)
@@ -370,6 +376,9 @@ func (d *Daemon) pruneImages() []api.PrunedImage {
 	}
 	used := map[string]bool{}
 	for _, r := range recs {
+		if r.OS == api.Windows {
+			continue // it has no base image
+		}
 		if r.Release == "" || r.BaseDisk == "" {
 			slog.Warn("base images not pruned: a VM names no base image", "vm", r.Name)
 			return nil
@@ -393,13 +402,24 @@ func (d *Daemon) pruneImages() []api.PrunedImage {
 	return pruned
 }
 
+// notCreated gives back the ID of rec, whose record could not be made, and
+// returns err for the user: another create may have taken the name.
+func (d *Daemon) notCreated(rec store.Record, err error) error {
+	if rerr := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: rec.Name}); rerr != nil {
+		slog.Warn("releasing a VM that was not created", "vm", rec.Name, "err", rerr)
+	}
+	if errors.Is(err, store.ErrExists) {
+		return proto.Errorf(proto.CodeInvalidParams, "a VM named %s exists", rec.Name)
+	}
+	return err
+}
+
 func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, progress func(string)) (store.Record, error) {
 	if err := createDefaults(&p); err != nil {
 		return store.Record{}, err
 	}
-	// Fail before a long download; Store.Create checks again atomically.
-	if _, err := os.Stat(filepath.Join(d.Store.Dir(p.VM), "vm.json")); !errors.Is(err, fs.ErrNotExist) {
-		return store.Record{}, proto.Errorf(proto.CodeInvalidParams, "a VM named %s exists", p.VM)
+	if err := d.nameFree(p.VM); err != nil {
+		return store.Record{}, err
 	}
 	img, err := d.Prepare(ctx, p.Distro, progress)
 	if err != nil {
@@ -443,11 +463,8 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	unlock := d.lock(p.VM)
 	err = d.Store.Create(rec)
 	unlock()
-	if errors.Is(err, store.ErrExists) {
-		return store.Record{}, proto.Errorf(proto.CodeInvalidParams, "a VM named %s exists", p.VM)
-	}
 	if err != nil {
-		return store.Record{}, err
+		return store.Record{}, d.notCreated(rec, err)
 	}
 	dir := d.Store.Dir(p.VM)
 	disk := filepath.Join(dir, DiskFile)
@@ -480,12 +497,24 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	return rec, nil
 }
 
-// createDefaults fills p's zero fields and checks it.
+// nameFree fails if a VM called name exists: before a long download, as
+// Store.Create checks again atomically.
+func (d *Daemon) nameFree(name string) error {
+	if _, err := os.Stat(filepath.Join(d.Store.Dir(name), "vm.json")); !errors.Is(err, fs.ErrNotExist) {
+		return proto.Errorf(proto.CodeInvalidParams, "a VM named %s exists", name)
+	}
+	return nil
+}
+
+// createDefaults fills a Linux VM's zero fields and checks it.
 func createDefaults(p *api.CreateParams) error {
 	if err := vmname.Valid(p.VM); err != nil {
 		return proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
-	// Every Windows VM is isolated: no network adapter, so glovd never
+	if p.Language != "" || p.Edition != "" || p.TimeZone != "" {
+		return proto.Errorf(proto.CodeInvalidParams, "a language, edition or time zone is for a Windows VM (--os windows)")
+	}
+	// Every Linux VM on Windows is isolated: no network adapter, so glovd never
 	// touches host networking (which a non-elevated glovd could not).
 	p.Isolated = true
 	if p.CPUs == 0 {

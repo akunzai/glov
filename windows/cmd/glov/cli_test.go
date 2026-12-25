@@ -120,10 +120,14 @@ var parseCases = map[string]command{
 	"vm guest check dev":                                      {name: "guest check", vm: "dev"},
 	"vm guest update dev":                                     {name: "guest update", vm: "dev"},
 	"vm guest update --force dev --timeout 30":                {name: "guest update", vm: "dev", force: true, timeout: 30},
-	"vm stats":               {name: "stats"},
-	"vm stats dev -w --json": {name: "stats", vm: "dev", watch: true, json: true},
-	"guide":                  {name: "guide"},
-	"guide troubleshooting":  {name: "guide", topic: "troubleshooting"},
+	"vm stats":                   {name: "stats"},
+	"vm stats dev -w --json":     {name: "stats", vm: "dev", watch: true, json: true},
+	"vm create win --os windows": {name: "vm create", vm: "win", create: api.CreateParams{VM: "win", OS: api.Windows}},
+	"vm create box --os linux":   {name: "vm create", vm: "box", create: api.CreateParams{VM: "box"}},
+	"vm create win --os windows --language zh-TW --edition Core --time-zone UTC --memory 6G --no-start": {name: "vm create", vm: "win", noStart: true,
+		create: api.CreateParams{VM: "win", OS: api.Windows, Language: "zh-TW", Edition: "Core", TimeZone: "UTC", MemoryMiB: 6144}},
+	"guide":                 {name: "guide"},
+	"guide troubleshooting": {name: "guide", topic: "troubleshooting"},
 }
 
 func TestParse(t *testing.T) {
@@ -138,6 +142,7 @@ func TestParse(t *testing.T) {
 		"secret repos", "secret login box", "secret login box codex extra", "secret logout", "secret repos box add", "secret repos box list github.com/o/a", "secret repos box grant github.com/o/a", "secret grant box gh --forge github", "secret set gh --host github.com --forge", "vm create", "vm create dev web", "vm create dev --cpus", "vm create dev --cpus 0", "vm create dev --cpus two", "vm create dev --cpus 2 --cpus 3",
 		"vm create dev --memory 4X", "vm create dev --memory 0", "vm create dev --memory 99999999T",
 		"vm create dev --disk-size 64", "vm create dev --disk-size 1500M", "vm create dev --engine vz", "vm create dev --distro arch", "vm configure dev --distro ubuntu", "vm configure dev --isolated",
+		"vm create win --os plan9", "vm create win --os windows --harness claude", "vm create win --os windows --egress restricted", "vm create win --os windows --distro debian", "vm create win --language zh-TW", "vm configure win --os windows",
 		"docker", "docker setup", "vm configure dev --no-start",
 		"vm guest status dev", "vm guest check", "vm guest check dev --force", "vm guest update", "vm guest update dev --timeout 0", "vm guest update dev --timeout 7200", "vm guest update dev web",
 		"vm harness add box", "vm harness add box codex extra", "vm harness install", "vm harness install box --harness", "vm harness remove box codex", "vm harness add box --harness codex", "vm stats a b", "vm stats --verbose", "guide nope", "guide docker", "guide troubleshooting extra"} {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/store"
 )
 
 // newGuest is the Guest Service the test daemon ships.
@@ -32,7 +33,21 @@ func fakeGuestFiles(f *fakeRunner, installed *string) func(argv []string) (strin
 			case guestStaged:
 				return sum(string(f.staged)) + "  " + argv[1] + "\n", 0
 			}
-		case "chmod", "rm":
+		case "powershell.exe":
+			// Get-FileHash prints upper case.
+			switch cmd := argv[len(argv)-1]; {
+			case strings.Contains(cmd, "'"+windowsInstalled+"'"):
+				return strings.ToUpper(sum(*installed)) + "\r\n", 0
+			case strings.Contains(cmd, "'"+windowsStaged+"'"):
+				return strings.ToUpper(sum(string(f.staged))) + "\r\n", 0
+			}
+		case "schtasks":
+			if argv[1] == "/run" {
+				*installed = string(f.staged)
+				f.conn = "2"
+			}
+			return "", 0
+		case "chmod", "rm", "cmd.exe":
 			return "", 0
 		case "systemd-run":
 			// f.mu is held by ExecRead.
@@ -145,7 +160,7 @@ func TestStats(t *testing.T) {
 }
 
 func TestLaunchInstallLeavesTheServiceCgroupOnSystemd(t *testing.T) {
-	if got := launchInstall(); got[0] != "systemd-run" || !slices.Contains(got, guestStaged) {
+	if got := launchInstall(store.Record{})[0]; got[0] != "systemd-run" || !slices.Contains(got, guestStaged) {
 		t.Errorf("launchInstall() = %q", got)
 	}
 }

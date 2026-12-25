@@ -15,6 +15,11 @@ type Spec struct {
 	// ID is the VM's GUID, its HCS ID and hv_sock VM ID.
 	ID   string
 	Name string
+	// OS is api.Windows for a Windows VM, empty for a Linux one.
+	OS string
+	// Media are the ISO images a Windows VM is installed from, the bootable
+	// one first. Such a VM is turned off when glovd goes away.
+	Media []string
 	// Dir is the VM's directory; the serial console is logged there.
 	Dir      string
 	Disk     string
@@ -28,9 +33,10 @@ type Spec struct {
 	MemoryMiB int
 	// SecureBoot boots with Secure Boot (Debian and Ubuntu).
 	SecureBoot bool
-	// Egress serves the guest's connections to hv_sock port egress.Port,
-	// its only way out: a VM has no network adapter. Start refuses a VM
-	// without one (a record from before every VM was isolated).
+	// Egress serves a Linux guest's connections to hv_sock port
+	// egress.Port, its only way out: the VM has no network adapter. Start
+	// refuses a Linux VM without one (a record from before every VM was
+	// isolated). A Windows VM has none: glov-broker gives it an adapter.
 	Egress *egress.Proxy
 	// OnReady, if set, runs in its own goroutine each time a connection to
 	// the Guest Service becomes ready (a boot, or a reconnect), as macOS

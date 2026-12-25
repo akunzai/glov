@@ -22,6 +22,12 @@ const (
 	guestInstalled = "/usr/local/bin/glov-guest"
 	guestStageDir  = "/run/glov-guest-update"
 	guestStaged    = guestStageDir + "/glov-guest"
+	// A Windows guest's. The Guest Service made C:\ProgramData\glov for
+	// SYSTEM and administrators only.
+	windowsInstalled = `C:\Program Files\glov\glov-guest.exe`
+	windowsStageDir  = `C:\ProgramData\glov\update`
+	windowsStaged    = windowsStageDir + `\glov-guest.exe`
+	windowsTask      = "GlovGuestServiceUpdate"
 	// guestChunk is how much one file.write carries, as glov cp sends.
 	guestChunk = 512 << 10
 	// checkTimeout bounds vm.status's check.
@@ -100,10 +106,10 @@ func (d *Daemon) guestCheck(ctx context.Context, caller string, p api.VMParams) 
 func (d *Daemon) check(ctx context.Context, r store.Record, gs *api.GuestService) api.GuestCheck {
 	target := d.Version
 	c := api.GuestCheck{State: api.UpdateUnknown, CurrentVersion: gs.Version, TargetVersion: &target}
-	_, want, err := d.guestBinary()
+	_, want, err := d.guestBinary(r.OS)
 	if err == nil {
 		var have string
-		if have, err = d.guestSHA(ctx, r, guestInstalled); err == nil {
+		if have, err = d.guestSHA(ctx, r, installedGuest(r)); err == nil {
 			c.State = api.UpdateAvailable
 			if have == want {
 				c.State = api.UpdateUpToDate
@@ -116,9 +122,9 @@ func (d *Daemon) check(ctx context.Context, r store.Record, gs *api.GuestService
 	return c
 }
 
-// guestBinary is glovd's Guest Service and its SHA-256.
-func (d *Daemon) guestBinary() ([]byte, string, error) {
-	bin, err := d.GuestBinary()
+// guestBinary is glovd's Guest Service for os and its SHA-256.
+func (d *Daemon) guestBinary(os string) ([]byte, string, error) {
+	bin, err := d.GuestBinary(os)
 	if err != nil {
 		return nil, "", fmt.Errorf("glovd's Guest Service: %w", err)
 	}
@@ -126,22 +132,42 @@ func (d *Daemon) guestBinary() ([]byte, string, error) {
 	return bin, hex.EncodeToString(sum[:]), nil
 }
 
+// installedGuest is where the Guest Service lies in r's guest, and
+// stagedGuest where an update puts the new one first.
+func installedGuest(r store.Record) string {
+	if r.OS == api.Windows {
+		return windowsInstalled
+	}
+	return guestInstalled
+}
+
+func stagedGuest(r store.Record) string {
+	if r.OS == api.Windows {
+		return windowsStaged
+	}
+	return guestStaged
+}
+
 // guestSHA is the SHA-256 of the guest's file at path.
 func (d *Daemon) guestSHA(ctx context.Context, r store.Record, path string) (string, error) {
+	argv := []string{"sha256sum", path}
+	if r.OS == api.Windows {
+		argv = []string{"powershell.exe", "-NoProfile", "-Command", "(Get-FileHash -Algorithm SHA256 -LiteralPath '" + path + "').Hash"}
+	}
 	var out []string
-	code, err := d.runGuest(ctx, r, []string{"sha256sum", path}, func(line string) { out = append(out, line) })
+	code, err := d.runGuest(ctx, r, argv, func(line string) { out = append(out, line) })
 	if err != nil {
 		return "", err
 	}
 	text := strings.Join(out, "\n")
 	if code != 0 {
-		return "", fmt.Errorf("sha256sum %s exited %d: %q", path, code, text)
+		return "", fmt.Errorf("hashing %s exited %d: %q", path, code, text)
 	}
 	sum, _, _ := strings.Cut(text, " ")
 	if _, err := hex.DecodeString(sum); err != nil || len(sum) != sha256.Size*2 {
-		return "", fmt.Errorf("sha256sum %s printed %q", path, text)
+		return "", fmt.Errorf("hashing %s printed %q", path, text)
 	}
-	return sum, nil
+	return strings.ToLower(sum), nil
 }
 
 // busy lists the work a Guest Service restart would cut off.
@@ -168,7 +194,7 @@ func count(n int, what string) string {
 }
 
 // guestUpdate installs glovd's Guest Service on the running VM, as on
-// macOS: stage it in tmpfs, check it, let it install itself detached (which
+// macOS: stage it (in tmpfs on Linux), check it, let it install itself detached (which
 // restarts the service and so ends this connection), then wait for a new
 // connection and check the installed file.
 func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpdateParams) (api.GuestUpdated, error) {
@@ -191,11 +217,11 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if gs.Version != nil {
 		from = *gs.Version
 	}
-	bin, want, err := d.guestBinary()
+	bin, want, err := d.guestBinary(r.OS)
 	if err != nil {
 		return api.GuestUpdated{}, err
 	}
-	have, err := d.guestSHA(ctx, r, guestInstalled)
+	have, err := d.guestSHA(ctx, r, installedGuest(r))
 	if err != nil {
 		return api.GuestUpdated{}, err
 	}
@@ -211,14 +237,16 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if err := d.stageGuest(ctx, r, bin, want); err != nil {
 		return api.GuestUpdated{}, err
 	}
-	var out []string
-	code, err := d.runGuest(ctx, r, launchInstall(), func(line string) { out = append(out, line) })
-	if err == nil && code != 0 {
-		err = fmt.Errorf("starting the install exited %d: %q", code, strings.Join(out, "\n"))
-	}
-	if err != nil {
-		d.cleanStage(ctx, r)
-		return api.GuestUpdated{}, err
+	for _, argv := range launchInstall(r) {
+		var out []string
+		code, err := d.runGuest(ctx, r, argv, func(line string) { out = append(out, line) })
+		if err == nil && code != 0 {
+			err = fmt.Errorf("starting the install exited %d: %q", code, strings.Join(out, "\n"))
+		}
+		if err != nil {
+			d.cleanStage(ctx, r)
+			return api.GuestUpdated{}, err
+		}
 	}
 	slog.Info("Guest Service update started", "vm", r.Name, "from", from)
 	gs, err = d.waitNewGuest(ctx, r, before, time.Duration(p.Timeout*float64(time.Second)))
@@ -228,7 +256,7 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	// The jobs --force cut off went with the old Guest Service.
 	d.VMs.ExecLost(r.ID)
 	defer d.cleanStage(ctx, r)
-	if have, err = d.guestSHA(ctx, r, guestInstalled); err != nil {
+	if have, err = d.guestSHA(ctx, r, installedGuest(r)); err != nil {
 		return api.GuestUpdated{}, err
 	}
 	if have != want {
@@ -243,11 +271,12 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	return api.GuestUpdated{Updated: true, From: from, To: to}, nil
 }
 
-// stageGuest writes bin to guestStaged, makes it executable and checks it.
+// stageGuest writes bin to stagedGuest, makes it executable and checks it.
 func (d *Daemon) stageGuest(ctx context.Context, r store.Record, bin []byte, want string) error {
+	staged := stagedGuest(r)
 	for off := 0; off == 0 || off < len(bin); off += guestChunk {
 		end := min(off+guestChunk, len(bin))
-		params := map[string]any{"path": guestStaged, "offset": off, "data": bin[off:end], "mkdirs": true}
+		params := map[string]any{"path": staged, "offset": off, "data": bin[off:end], "mkdirs": true}
 		if off == 0 {
 			params["truncate"] = true
 		}
@@ -259,13 +288,16 @@ func (d *Daemon) stageGuest(ctx context.Context, r store.Record, bin []byte, wan
 			return guestErr(r, fmt.Errorf("staging the Guest Service: %w", err))
 		}
 	}
-	code, err := d.runGuest(ctx, r, []string{"chmod", "755", guestStaged}, func(string) {})
-	if err == nil && code != 0 {
-		err = fmt.Errorf("chmod exited %d", code)
+	var err error
+	if r.OS != api.Windows {
+		var code int
+		if code, err = d.runGuest(ctx, r, []string{"chmod", "755", staged}, func(string) {}); err == nil && code != 0 {
+			err = fmt.Errorf("chmod exited %d", code)
+		}
 	}
 	var have string
 	if err == nil {
-		have, err = d.guestSHA(ctx, r, guestStaged)
+		have, err = d.guestSHA(ctx, r, staged)
 	}
 	if err == nil && have != want {
 		err = fmt.Errorf("the staged Guest Service has SHA-256 %s, want %s", have, want)
@@ -281,8 +313,14 @@ func (d *Daemon) stageGuest(ctx context.Context, r store.Record, bin []byte, wan
 func (d *Daemon) cleanStage(ctx context.Context, r store.Record) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if code, err := d.runGuest(ctx, r, []string{"rm", "-rf", guestStageDir}, func(string) {}); err != nil || code != 0 {
-		slog.Warn("removing the Guest Service staging directory", "vm", r.Name, "code", code, "err", err)
+	clean := [][]string{{"rm", "-rf", guestStageDir}}
+	if r.OS == api.Windows {
+		clean = [][]string{{"schtasks", "/delete", "/f", "/tn", windowsTask}, {"cmd.exe", "/c", "rmdir", "/s", "/q", windowsStageDir}}
+	}
+	for _, argv := range clean {
+		if code, err := d.runGuest(ctx, r, argv, func(string) {}); err != nil || code != 0 {
+			slog.Warn("cleaning up a Guest Service update", "vm", r.Name, "command", argv[0], "code", code, "err", err)
+		}
 	}
 }
 
@@ -314,9 +352,16 @@ func (d *Daemon) waitNewGuest(ctx context.Context, r store.Record, before string
 // Service, so it outlives the service restart it causes: a transient unit
 // runs it, since stopping glov-guest.service kills every process in its
 // cgroup; Debian mounts /run noexec, so the unit runs a copy next to the
-// installed binary and removes it after.
-func launchInstall() []string {
+// installed binary and removes it after. On Windows a one-time task of
+// SYSTEM's does it, as on macOS.
+func launchInstall(r store.Record) [][]string {
+	if r.OS == api.Windows {
+		return [][]string{
+			{"schtasks", "/create", "/f", "/tn", windowsTask, "/sc", "once", "/st", "00:00", "/ru", "SYSTEM", "/tr", windowsStaged + " install"},
+			{"schtasks", "/run", "/tn", windowsTask},
+		}
+	}
 	next := guestInstalled + ".next"
-	return []string{"systemd-run", "--no-block", "--collect", "--unit", "glov-guest-update", "/bin/sh", "-c",
-		`install -m 0755 "$0" "$1" && "$1" install; rc=$?; rm -f "$1"; exit $rc`, guestStaged, next}
+	return [][]string{{"systemd-run", "--no-block", "--collect", "--unit", "glov-guest-update", "/bin/sh", "-c",
+		`install -m 0755 "$0" "$1" && "$1" install; rc=$?; rm -f "$1"; exit $rc`, guestStaged, next}}
 }

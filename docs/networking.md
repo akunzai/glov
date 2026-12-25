@@ -13,13 +13,39 @@ QEMU guests, at the cost of root, a restricted Apple entitlement, or a `sudo` in
 
 ## Linux VMs on a Windows host
 
-Every VM the Windows edition (`windows/`) creates is isolated ([below](#isolated-vms-on-a-windows-host)): its HCS
-document has no network adapter, so `glovd` creates no HCN network or endpoint and never changes host networking.
+Every Linux VM the Windows edition (`windows/`) creates is isolated ([below](#isolated-vms-on-a-windows-host)): its HCS
+document has no network adapter, and host networking is not touched for it.
 `exec`, `cp` and `ssh` reach the guest over `hv_sock`; nothing reaches it by address.
 
 Versions before this put normal VMs on an HCN network of type `ICS` named `glov`. Such a VM is not migrated:
 `glov vm start` and `vm reboot` refuse it, so copy out what it holds, then delete it and create it again. The `glov`
 ICS network such a version made is non-persistent and goes at the next Windows restart.
+
+### Windows VMs on a Windows host
+
+A Windows VM has one adapter on a NAT network and reaches the internet directly; no egress proxy is in the way. The
+host's own NAT (an HCN network of type `ICS`) gives it an address and answers its DNS queries.
+
+- **One network per user.** glov-broker makes the network `glov NAT <hash of the user's SID>` at the first start of one
+  of that user's Windows VMs, and an endpoint `glov VM <VM ID>` for each start, removed when the VM stops. A user asks
+  for neither: the broker attaches only the VM it creates for the caller, and Windows lets only administrators list or
+  change HCN networks and endpoints. The endpoint's MAC address is derived from the VM's ID, so the guest keeps its adapter.
+- **Isolation.** VMs of different users are on different networks, and do not reach each other while IP forwarding is
+  off on the host, as it is by default: a host set up to route (`Get-NetIPInterface` shows `Forwarding` as `Enabled`)
+  may pass packets between them. The VMs of one user share theirs and reach each other, as far as each guest's firewall
+  lets them.
+- **Host to guest.** The host has an address on each network, so any process on the PC, whichever user runs it, can try
+  TCP to any guest; only the guest's firewall stops it. It gives no access to the Guest Service, which listens on
+  `hv_sock` alone.
+- **Guest to host.** A guest reaches the internet, your LAN and VPN as the host does, and services of the host that
+  Windows Firewall lets in on that network; do not run untrusted work in a Windows VM that should not see those.
+- **Address range.** A free `/24`, picked from 172.16.0.0/12, then 10.0.0.0/8 and 192.168.0.0/16, that overlaps no
+  address or route of the host, those of other virtual switches included. If the host later joins a network that
+  overlaps it (a VPN, for example), the next start of a Windows VM moves glov's network to another range, once none of
+  the user's VMs is on it.
+- **Lifetime.** The network survives glov-broker restarts, and goes when Windows restarts; the next start of a Windows
+  VM makes it again. `glov host uninstall-broker` removes every glov network. `hnsdiag list networks` (elevated) shows
+  them. glov changes no other network.
 
 ### Isolated VMs on a Windows host
 

@@ -30,6 +30,12 @@ type Record struct {
 	CPUs      int    `json:"cpus"`
 	MemoryMiB int    `json:"memoryMiB"`
 	DiskGiB   int    `json:"diskGiB"`
+	// OS is api.Windows for a Windows VM, empty for a Linux one, whose
+	// Distro, Release and BaseDisk say more.
+	OS string `json:"os,omitempty"`
+	// Install is a Windows VM's until Windows is installed; Provisioned is
+	// set after. Not omitempty, which leaves out an install that runs, {}.
+	Install *Install `json:"install,omitzero"`
 	// Distro is the Linux distribution the VM runs, such as "debian".
 	Distro string `json:"distro"`
 	// Release is the release the VM's disk is based on (a directory
@@ -69,6 +75,14 @@ type Record struct {
 	// Project is set on the VM of a project (glov claude): its work lives
 	// on its disk, so it is never frozen or reset.
 	Project *api.Project `json:"project,omitempty"`
+}
+
+// Install is an unfinished Windows install, which is never resumed.
+type Install struct {
+	// Failure is why it ended; empty while it runs.
+	Failure string `json:"failure,omitempty"`
+	// Media is Windows' install image, which the VM was granted access to.
+	Media string `json:"media,omitempty"`
 }
 
 // Template is a frozen VM's template: the egress settings recorded with

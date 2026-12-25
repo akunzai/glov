@@ -28,9 +28,21 @@ type System interface {
 
 // Systems creates and opens compute systems.
 type Systems interface {
-	Create(id string, vm hcs.LinuxVM) (System, error)
+	Create(id string, vm VM) (System, error)
 	// Open opens the system with ID id; it fails if HCS has none.
 	Open(id string) (System, error)
+}
+
+// VM is a compute system to create: an hcs.LinuxVM or hcs.WindowsVM.
+type VM interface{ Document() map[string]any }
+
+// Networks gives Windows VMs their network adapters.
+type Networks interface {
+	// Attach makes an adapter for sid's VM id, in place of any it had, on
+	// a network only sid's VMs are on.
+	Attach(id, sid string) (hcs.Adapter, error)
+	// Detach removes VM id's adapter, if it has one.
+	Detach(id string)
 }
 
 // Caller is who is on a connection.
@@ -43,6 +55,8 @@ type Caller struct {
 	// as the caller, and keeps it and its folders from being renamed or
 	// replaced until release runs.
 	OpenDisk func(path string) (release func(), err error)
+	// OpenMedia is OpenDisk for an install image.
+	OpenMedia func(path string) (release func(), err error)
 }
 
 // DefaultStopTimeout bounds a guest's own shutdown when the broker stops
@@ -51,11 +65,17 @@ const DefaultStopTimeout = 60 * time.Second
 
 // Server serves the broker's methods.
 type Server struct {
-	Owners  *Owners
-	HCS     Systems
-	Version string
+	Owners   *Owners
+	HCS      Systems
+	Networks Networks
+	Version  string
 	// StopTimeout is DefaultStopTimeout, shortened by tests.
 	StopTimeout time.Duration
+
+	// vmLocks are held by VM ID for what makes or ends the VM's compute
+	// system and adapter: one run's cleanup must not reach the next.
+	vmLocksMu sync.Mutex
+	vmLocks   map[string]*vmLock
 
 	mu       sync.Mutex
 	held     map[string]System // by ID: VMs started to keep running, or found running
@@ -103,12 +123,14 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 		if err := s.own(c, p.ID); err != nil {
 			return struct{}{}, err
 		}
+		defer s.lock(p.ID)()
 		if sys := s.system(conn, p.ID); sys != nil {
 			if state, _ := sys.State(); state == Running {
 				return struct{}{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is running", p.ID)
 			}
 			s.forget(conn, p.ID, sys)
 		}
+		s.Networks.Detach(p.ID)
 		return struct{}{}, s.Owners.Remove(p.ID)
 	})
 	m.HandleAsync(MethodCreate, func(p CreateParams) (struct{}, error) {
@@ -123,6 +145,13 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 		}
 		sys := s.system(conn, p.ID)
 		if sys == nil {
+			// It may have stopped while no broker ran. This handler holds
+			// up the connection's other calls, so it does not wait for one
+			// that is making or ending the VM.
+			if unlock := s.tryLock(p.ID); unlock != nil {
+				s.Networks.Detach(p.ID)
+				unlock()
+			}
 			return State{}, nil
 		}
 		state, err := sys.State()
@@ -143,8 +172,11 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 		if err := s.own(c, p.ID); err != nil {
 			return struct{}{}, err
 		}
+		defer s.lock(p.ID)()
 		if sys := s.system(conn, p.ID); sys != nil {
 			s.forget(conn, p.ID, sys)
+		} else {
+			s.Networks.Detach(p.ID)
 		}
 		return struct{}{}, nil
 	})
@@ -155,23 +187,82 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 		}
 		return sys.Stats()
 	})
-	return m, func() {
-		conn.mu.Lock()
-		vms, pending := conn.vms, conn.created
-		conn.vms, conn.created = map[string]System{}, map[string]created{}
-		conn.mu.Unlock()
-		for id, cr := range pending {
-			cr.release()
-			if _, ok := vms[id]; !ok {
-				slog.Info("removing a VM created but not started", "id", id, "user", c.SID)
-				s.forget(conn, id, cr.sys)
-			}
+	return m, func() { s.end(conn, c) }
+}
+
+// end cleans up after a connection, as Methods says.
+func (s *Server) end(conn *connVMs, c Caller) {
+	conn.mu.Lock()
+	vms, pending := conn.vms, conn.created
+	conn.vms, conn.created = map[string]System{}, map[string]created{}
+	conn.ended = true
+	conn.mu.Unlock()
+	for id, cr := range pending {
+		cr.release()
+		if _, ok := vms[id]; !ok {
+			slog.Info("removing a VM created but not started", "id", id, "user", c.SID)
+			unlock := s.lock(id)
+			s.forget(conn, id, cr.sys)
+			unlock()
 		}
-		for id, sys := range vms {
-			slog.Info("turning off a VM whose connection ended", "id", id, "user", c.SID)
-			sys.Terminate()
-			sys.Close()
-		}
+	}
+	for id, sys := range vms {
+		slog.Info("turning off a VM whose connection ended", "id", id, "user", c.SID)
+		unlock := s.lock(id)
+		s.forget(conn, id, sys)
+		unlock()
+	}
+}
+
+// vmLock is a VM ID's lock while refs hold it or wait for it.
+type vmLock struct {
+	sync.Mutex
+	refs int
+}
+
+// lock takes the lock of VM id, which exists only while it is used: users
+// can have any number of IDs one after the other.
+func (s *Server) lock(id string) (unlock func()) {
+	s.vmLocksMu.Lock()
+	l := s.vmLocks[id]
+	if l == nil {
+		l = s.newVMLock(id)
+	}
+	l.refs++
+	s.vmLocksMu.Unlock()
+	l.Lock()
+	return func() { s.unlock(id, l) }
+}
+
+// tryLock is lock if nobody has the lock of VM id, or else nil.
+func (s *Server) tryLock(id string) (unlock func()) {
+	s.vmLocksMu.Lock()
+	defer s.vmLocksMu.Unlock()
+	if s.vmLocks[id] != nil {
+		return nil
+	}
+	l := s.newVMLock(id)
+	l.refs++
+	l.Lock()
+	return func() { s.unlock(id, l) }
+}
+
+// newVMLock adds VM id's lock; s.vmLocksMu is held.
+func (s *Server) newVMLock(id string) *vmLock {
+	if s.vmLocks == nil {
+		s.vmLocks = map[string]*vmLock{}
+	}
+	l := new(vmLock)
+	s.vmLocks[id] = l
+	return l
+}
+
+func (s *Server) unlock(id string, l *vmLock) {
+	l.Unlock()
+	s.vmLocksMu.Lock()
+	defer s.vmLocksMu.Unlock()
+	if l.refs--; l.refs == 0 {
+		delete(s.vmLocks, id)
 	}
 }
 
@@ -181,6 +272,7 @@ type connVMs struct {
 	mu      sync.Mutex
 	vms     map[string]System
 	created map[string]created
+	ended   bool // a create still running then has nobody to start its VM
 }
 
 // created is a VM created and not started yet, with its disks pinned.
@@ -239,10 +331,11 @@ func (s *Server) hold(id string, sys System) {
 	s.held[id] = sys
 }
 
-// forget turns sys off and closes it, and drops it from conn and the held
-// systems.
+// forget turns sys off and closes it, removes its network adapter, and drops
+// it from conn and the held systems. The caller holds the VM's lock.
 func (s *Server) forget(conn *connVMs, id string, sys System) {
 	sys.Terminate()
+	s.Networks.Detach(id)
 	conn.mu.Lock()
 	if conn.vms[id] == sys {
 		delete(conn.vms, id)
@@ -274,6 +367,10 @@ func (s *Server) runningSystem(conn *connVMs, c Caller, id string) (System, erro
 	return sys, nil
 }
 
+// MaxMedia is how many install images a Windows VM takes: Windows' own and
+// the one with its answer file.
+const MaxMedia = 2
+
 func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 	if err := s.own(c, p.ID); err != nil {
 		return err
@@ -288,6 +385,17 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 		return proto.Errorf(proto.CodeInvalidParams, "memory must be 256 MiB to 1 TiB")
 	case p.Disk == "":
 		return proto.Errorf(proto.CodeInvalidParams, "no disk")
+	case p.OS != "" && p.OS != Windows:
+		return proto.Errorf(proto.CodeInvalidParams, "os %q: want none or %q", p.OS, Windows)
+	case p.OS == "" && len(p.Media) > 0:
+		return proto.Errorf(proto.CodeInvalidParams, "only a Windows VM takes install media")
+	case p.OS == Windows && (p.Seed != "" || len(p.Media) > MaxMedia):
+		return proto.Errorf(proto.CodeInvalidParams, "a Windows VM takes no seed disk and at most %d install images", MaxMedia)
+	}
+	defer s.lock(p.ID)()
+	// An id.release may have had the lock.
+	if err := s.own(c, p.ID); err != nil {
+		return err
 	}
 	// A system left from an earlier run holds the ID: a running one is the
 	// caller's to adopt, a stopped one goes.
@@ -303,26 +411,57 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 			r()
 		}
 	}
-	for _, disk := range []string{p.Disk, p.Seed} {
-		if disk == "" {
-			continue
-		}
-		r, err := c.OpenDisk(disk)
+	pin := func(open func(string) (func(), error), path string) error {
+		r, err := open(path)
 		if err != nil {
 			release()
 			return proto.Errorf(proto.CodeInvalidParams, "%v", err)
 		}
 		releases = append(releases, r)
+		return nil
 	}
-	sys, err := s.HCS.Create(p.ID, hcs.LinuxVM{
-		Owner: OwnerPrefix + c.SID, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
+	if err := pin(c.OpenDisk, p.Disk); err != nil {
+		return err
+	}
+	if p.Seed != "" {
+		if err := pin(c.OpenDisk, p.Seed); err != nil {
+			return err
+		}
+	}
+	for _, iso := range p.Media {
+		if err := pin(c.OpenMedia, iso); err != nil {
+			return err
+		}
+	}
+	owner := OwnerPrefix + c.SID
+	var vm VM = hcs.LinuxVM{
+		Owner: owner, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
 		Disk: p.Disk, Seed: p.Seed, Console: ConsolePipe(p.ID), KeepRunning: p.KeepRunning, SecureBoot: p.SecureBoot,
-	})
+	}
+	if p.OS == Windows {
+		adapter, err := s.Networks.Attach(p.ID, c.SID)
+		if err != nil {
+			release()
+			return fmt.Errorf("give the VM a network: %w", err)
+		}
+		vm = hcs.WindowsVM{
+			Owner: owner, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
+			Disk: p.Disk, Media: p.Media, Adapter: adapter, KeepRunning: p.KeepRunning,
+		}
+	}
+	sys, err := s.HCS.Create(p.ID, vm)
 	if err != nil {
+		s.Networks.Detach(p.ID)
 		release()
 		return fmt.Errorf("create the VM: %w", err)
 	}
 	conn.mu.Lock()
+	if conn.ended {
+		conn.mu.Unlock()
+		release()
+		s.forget(conn, p.ID, sys)
+		return errors.New("the connection ended while the VM was being created")
+	}
 	conn.created[p.ID] = created{sys: sys, release: release}
 	if !p.KeepRunning {
 		conn.vms[p.ID] = sys
@@ -351,6 +490,7 @@ func (s *Server) start(conn *connVMs, c Caller, id string) error {
 	err := cr.sys.Start()
 	cr.release()
 	if err != nil {
+		defer s.lock(id)()
 		s.forget(conn, id, cr.sys)
 		return fmt.Errorf("start the VM: %w", err)
 	}
@@ -403,6 +543,7 @@ func (s *Server) Stop(ctx context.Context, sid string) {
 		}
 		wg.Go(func() {
 			stopOne(ctx, sys, timeout)
+			defer s.lock(id)()
 			s.forget(none, id, sys)
 			slog.Info("VM stopped", "id", id)
 		})

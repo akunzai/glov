@@ -22,8 +22,14 @@ func OpenPort(path string) (io.ReadWriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &port{h: h}
+	return newPort(h, windows.CloseHandle)
+}
+
+// newPort serves h, opened for overlapped I/O, and owns it: release closes it.
+func newPort(h windows.Handle, release func(windows.Handle) error) (io.ReadWriteCloser, error) {
+	f := &port{h: h, release: release}
 	for _, ev := range []*windows.Handle{&f.rev, &f.wev} {
+		var err error
 		if *ev, err = windows.CreateEvent(nil, 1, 0, nil); err != nil {
 			f.Close()
 			return nil, err
@@ -36,6 +42,7 @@ func OpenPort(path string) (io.ReadWriteCloser, error) {
 // protocol needs (one reader loop, writes under the Conn mutex).
 type port struct {
 	h        windows.Handle
+	release  func(windows.Handle) error
 	rev, wev windows.Handle
 	rov, wov windows.Overlapped // live in the heap-allocated port: the kernel keeps them while I/O is pending
 	rmu, wmu sync.Mutex         // one op per direction
@@ -107,5 +114,5 @@ func (p *port) Close() error {
 			windows.CloseHandle(h)
 		}
 	}
-	return windows.CloseHandle(p.h)
+	return p.release(p.h)
 }

@@ -219,8 +219,9 @@ func FileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ReleaseFiles are what a Windows release archive must hold for glov host
-// install and glov host install-broker.
+// ReleaseFiles are what every Windows release archive holds, older ones
+// included, for glov host install and glov host install-broker; the glov.exe
+// in it checks for the rest.
 var ReleaseFiles = []string{"glov.exe", "glovd.exe", "glov-broker.exe", "glov-guest-linux-amd64"}
 
 // Extract unpacks archive into dst, refusing entries that would land

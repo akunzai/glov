@@ -108,8 +108,25 @@ func (g daemonGuest) call(method string, params, result any) error {
 	return json.Unmarshal(res, result)
 }
 
-// mkdirs runs mkdir -p in the guest, a few hundred directories at a time.
+// mkdirs runs mkdir -p in the guest, a few hundred directories at a time, or
+// on Windows PowerShell.
 func (g daemonGuest) mkdirs(dirs []string) error {
+	var vm api.VMInfo
+	if err := call(g.ctx, g.c, api.MethodVMStatus, api.VMParams{VM: g.vm}, &vm); err != nil {
+		return err
+	}
+	if vm.OS == api.Windows {
+		for _, script := range mkdirScripts(dirs) {
+			code, out, err := guestRun(g.ctx, g.c, g.vm, []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script})
+			if err != nil {
+				return err
+			}
+			if code != 0 {
+				return fmt.Errorf("creating directories in the guest exited %d: %s", code, out)
+			}
+		}
+		return nil
+	}
 	for len(dirs) > 0 {
 		n := min(len(dirs), 200)
 		argv := append([]string{"mkdir", "-p", "--"}, dirs[:n]...)

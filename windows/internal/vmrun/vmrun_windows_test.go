@@ -2,8 +2,11 @@ package vmrun
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"github.com/Microsoft/go-winio/pkg/guid"
 
+	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/egress"
 )
@@ -146,5 +150,50 @@ func TestConsoleAcceptsTheWorkerDuringCreate(t *testing.T) {
 			t.Fatalf("console.log = %q", b)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// windowsHost is a broker that takes a Create and refuses the Start.
+type windowsHost struct {
+	Host
+	created broker.CreateParams
+}
+
+func (h *windowsHost) Create(_ context.Context, p broker.CreateParams) error {
+	h.created = p
+	return nil
+}
+func (h *windowsHost) Start(context.Context, string) error     { return errors.New("no hypervisor") }
+func (h *windowsHost) Terminate(context.Context, string) error { return nil }
+
+// A Windows VM is turned off with glovd only while it is installed, and its
+// media, which other VMs share, keep no grant.
+func TestStartWindowsVM(t *testing.T) {
+	id, err := guid.NewV4()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	iso := filepath.Join(dir, "windows.iso")
+	if err := os.WriteFile(iso, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &windowsHost{}
+	m := NewManager(h)
+	spec := Spec{ID: id.String(), Name: "win", OS: api.Windows, Dir: dir, Disk: iso, Media: []string{iso}}
+	if err := m.Start(spec); err == nil || !strings.Contains(err.Error(), "no hypervisor") {
+		t.Fatalf("Start err = %v", err)
+	}
+	if p := h.created; p.OS != broker.Windows || p.KeepRunning || len(p.Media) != 1 {
+		t.Errorf("installed with %+v", p)
+	}
+	out, err := exec.Command("icacls", iso).Output()
+	if err != nil || strings.Contains(string(out), "S-1-5-83-1-") || strings.Contains(string(out), "NT VIRTUAL MACHINE") {
+		t.Errorf("the media are still granted: %s, %v", out, err)
+	}
+	spec.Media = nil
+	m.Start(spec)
+	if !h.created.KeepRunning {
+		t.Error("an installed VM stops with glovd")
 	}
 }

@@ -49,6 +49,9 @@ func runSSH(ctx context.Context, c *rpc.Client, vm string, extra []string) error
 	if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: vm}, &info); err != nil {
 		return err
 	}
+	if info.OS == api.Windows {
+		return fmt.Errorf("VM %s runs Windows: glov ssh is for Linux VMs; use glov exec %s -- <command>", info.Name, info.Name)
+	}
 	if info.State != "running" {
 		return fmt.Errorf("VM %s is %s: glov vm start %s", info.Name, info.State, info.Name)
 	}

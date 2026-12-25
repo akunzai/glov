@@ -63,6 +63,9 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, 
 		return err
 	}
 	name := info.Name
+	if info.OS == api.Windows {
+		return fmt.Errorf("VM %s runs Windows: glov sets up coding agents in Linux VMs only", name)
+	}
 	if !info.Isolated {
 		return fmt.Errorf("VM %s is not isolated: a harness VM is created with glov vm create <vm> --harness <name>", name)
 	}

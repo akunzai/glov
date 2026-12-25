@@ -72,6 +72,9 @@ func (d *Daemon) lockedIsolated(caller, ref string) (store.Record, func(), error
 }
 
 func notIsolated(r store.Record) error {
+	if r.OS == api.Windows {
+		return proto.Errorf(proto.CodeInvalidParams, "VM %s runs Windows, which reaches the internet directly, not through glov's egress proxy: egress rules, certificates, secrets, coding agents and glov vm reset are for Linux VMs", r.Name)
+	}
 	if !r.Isolated {
 		return fmt.Errorf("VM %s is not isolated: egress policy applies only to VMs created with glov vm create --isolated", r.Name)
 	}

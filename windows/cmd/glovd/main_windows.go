@@ -31,8 +31,10 @@ import (
 	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/service"
 	"github.com/akunzai/glov/windows/internal/store"
+	"github.com/akunzai/glov/windows/internal/unattend"
 	"github.com/akunzai/glov/windows/internal/vhdx"
 	"github.com/akunzai/glov/windows/internal/vmrun"
+	"github.com/akunzai/glov/windows/internal/winmedia"
 	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
@@ -67,7 +69,7 @@ func main() {
 		},
 		NewDisk: vhdx.Differencing,
 		Provision: func(ctx context.Context, vm provision.VM, progress func(string)) error {
-			guest, err := readGuest()
+			guest, err := readGuest("")
 			if err != nil {
 				return err
 			}
@@ -92,9 +94,17 @@ func main() {
 		MergeDisk:   vhdx.Merge,
 		VMs:         vms,
 		GuestBinary: readGuest,
-		HostMemory:  vmrun.HostMemory,
-		Secrets:     &secret.Store{Dir: filepath.Join(*data, "secrets"), Values: &secret.Files{Dir: filepath.Join(*data, "secrets")}},
-		CADir:       filepath.Join(*data, egress.CADir),
+		Windows: daemon.WindowsSetup{
+			Media:   (&winmedia.Cache{Dir: filepath.Join(*data, "cache", "windows"), Client: http.DefaultClient}).Prepare,
+			NewDisk: vhdx.New,
+			WriteISO: func(ctx context.Context, dir, iso, label string) error {
+				return winmedia.WriteISO(ctx, dir, iso, label, "")
+			},
+			TimeZone: unattend.TimeZone,
+		},
+		HostMemory: vmrun.HostMemory,
+		Secrets:    &secret.Store{Dir: filepath.Join(*data, "secrets"), Values: &secret.Files{Dir: filepath.Join(*data, "secrets")}},
+		CADir:      filepath.Join(*data, egress.CADir),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -109,14 +119,18 @@ func main() {
 	}
 }
 
-// readGuest reads the Guest Service binary that glov host install copied
-// next to glovd.exe.
-func readGuest() ([]byte, error) {
+// readGuest reads the Guest Service binary for a VM's OS that glov host
+// install copied next to glovd.exe.
+func readGuest(vmOS string) ([]byte, error) {
+	name := service.GuestBinary
+	if vmOS == api.Windows {
+		name = service.WindowsGuestBinary
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
 	}
-	guest, err := os.ReadFile(filepath.Join(filepath.Dir(exe), service.GuestBinary))
+	guest, err := os.ReadFile(filepath.Join(filepath.Dir(exe), name))
 	if err != nil {
 		return nil, fmt.Errorf("the Guest Service binary: %w (reinstall with glov host install)", err)
 	}

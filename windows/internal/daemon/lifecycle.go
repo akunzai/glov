@@ -32,6 +32,8 @@ type Runner interface {
 	// Release undoes what starting the VM granted outside its directory,
 	// and gives its ID back, before the VM is deleted.
 	Release(spec vmrun.Spec) error
+	// CheckWindows fails if glov-broker is too old to make Windows VMs.
+	CheckWindows(ctx context.Context) error
 	ExecStart(ctx context.Context, id string, p vmrun.ExecParams) (string, error)
 	ExecRead(id, job string, cursor, max int) (vmrun.Read, error)
 	ExecKill(ctx context.Context, id, job string) error
@@ -56,7 +58,7 @@ func (d *Daemon) lock(name string) (unlock func()) {
 // spec is what starting r's VM takes.
 func (d *Daemon) spec(r store.Record) vmrun.Spec {
 	dir := d.Store.Dir(r.Name)
-	s := vmrun.Spec{ID: r.ID, Name: r.Name, Dir: dir, Disk: filepath.Join(dir, DiskFile),
+	s := vmrun.Spec{ID: r.ID, Name: r.Name, OS: r.OS, Dir: dir, Disk: filepath.Join(dir, DiskFile),
 		BaseDisk: r.BaseDisk, CPUs: r.CPUs, MemoryMiB: r.MemoryMiB, SecureBoot: api.SecureBoot(r.Distro)}
 	owner, name := r.Owner, r.Name
 	s.OnReady = func() { d.liveReady(name) }
@@ -70,6 +72,9 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 			d.syncGitSignIns(owner, name)
 			d.syncHarnessMode(owner, name, false)
 		}
+	}
+	if r.Install != nil && r.Install.Media != "" {
+		s.Media = []string{r.Install.Media}
 	}
 	s.Snapshots = d.chain(r)
 	if r.Template != nil {
@@ -86,7 +91,15 @@ func (d *Daemon) Adopt() {
 		return
 	}
 	for _, r := range records {
-		if r.Owner == d.Owner && r.ID != "" {
+		if r.Owner != d.Owner {
+			continue
+		}
+		if r.Install != nil && r.Install.Failure == "" {
+			// glov-broker turned the VM off when glovd went away.
+			d.endInstall(r, errors.New("it was interrupted: glovd stopped"))
+			continue
+		}
+		if r.ID != "" {
 			d.VMs.Adopt(d.spec(r))
 		}
 	}
@@ -95,7 +108,13 @@ func (d *Daemon) Adopt() {
 // info is r's VM's state.
 func (d *Daemon) info(r store.Record) api.VMInfo {
 	state, gs := d.VMs.Info(r.ID)
-	return api.VMInfo{Name: r.Name, State: state, Engine: "hcs", Isolated: r.Isolated, Harnesses: r.Harnesses, Template: r.Template != nil, Disk: r.Disk, Project: r.Project, GuestService: gs}
+	failure := ""
+	if r.Install != nil {
+		if state, failure = api.StateInstalling, r.Install.Failure; failure != "" {
+			state = api.StateInstallFailed
+		}
+	}
+	return api.VMInfo{Name: r.Name, State: state, OS: r.OS, InstallFailure: failure, Engine: "hcs", Isolated: r.Isolated, Harnesses: r.Harnesses, Template: r.Template != nil, Disk: r.Disk, Project: r.Project, GuestService: gs}
 }
 
 // load resolves ref to one of caller's VMs and reads its record.
@@ -127,12 +146,15 @@ func (d *Daemon) locked(caller, ref string) (r store.Record, unlock func(), err 
 	return r, unlock, nil
 }
 
-// startable refuses a VM made before every Windows VM was isolated: its
-// guest expects a network adapter glovd no longer sets up. Such a VM is not
-// migrated.
+// startable refuses a Windows VM without a finished install, and a Linux VM
+// made before every one on Windows was isolated: its guest expects a network
+// adapter glovd no longer sets up. Such a VM is not migrated.
 func startable(r store.Record) error {
+	if r.OS == api.Windows {
+		return installed(r)
+	}
 	if !r.Isolated {
-		return fmt.Errorf("VM %s was created with a network adapter, which glov no longer sets up: every VM on Windows is now isolated (glov vm create --egress open reaches any public host); copy out what you need, then delete it and create it again", r.Name)
+		return fmt.Errorf("VM %s was created with a network adapter, which glov no longer sets up: every Linux VM on Windows is now isolated (glov vm create --egress open reaches any public host); copy out what you need, then delete it and create it again", r.Name)
 	}
 	return nil
 }
@@ -143,7 +165,7 @@ func (d *Daemon) start(caller, ref string) (api.VMInfo, error) {
 		return api.VMInfo{}, err
 	}
 	defer unlock()
-	if !r.Provisioned || r.ID == "" {
+	if r.OS != api.Windows && !r.Provisioned || r.ID == "" {
 		return api.VMInfo{}, fmt.Errorf("VM %s was never provisioned: delete it and create it again", r.Name)
 	}
 	if err := startable(r); err != nil {
@@ -186,8 +208,9 @@ func (d *Daemon) stop(ctx context.Context, caller string, p api.StopParams) (api
 }
 
 // reboot stops the VM through the guest and starts it again, returning once
-// the new boot's Guest Service answers. Every boot is a new HCS system: the
-// VM stops on reset, so a reboot from inside the guest leaves it stopped.
+// the new boot's Guest Service answers. Each start is a new HCS system. A
+// Linux VM stops on reset, so a reboot from inside the guest leaves it
+// stopped; a Windows VM restarts itself.
 func (d *Daemon) reboot(ctx context.Context, caller string, p api.RebootParams) (api.VMInfo, error) {
 	timeout, err := seconds(p.Timeout, api.DefaultRebootTimeout)
 	if err != nil {
@@ -232,8 +255,13 @@ func (d *Daemon) wait(ctx context.Context, caller string, p api.WaitParams, repo
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	report(fmt.Sprintf("waiting for %s to be %s (up to %s)", r.Name, p.State, progress.Duration(timeout)))
-	stop := progress.Poll(func() string { return waitPhase(d.info(r)) }, report, time.Second, time.Minute)
+	stop := progress.Poll(func() string { return waitPhase(d.reload(r)) }, report, time.Second, time.Minute)
 	defer stop()
+	if r.Install != nil {
+		if err := d.waitInstall(ctx, r, timeout); err != nil {
+			return api.VMInfo{}, err
+		}
+	}
 	if p.State == api.WaitGuestReady {
 		if err := d.VMs.WaitGuest(ctx, r.ID); err != nil {
 			if errors.Is(err, vmrun.ErrNotRunning) {
@@ -241,16 +269,31 @@ func (d *Daemon) wait(ctx context.Context, caller string, p api.WaitParams, repo
 			}
 			return api.VMInfo{}, fmt.Errorf("the Guest Service of VM %s did not answer within %s", r.Name, timeout)
 		}
-		return d.info(r), nil
+		return d.reload(r), nil
 	}
+	if err := d.waitRunning(ctx, r, timeout); err != nil {
+		return api.VMInfo{}, err
+	}
+	return d.reload(r), nil
+}
+
+func (d *Daemon) waitRunning(ctx context.Context, r store.Record, timeout time.Duration) error {
 	for !d.VMs.Running(r.ID) {
 		select {
 		case <-ctx.Done():
-			return api.VMInfo{}, fmt.Errorf("VM %s is not running after %s", r.Name, timeout)
+			return fmt.Errorf("VM %s is not running after %s", r.Name, timeout)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return d.info(r), nil
+	return nil
+}
+
+// reload is the state of r's VM with its record as it is now.
+func (d *Daemon) reload(r store.Record) api.VMInfo {
+	if now, err := d.Store.Load(r.Owner, r.Name); err == nil && now.ID == r.ID {
+		r = now
+	}
+	return d.info(r)
 }
 
 // waitPhase is "<vm>: <state>[, Guest Service <state>]".

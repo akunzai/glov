@@ -23,6 +23,7 @@ func TestBrokerDependenciesStayNarrow(t *testing.T) {
 		"github.com/akunzai/glov/guest/proto",
 		"github.com/akunzai/glov/windows/cmd/glov-broker",
 		"github.com/akunzai/glov/windows/internal/broker",
+		"github.com/akunzai/glov/windows/internal/hcn",
 		"github.com/akunzai/glov/windows/internal/hcs",
 		"github.com/akunzai/glov/windows/internal/rpc",
 		"github.com/akunzai/glov/windows/internal/winsec",

@@ -90,6 +90,10 @@ func runSecret(ctx context.Context, c caller, cmd command) error {
 		}
 		fmt.Println("removed secret " + cmd.names[0])
 	case "secret grant":
+		// glovd refuses a Windows VM: before any source runs.
+		if err := call(ctx, c, api.MethodSecretGrants, api.SecretGrantParams{VM: cmd.vm}, nil); err != nil {
+			return err
+		}
 		// A source secret's value is as fresh as its command's last run.
 		list, err := secretList(ctx, c)
 		if err != nil {

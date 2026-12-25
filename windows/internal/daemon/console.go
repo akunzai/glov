@@ -22,6 +22,9 @@ func (d *Daemon) console(caller string, p api.ConsoleParams) (api.ConsoleRead, e
 	if err != nil {
 		return api.ConsoleRead{}, err
 	}
+	if r.OS == api.Windows {
+		return api.ConsoleRead{}, proto.Errorf(proto.CodeInvalidParams, "VM %s runs Windows, which has no serial console", r.Name)
+	}
 	maxBytes := p.MaxBytes
 	if maxBytes <= 0 || maxBytes > api.MaxConsoleRead {
 		maxBytes = api.MaxConsoleRead

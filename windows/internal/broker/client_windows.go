@@ -113,11 +113,24 @@ func (c *Client) ReleaseID(ctx context.Context, id string) error {
 // Create creates a VM; Start starts it. Create returns ErrAlreadyRunning
 // for a VM that runs already.
 func (c *Client) Create(ctx context.Context, p CreateParams) error {
+	if p.OS == Windows {
+		if err := c.CheckWindows(); err != nil {
+			return err // an older broker would make a Linux VM of it
+		}
+	}
 	err := c.call(ctx, MethodCreate, p, nil)
 	if e, ok := errors.AsType[*proto.Error](err); ok && e.Code == CodeAlreadyRunning {
 		return ErrAlreadyRunning
 	}
 	return err
+}
+
+// CheckWindows fails if the broker is too old to make Windows VMs.
+func (c *Client) CheckWindows() error {
+	if c.Broker.Protocol < WindowsProtocol {
+		return fmt.Errorf("glov-broker %s is too old for Windows VMs: upgrade it with `glov host install-broker` in an elevated shell (your Linux VMs keep working either way)", c.Broker.Version)
+	}
+	return nil
 }
 
 func (c *Client) Start(ctx context.Context, id string) error {
@@ -208,6 +221,10 @@ func (b *Conn) ReleaseID(ctx context.Context, id string) error {
 
 func (b *Conn) Create(ctx context.Context, p CreateParams) error {
 	return b.Do(ctx, func(c *Client) error { return c.Create(ctx, p) })
+}
+
+func (b *Conn) CheckWindows(ctx context.Context) error {
+	return b.Do(ctx, (*Client).CheckWindows)
 }
 
 // Start starts a VM Create made on the same connection: a broken

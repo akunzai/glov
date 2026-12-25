@@ -71,6 +71,9 @@ func (d *Daemon) dialSSH(ctx context.Context, caller, ref string) (io.ReadWriteC
 	if err != nil {
 		return nil, err
 	}
+	if rec.OS == api.Windows {
+		return nil, fmt.Errorf("VM %s runs Windows: glov ssh is for Linux VMs; use glov exec", rec.Name)
+	}
 	conn, err := d.VMs.DialSSH(ctx, rec.ID)
 	if errors.Is(err, vmrun.ErrNotRunning) {
 		return nil, fmt.Errorf("VM %s is not running: glov vm start %s", rec.Name, rec.Name)
