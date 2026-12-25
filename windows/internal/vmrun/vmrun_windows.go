@@ -357,6 +357,17 @@ func (m *Manager) Info(id string) (string, *api.GuestService) {
 	return "running", r.session.status()
 }
 
+// GuestEnds counts the connections to the Guest Service that have ended since
+// the VM was started here: a guest that restarts by itself ends one, and one
+// that is only slow to answer does not.
+func (m *Manager) GuestEnds(id string) int {
+	r, ok := m.get(id)
+	if !ok {
+		return 0
+	}
+	return r.session.ends()
+}
+
 // ExecRunning counts the VM's exec jobs that have not exited.
 func (m *Manager) ExecRunning(id string) int {
 	m.mu.Lock()

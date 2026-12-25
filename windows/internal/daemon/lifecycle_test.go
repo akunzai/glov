@@ -55,6 +55,7 @@ type fakeRunner struct {
 	// conn is the Guest Service's connection ID ("1" when empty), jobs
 	// the running exec jobs and staged what file.write wrote.
 	conn   string
+	ends   int // GuestEnds
 	jobs   int
 	staged []byte
 	// guestStats answers guest.stats; nil answers it as unknown.
@@ -62,6 +63,10 @@ type fakeRunner struct {
 	// secrets is each secrets.sync's params; secretsFail fails them.
 	secrets     []any
 	secretsFail error
+	// mode is what display.set answers, fitted its params.
+	mode   api.ScreenSize
+	fitted []api.ScreenSize
+	noFit  error
 	// guestFiles are the files file.stat and file.read find, when glovd
 	// asks itself; tooOld fails CheckWindows.
 	guestFiles map[string]string
@@ -164,6 +169,12 @@ func (f *fakeRunner) Info(id string) (string, *api.GuestService) {
 	conn := cmp.Or(f.conn, "1")
 	f.mu.Unlock()
 	return "running", &api.GuestService{State: "ready", ConnectionID: &conn}
+}
+
+func (f *fakeRunner) GuestEnds(string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ends
 }
 
 func (f *fakeRunner) WaitGuest(ctx context.Context, id string) error {
@@ -509,6 +520,15 @@ func (f *fakeRunner) GuestCall(ctx context.Context, id, method string, params, r
 		defer f.mu.Unlock()
 		f.secrets = append(f.secrets, params)
 		return f.secretsFail
+	case "display.set":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.noFit != nil {
+			return f.noFit
+		}
+		f.fitted = append(f.fitted, params.(api.ScreenSize))
+		*result.(*api.ScreenSize) = f.mode
+		return nil
 	case "guest.stats":
 		if f.guestStats == nil {
 			return proto.Errorf(proto.CodeNoMethod, "unknown method")

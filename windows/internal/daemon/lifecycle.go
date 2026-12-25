@@ -29,6 +29,8 @@ type Runner interface {
 	Running(id string) bool
 	// Info is "running" or "stopped", with the Guest Service while running.
 	Info(id string) (string, *api.GuestService)
+	// GuestEnds counts the ended connections to a VM's Guest Service.
+	GuestEnds(id string) int
 	WaitGuest(ctx context.Context, id string) error
 	// Release undoes what starting the VM granted outside its directory,
 	// and gives its ID back, before the VM is deleted.

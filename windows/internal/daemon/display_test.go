@@ -192,6 +192,181 @@ func TestARestartForgetsTheScreenshotsScale(t *testing.T) {
 	}
 }
 
+func TestInputForAnEarlierConnectionIsRefused(t *testing.T) {
+	h := runningWindows(t)
+	servers := make(chan *rdptest.Server, 2)
+	h.display = painted(t, servers)
+	shoot := func() string {
+		t.Helper()
+		var shot api.Screenshot
+		if err := h.call(api.MethodScreenshot, api.ScreenshotParams{VM: "win"}, &shot); err != nil || shot.ConnectionID == "" {
+			t.Fatalf("connection %q, %v", shot.ConnectionID, err)
+		}
+		return shot.ConnectionID
+	}
+	inputs := func(id string) map[string]any {
+		return map[string]any{
+			api.MethodClick:  api.ClickParams{VM: "win", ConnectionID: id},
+			api.MethodMove:   api.ClickParams{VM: "win", ConnectionID: id},
+			api.MethodDrag:   api.DragParams{VM: "win", ConnectionID: id},
+			api.MethodType:   api.TypeParams{VM: "win", Text: "a", ConnectionID: id},
+			api.MethodKey:    api.KeyParams{VM: "win", Key: "a", ConnectionID: id},
+			api.MethodScroll: api.ScrollParams{VM: "win", DY: 1, ConnectionID: id},
+		}
+	}
+	first := shoot()
+	if again := shoot(); again != first {
+		t.Errorf("the connection was %s and is %s", first, again)
+	}
+	for method, p := range inputs(first) {
+		if err := h.call(method, p, nil); err != nil {
+			t.Errorf("%s: %v", method, err)
+		}
+	}
+	refused := func(id, why string) {
+		t.Helper()
+		for method, p := range inputs(id) {
+			err := h.call(method, p, nil)
+			if e, ok := errors.AsType[*proto.Error](err); !ok || e.Code != api.CodeStaleInput {
+				t.Errorf("%s after %s: %v", method, why, err)
+			}
+		}
+	}
+	h.mu.Lock()
+	h.guestSilent = true // unresponsive for a while
+	h.mu.Unlock()
+	if again := shoot(); again != first {
+		t.Errorf("the connection was %s and is %s for a Guest Service that is only slow", first, again)
+	}
+	h.mu.Lock()
+	h.guestSilent = false
+	h.ends++ // the guest restarted by itself
+	h.mu.Unlock()
+	refused(first, "a restart of the guest")
+	second := shoot()
+	(<-servers).Close()
+	for shoot() == second { // until glovd noticed
+		time.Sleep(time.Millisecond)
+	}
+	refused(second, "a new connection to the display")
+	(<-servers).Close()
+}
+
+func TestAScreenshotAsideAndPlain(t *testing.T) {
+	h := runningWindows(t)
+	servers := make(chan *rdptest.Server, 1)
+	h.display = painted(t, servers) // 100x100
+	width := 50
+	var mine, viewers api.Screenshot
+	if err := h.call(api.MethodScreenshot, api.ScreenshotParams{VM: "win", MaxWidth: &width}, &mine); err != nil {
+		t.Fatal(err)
+	}
+	width = 8192
+	if err := h.call(api.MethodScreenshot, api.ScreenshotParams{VM: "win", MaxWidth: &width, Aside: true, Plain: true}, &viewers); err != nil {
+		t.Fatal(err)
+	}
+	if viewers.FrameWidth != 100 || len(viewers.PNG) < 100*100*3 {
+		t.Errorf("%d wide, %d bytes: scaled or compressed", viewers.FrameWidth, len(viewers.PNG))
+	}
+	if err := h.call(api.MethodMove, api.ClickParams{VM: "win", X: 10, Y: 20}, nil); err != nil {
+		t.Fatal(err)
+	}
+	stale := h.call(api.MethodMove, api.ClickParams{VM: "win", X: 10, Y: 20, FrameWidth: 50, FrameHeight: 50, ConnectionID: viewers.ConnectionID}, nil)
+	if e, ok := errors.AsType[*proto.Error](stale); !ok || e.Code != api.CodeStaleInput {
+		t.Errorf("input on a screen of another size: %v", stale)
+	}
+	s := <-servers
+	defer s.Close()
+	for e := range s.Events() {
+		if e.Kind != 4 {
+			if e.X != 21 || e.Y != 41 {
+				t.Errorf("moved to %d,%d, want 21,41", e.X, e.Y)
+			}
+			break
+		}
+	}
+}
+
+func TestInputNamesItsFrame(t *testing.T) {
+	h := runningWindows(t)
+	servers := make(chan *rdptest.Server, 1)
+	h.display = painted(t, servers)
+	if err := h.call(api.MethodMove, api.ClickParams{VM: "win", X: 10, Y: 20, FrameWidth: 50, FrameHeight: 50}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := <-servers
+	defer s.Close()
+	for e := range s.Events() {
+		if e.Kind != 4 {
+			if e.X != 21 || e.Y != 41 {
+				t.Errorf("moved to %d,%d, want 21,41", e.X, e.Y)
+			}
+			break
+		}
+	}
+}
+
+func TestScreenFit(t *testing.T) {
+	h := runningWindows(t)
+	h.mode = api.ScreenSize{Width: 1440, Height: 900}
+	var got api.ScreenSize
+	if err := h.call(api.MethodScreenFit, api.ScreenFitParams{VM: "win", Width: 1500, Height: 9999}, &got); err != nil || got != h.mode {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if want := (api.ScreenSize{Width: 1500, Height: 8192}); len(h.fitted) != 1 || h.fitted[0] != want {
+		t.Errorf("asked the guest for %+v, want %+v", h.fitted, want)
+	}
+	fits := func(vm string) bool {
+		t.Helper()
+		var info api.VMInfo
+		if err := h.call(api.MethodVMStatus, api.VMParams{VM: vm}, &info); err != nil {
+			t.Fatal(err)
+		}
+		return info.ScreenFits
+	}
+	if !fits("win") || fits("dev") {
+		t.Errorf("screenFits: win %v, dev %v", fits("win"), fits("dev"))
+	}
+	for _, c := range []struct {
+		p    api.ScreenFitParams
+		want string
+	}{
+		{api.ScreenFitParams{VM: "win", Width: 319, Height: 800}, "each at least 320"},
+		{api.ScreenFitParams{VM: "dev", Width: 800, Height: 800}, "VM dev runs Linux and has no screen"},
+	} {
+		if err := h.call(api.MethodScreenFit, c.p, nil); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v, want %q", c.p, err, c.want)
+		}
+	}
+	refused := func(why, want string) {
+		t.Helper()
+		if err := h.call(api.MethodScreenFit, api.ScreenFitParams{VM: "win", Width: 800, Height: 800}, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", why, err, want)
+		}
+	}
+	h.noFit = proto.Errorf(proto.CodeNoMethod, "method not found")
+	refused("an old Guest Service", "too old for resizing the screen: glov vm guest update win")
+	r := h.record(t, "win")
+	r.Install = &store.Install{}
+	if err := h.st.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	refused("Setup", "still being installed")
+	r.Install = nil
+	if err := h.st.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.call(api.MethodVMStop, api.StopParams{VM: "win", Force: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.call(api.MethodScreenFit, api.ScreenFitParams{VM: "win", Width: 800, Height: 800}, nil); err == nil || !strings.Contains(err.Error(), "is not running") {
+		t.Errorf("of a stopped VM: %v", err)
+	}
+	if fits("win") {
+		t.Error("the screen of a stopped VM fits")
+	}
+}
+
 // slowConn takes a while to send once slow is set.
 type slowConn struct {
 	net.Conn

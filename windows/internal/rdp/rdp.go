@@ -15,6 +15,7 @@ import (
 	"net"
 	"sync"
 	"time"
+	"uuid"
 )
 
 // ErrRefused reports a server that hung up on the client's first packet, as
@@ -44,6 +45,9 @@ var errButtonLost = errors.New("the screen changed its size right after a button
 
 // Client is one connection to a display. Its methods may run concurrently.
 type Client struct {
+	// ID names this connection, unlike any other.
+	ID string
+
 	conn net.Conn
 	r    *bufio.Reader
 
@@ -79,7 +83,7 @@ type Client struct {
 // keys: the server does not when a connection drops, and a release sent while
 // no session runs is lost.
 func Dial(ctx context.Context, conn net.Conn, keys ...Key) (*Client, error) {
-	c := &Client{conn: conn, r: bufio.NewReaderSize(conn, 1<<16), keys: keys, active: make(chan struct{}), done: make(chan struct{})}
+	c := &Client{ID: uuid.New().String(), conn: conn, r: bufio.NewReaderSize(conn, 1<<16), keys: keys, active: make(chan struct{}), done: make(chan struct{})}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	err := c.connect()
@@ -250,6 +254,14 @@ func (c *Client) Frame(ctx context.Context) (*image.RGBA, error) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+}
+
+// SizeNow waits until the server takes input, and returns the screen's size then.
+func (c *Client) SizeNow(ctx context.Context) (image.Point, error) {
+	if err := c.awaitActive(ctx); err != nil {
+		return image.Point{}, err
+	}
+	return c.Size(), nil
 }
 
 // Size is the screen's size in pixels.

@@ -3,10 +3,12 @@ package display
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/rdp"
 	"github.com/akunzai/glov/windows/internal/rdp/rdptest"
 )
@@ -259,6 +262,14 @@ func TestPointerFollowsTheLatestScreenshot(t *testing.T) {
 	if got := drain(h.server(0)); !slices.Equal(got, want) {
 		t.Errorf("sent %x\nwant %x", got, want)
 	}
+	// A viewer's own frames, and its clicks among another caller's.
+	_, err = d.ScreenshotFor(ctx, 8192, nil, How{Aside: true})
+	must(t, err)
+	must(t, d.Move(InFrame(ctx, image.Pt(2560, 100)), 10, 5))
+	must(t, d.Move(ctx, 10, 5))
+	if got, want := drain(h.server(0)), []rdptest.Event{mouse(0x0800, 10, 5), mouse(0x0800, 105, 55)}; !slices.Equal(got, want) {
+		t.Errorf("sent %x\nwant %x", got, want)
+	}
 	for _, err := range []error{d.Click(ctx, 0, 0, "fourth", 1), d.Click(ctx, 0, 0, "", 0), d.Click(ctx, 0, 0, "", maxClicks+1),
 		d.Drag(ctx, image.Point{}, image.Point{}, "x"), d.Scroll(ctx, 0, 0, 0, maxScroll+1), d.Scroll(ctx, 0, 0, -maxScroll-1, 0)} {
 		if err == nil {
@@ -267,6 +278,82 @@ func TestPointerFollowsTheLatestScreenshot(t *testing.T) {
 	}
 	if got := drain(h.server(0)); len(got) != 0 {
 		t.Errorf("refused input sent %x", got)
+	}
+}
+
+func TestCheckedInput(t *testing.T) {
+	d, h := newDisplay(t, 64, 64)
+	shot, err := d.ScreenshotFor(t.Context(), 0, nil, How{Plain: true})
+	must(t, err)
+	if len(shot.PNG) < 64*64*3 {
+		t.Errorf("a plain screenshot has %d bytes", len(shot.PNG))
+	}
+	stale := errors.New("stale")
+	ctx := Checked(t.Context(), func(connection string, size image.Point) error {
+		if connection != shot.Connection || size != shot.Frame {
+			return stale
+		}
+		return nil
+	})
+	must(t, d.Click(ctx, 5, 5, "", 1))
+	drain(h.server(0))
+	h.server(0).Close()
+	<-d.client.Done()
+	if err := d.Click(ctx, 5, 5, "", 1); !errors.Is(err, stale) {
+		t.Errorf("input for the connection before: %v", err)
+	}
+	if got := drain(h.server(1)); len(got) != 0 {
+		t.Errorf("sent %x", got)
+	}
+}
+
+// Input that waits for a screen to change its size is not for the new one.
+func TestCheckedInputDuringAResize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, h := newDisplay(t, 100, 100)
+		shot, err := d.Screenshot(t.Context(), 0, nil)
+		must(t, err)
+		time.Sleep(2 * time.Second)
+		stale := errors.New("stale")
+		ctx := Checked(t.Context(), func(_ string, size image.Point) error {
+			if size != shot.Frame {
+				return stale
+			}
+			return nil
+		})
+		s := h.server(0)
+		drain(s)
+		must(t, s.Deactivate())
+		synctest.Wait()
+		done := make(chan error)
+		go func() { done <- d.Click(ctx, 90, 90, "", 1) }()
+		synctest.Wait()
+		must(t, s.DemandActive(50, 50))
+		if err := <-done; err != stale {
+			t.Errorf("a click on the screen before: %v", err)
+		}
+		for _, e := range drain(s) {
+			if e.Kind != 4 {
+				t.Errorf("sent %x", e)
+			}
+		}
+	})
+}
+
+// The largest uncompressed picture of noise has to fit in an answer.
+func TestThePlainPictureFitsInAFrame(t *testing.T) {
+	const w = 2560
+	im := image.NewRGBA(image.Rect(0, 0, w, maxPlain/w))
+	rand.NewChaCha8([32]byte{}).Read(im.Pix)
+	for i := 3; i < len(im.Pix); i += 4 {
+		im.Pix[i] = 0xff
+	}
+	shot, err := shoot(im, 8192, nil, true)
+	must(t, err)
+	b, err := json.Marshal(api.Screenshot{PNG: shot.PNG})
+	must(t, err)
+	if n := len(b) + 1024; n > api.MaxFrame { // for the rest of the message
+		t.Errorf("%d bytes, over %d", n, api.MaxFrame)
 	}
 }
 
