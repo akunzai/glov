@@ -82,6 +82,8 @@ var parseCases = map[string]command{
 	"share status -w dev proj":                                {name: "share status", vm: "dev", share: share.Share{Name: "proj"}, watch: true},
 	"vm console dev":                                          {name: "vm console", vm: "dev"},
 	"vm console -f dev":                                       {name: "vm console", vm: "dev", watch: true},
+	"vm screenshot win -o a.png":                              {name: "vm screenshot", vm: "win", output: "a.png"},
+	"vm screenshot --output=a.png win --max-width 640":        {name: "vm screenshot", vm: "win", output: "a.png", maxWidth: 640},
 	"vm create dev --distro debian":                           {name: "vm create", vm: "dev", create: api.CreateParams{VM: "dev", Distro: "debian"}},
 	"vm create box --isolated --distro debian":                {name: "vm create", vm: "box", create: api.CreateParams{VM: "box", Distro: "debian", Isolated: true}},
 	"egress ls box":                                           {name: "egress list", vm: "box"},

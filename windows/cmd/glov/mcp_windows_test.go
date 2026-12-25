@@ -101,8 +101,8 @@ func TestMCPListsTheToolsThisEditionHas(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"copy_from_vm", "copy_to_vm", "egress_allow", "egress_list", "egress_log", "egress_remove",
-		"exec", "exec_kill", "exec_read", "exec_start", "file_read", "file_write", "share_sync", "snapshot_create", "snapshot_delete", "snapshot_list", "snapshot_revert", "vm_configure", "vm_list", "vm_reboot", "vm_start", "vm_status", "vm_stop", "vm_wait"}
+	want := []string{"click", "copy_from_vm", "copy_to_vm", "drag", "egress_allow", "egress_list", "egress_log", "egress_remove",
+		"exec", "exec_kill", "exec_read", "exec_start", "file_read", "file_write", "key", "move", "screenshot", "scroll", "share_sync", "snapshot_create", "snapshot_delete", "snapshot_list", "snapshot_revert", "type", "vm_configure", "vm_list", "vm_reboot", "vm_start", "vm_status", "vm_stop", "vm_wait"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}
@@ -254,5 +254,65 @@ func TestMCPEgressLogPassesTheCursorBack(t *testing.T) {
 	out, _ = callTool(t, cs, "egress_log", map[string]any{"vm": "box", "cursor": "7:100"})
 	if out != "no connections\ncursor: 7:200" || f.params[api.MethodEgressLog] != `{"vm":"box","cursor":"7:100"}` {
 		t.Errorf("egress_log after the cursor = %q, sent %s", out, f.params[api.MethodEgressLog])
+	}
+}
+
+func TestMCPScreenshotIsAPicture(t *testing.T) {
+	f := &fakeGlovd{handlers: map[string]func(string) (any, error){
+		api.MethodScreenshot: func(string) (any, error) {
+			return api.Screenshot{PNG: []byte("png"), Width: 10, Height: 20, FrameWidth: 640, FrameHeight: 400}, nil
+		},
+	}}
+	cs := mcpSession(t, f)
+	r, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "screenshot", Arguments: map[string]any{
+		"vm": "win", "maxWidth": 640, "region": map[string]any{"x": 0, "y": 1, "width": 10, "height": 20}}})
+	if err != nil || r.IsError || len(r.Content) != 2 {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if im, ok := r.Content[0].(*mcp.ImageContent); !ok || string(im.Data) != "png" || im.MIMEType != "image/png" {
+		t.Errorf("first %+v", r.Content[0])
+	}
+	if text := r.Content[1].(*mcp.TextContent).Text; text != "10x20 px; full frame 640x400. Coordinates use full-frame pixels." {
+		t.Error(text)
+	}
+	if got := f.params[api.MethodScreenshot]; got != `{"vm":"win","maxWidth":640,"region":{"x":0,"y":1,"width":10,"height":20}}` {
+		t.Error("sent", got)
+	}
+}
+
+func TestMCPInput(t *testing.T) {
+	done := func(string) (any, error) { return api.Done{OK: true}, nil }
+	f := &fakeGlovd{handlers: map[string]func(string) (any, error){}}
+	cs := mcpSession(t, f)
+	for _, c := range []struct {
+		tool, method string
+		args         map[string]any
+		sent         string
+	}{
+		{"click", api.MethodClick, map[string]any{"vm": "win", "x": 0, "y": 5}, `{"vm":"win","x":0,"y":5}`},
+		{"click", api.MethodClick, map[string]any{"vm": "win", "x": 1, "y": 5, "button": "right", "count": 2}, `{"vm":"win","x":1,"y":5,"button":"right","count":2}`},
+		{"move", api.MethodMove, map[string]any{"vm": "win", "x": 1, "y": 0}, `{"vm":"win","x":1,"y":0}`},
+		{"drag", api.MethodDrag, map[string]any{"vm": "win", "fromX": 0, "fromY": 1, "toX": 2, "toY": 3}, `{"vm":"win","fromX":0,"fromY":1,"toX":2,"toY":3}`},
+		{"type", api.MethodType, map[string]any{"vm": "win", "text": "hi"}, `{"vm":"win","text":"hi"}`},
+		{"key", api.MethodKey, map[string]any{"vm": "win", "key": "win+r"}, `{"vm":"win","key":"win+r"}`},
+		{"scroll", api.MethodScroll, map[string]any{"vm": "win", "x": 1, "y": 2, "dy": -3}, `{"vm":"win","x":1,"y":2,"dy":-3}`},
+	} {
+		f.handlers[c.method] = done
+		if out, isErr := callTool(t, cs, c.tool, c.args); isErr || out != `{"ok":true}` || f.params[c.method] != c.sent {
+			t.Errorf("%s = %q (error %v), sent %s", c.tool, out, isErr, f.params[c.method])
+		}
+	}
+	if out, isErr := callTool(t, cs, "click", map[string]any{"vm": "win", "x": 1}); !isErr || out != "click needs y" {
+		t.Errorf("click without y = %q", out)
+	}
+	for _, missing := range []string{"fromX", "fromY", "toX", "toY"} {
+		args := map[string]any{"vm": "win", "fromX": 0, "fromY": 1, "toX": 2, "toY": 3}
+		delete(args, missing)
+		if out, isErr := callTool(t, cs, "drag", args); !isErr || out != "drag needs "+missing {
+			t.Errorf("drag without %s = %q", missing, out)
+		}
+	}
+	if out, isErr := callTool(t, cs, "key", map[string]any{"vm": "win"}); !isErr || out != "key needs key" {
+		t.Errorf("key without a key = %q", out)
 	}
 }

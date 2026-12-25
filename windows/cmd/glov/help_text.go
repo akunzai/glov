@@ -156,6 +156,11 @@ glov-<vm> remote goes with it`},
 boot, from firmware to login, without escape
 sequences; --follow (-f) keeps printing until Ctrl+C`},
 	}},
+	{path: "vm screenshot", summary: "Save a picture of a Windows VM's screen", forms: []helpForm{
+		{"vm screenshot <vm> -o <file> [--max-width N]", `Save a running Windows VM's screen as a PNG, also during
+Windows Setup, at the sign-in screen and with a UAC
+prompt open; scaled down to --max-width (default 1280)`},
+	}},
 	{path: "vm wait", summary: "Wait until a VM runs, or its Guest Service answers", forms: []helpForm{
 		{"vm wait <vm> [running|guest-ready] [--timeout SECONDS]", `Wait until a VM runs, or its Guest Service answers
 (default: running, 60 s)`},
