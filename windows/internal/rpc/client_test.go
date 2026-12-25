@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,6 +155,27 @@ func TestClosedConnectionFailsPendingAndLaterCalls(t *testing.T) {
 	<-c.Done()
 	if err := c.Call(ctx(t), "guest.info", nil, nil); !errors.Is(err, ErrClosed) {
 		t.Fatalf("later call err = %v, want ErrClosed", err)
+	}
+}
+
+// deaf takes no writes, and its reads do not notice.
+type deaf struct{ net.Conn }
+
+func (deaf) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestAFailedWriteEndsTheConnection(t *testing.T) {
+	host, _ := net.Pipe()
+	c := New(deaf{host}, nil)
+	if err := c.Call(ctx(t), "guest.info", strings.Repeat("x", proto.MaxFrame), nil); !errors.Is(err, proto.ErrFrameTooLarge) || errors.Is(err, ErrClosed) {
+		t.Errorf("a request over the limit: %v", err)
+	}
+	if err := c.Call(ctx(t), "guest.info", nil, nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("err = %v, want ErrClosed", err)
+	}
+	select {
+	case <-c.Done():
+	case <-ctx(t).Done():
+		t.Error("the connection is still up")
 	}
 }
 
