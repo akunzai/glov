@@ -28,10 +28,11 @@ const PipeName = `\\.\pipe\glov-broker`
 const (
 	Protocol    = 2
 	MinProtocol = 1
-	Revision    = 2
+	Revision    = 3
 )
 
-// WindowsProtocol is the first protocol whose vm.create makes Windows VMs.
+// WindowsProtocol is the first protocol whose vm.create makes Windows VMs,
+// with a display (DisplayPipe).
 const WindowsProtocol = 2
 
 // Methods. Every method but hello and id.new names a VM ID, which must be
@@ -141,3 +142,8 @@ const OwnerPrefix = "glov "
 // granting the VM's account, before vm.start; the broker names it in the
 // VM's document.
 func ConsolePipe(id string) string { return `\\.\pipe\glov-console-` + id }
+
+// DisplayPipe is the named pipe a Windows VM's worker process serves the
+// VM's screen and input on, over RDP. Only the VM's user can open it; glovd
+// checks that SYSTEM owns it, as it does every VM's.
+func DisplayPipe(id string) string { return `\\.\pipe\glov-display-` + id }

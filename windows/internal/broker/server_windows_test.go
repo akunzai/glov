@@ -135,7 +135,7 @@ func opens(string) (func(), error) { return func() {}, nil }
 func newServer(t *testing.T) (*Server, *fakeHCS) {
 	t.Helper()
 	h := &fakeHCS{}
-	return &Server{Owners: &Owners{Path: filepath.Join(t.TempDir(), "owners.json")}, HCS: h, Networks: &fakeNetworks{}, Version: "test", StopTimeout: 200 * time.Millisecond}, h
+	return &Server{Owners: &Owners{Path: filepath.Join(t.TempDir(), "owners.json")}, HCS: h, Networks: &fakeNetworks{}, Certificate: &DisplayCertificate{Host: &fakeCerts{host: longHost}}, Version: "test", StopTimeout: 200 * time.Millisecond}, h
 }
 
 // connect serves one connection from sid in session, returning a client
@@ -421,6 +421,9 @@ func TestAWindowsVMHasItsOwnersAdapterWhileItRuns(t *testing.T) {
 	vm := h.systems[id].vm.(hcs.WindowsVM)
 	if vm.User != alice || len(vm.Media) != 2 || vm.Adapter.EndpointID != "ep-"+id || !vm.KeepRunning {
 		t.Fatalf("VM = %+v", vm)
+	}
+	if vm.Display != `\\.\pipe\glov-display-`+id || s.Certificate.(*DisplayCertificate).Host.(*fakeCerts).made != 1 {
+		t.Errorf("display %q, certificate %+v", vm.Display, s.Certificate)
 	}
 	if err := call(t, a, MethodTerminate, IDParams{ID: id}, nil); err != nil {
 		t.Fatal(err)

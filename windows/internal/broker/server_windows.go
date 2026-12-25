@@ -68,7 +68,9 @@ type Server struct {
 	Owners   *Owners
 	HCS      Systems
 	Networks Networks
-	Version  string
+	// Certificate is what Windows VMs' displays need of the host.
+	Certificate interface{ Ensure() error }
+	Version     string
 	// StopTimeout is DefaultStopTimeout, shortened by tests.
 	StopTimeout time.Duration
 
@@ -439,6 +441,10 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 		Disk: p.Disk, Seed: p.Seed, Console: ConsolePipe(p.ID), KeepRunning: p.KeepRunning, SecureBoot: p.SecureBoot,
 	}
 	if p.OS == Windows {
+		if err := s.Certificate.Ensure(); err != nil {
+			release()
+			return fmt.Errorf("prepare the VM's display: %w", err)
+		}
 		adapter, err := s.Networks.Attach(p.ID, c.SID)
 		if err != nil {
 			release()
@@ -446,7 +452,7 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 		}
 		vm = hcs.WindowsVM{
 			Owner: owner, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
-			Disk: p.Disk, Media: p.Media, Adapter: adapter, KeepRunning: p.KeepRunning,
+			Disk: p.Disk, Media: p.Media, Adapter: adapter, Display: DisplayPipe(p.ID), KeepRunning: p.KeepRunning,
 		}
 	}
 	sys, err := s.HCS.Create(p.ID, vm)

@@ -63,8 +63,8 @@ func TestLinuxVMDocument(t *testing.T) {
 	if strings.Contains(string(b), `"1":`) {
 		t.Error("a seed disk without Seed")
 	}
-	if strings.Contains(string(b), `"NetworkAdapters"`) {
-		t.Error("a network adapter")
+	if strings.Contains(string(b), `"NetworkAdapters"`) || strings.Contains(string(b), `"VideoMonitor"`) {
+		t.Error("a network adapter or a screen")
 	}
 	if strings.Contains(string(b), `SecureBootTemplateId`) {
 		t.Error("a Secure Boot template without SecureBoot")
@@ -76,7 +76,7 @@ func TestLinuxVMDocument(t *testing.T) {
 }
 
 func TestWindowsVMDocument(t *testing.T) {
-	vm := WindowsVM{Owner: "o", User: "S-1-5-21-1-2-3-1001", CPUs: 6, MemoryMiB: 6144, Disk: `C:\d.vhdx`, KeepRunning: true,
+	vm := WindowsVM{Owner: "o", User: "S-1-5-21-1-2-3-1001", CPUs: 6, MemoryMiB: 6144, Disk: `C:\d.vhdx`, KeepRunning: true, Display: `\\.\pipe\d`,
 		Adapter: Adapter{ID: "nic", EndpointID: "ep", MacAddress: "00-15-5D-00-00-01"}}
 	doc := func(vm WindowsVM) string {
 		b, err := json.Marshal(vm.Document())
@@ -88,7 +88,8 @@ func TestWindowsVMDocument(t *testing.T) {
 	installed := doc(vm)
 	for _, want := range []string{`"StopOnReset":false`, `"ApplySecureBootTemplate":"Apply"`, `"SecureBootTemplateId":"` + MicrosoftWindowsTemplate + `"`,
 		`"DiskNumber":0`, `"NetworkAdapters":{"nic":{"EndpointId":"ep","MacAddress":"00-15-5D-00-00-01"}}`, `"ShouldTerminateOnLastHandleClosed":false`,
-		`"DefaultConnectSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"`} {
+		`"DefaultConnectSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"`,
+		`"ConnectionOptions":{"AccessSids":["S-1-5-21-1-2-3-1001"],"NamedPipe":"\\\\.\\pipe\\d"}`, `"Keyboard":{}`, `"Mouse":{}`} {
 		if !strings.Contains(installed, want) {
 			t.Errorf("document lacks %s:\n%s", want, installed)
 		}
