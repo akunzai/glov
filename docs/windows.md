@@ -78,7 +78,8 @@ glov exec win11 -- powershell -NoProfile -Command 'Set-ItemProperty HKLM:\SOFTWA
 
 A Windows VM has a virtio-gpu display: `glov view` fits the guest's screen to its window, and to the whole screen in
 full screen (View > Enter Full Screen, or ⌃⌘F). Each time the window settles at a new size the viewer asks the guest
-for a mode that size, through the Guest Service in the signed-in user's session. First `glovd` tells QEMU the window's
+for a mode that size, through the Guest Service in the signed-in user's session; a read-only viewer leaves the guest's
+screen as it is, and turning input on fits it. First `glovd` tells QEMU the window's
 size over QEMU's D-Bus display (`-display dbus,p2p=yes`, connected through QMP, no system bus), and the driver
 (viogpudo, from virtio-win) adds that size to its modes a moment later, so the guest's screen matches the window at any
 size. Widths are rounded down to a multiple of 8, which the driver draws without shearing. At every `vm start` the

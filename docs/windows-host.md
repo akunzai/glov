@@ -16,6 +16,8 @@ Guest Service protocol, for the features it has:
 - `glov vm screenshot` of a Windows VM, and the MCP tools that click, type and scroll in it
   ([Screen and input](#screen-and-input)).
 - `glov view`: a window onto a running Windows VM ([A window onto a VM](#a-window-onto-a-vm)).
+- `glov --remote <host> view|vm list|vm status|vm screenshot`: the VMs of another Mac or Windows PC, over SSH
+  ([Remote access](remote.md#a-windows-pc-at-either-end)). A Mac or PC reaches the VMs of this one the same way.
 - `glov mcp`, serving the matching MCP tools.
 
 It has no live snapshots: a snapshot holds the disk of a stopped VM, never its memory.
@@ -241,8 +243,7 @@ screen, so use `glov vm console` for it.
   these modes; an older one offers 1280x800 alone, which the window then scales. Run `glov host install-broker`
   elevated, then `glov vm stop` and `glov vm start` the VM. An existing VM still starts at 1280x800 after that, as it does
   each time, whatever size a window gave it before.
-- **Read-only** leaves the guest's screen as it is, too, and the window scales it; turning input on fits it. (On a Mac a
-  read-only window does resize the guest.)
+- **Read-only** leaves the guest's screen as it is, too, and the window scales it; turning input on fits it.
 
 An agent can work in the VM meanwhile: the coordinates it clicks at stay those of its own latest screenshot, not of the
 window's pictures. Its input and yours do not mix within one call, but take turns.
