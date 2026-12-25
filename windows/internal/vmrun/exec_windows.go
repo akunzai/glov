@@ -83,10 +83,10 @@ func (m *Manager) ExecKill(ctx context.Context, id, job string) error {
 }
 
 // GuestCall passes one of FileMethods or SyncMethods, or guest.stats for
-// vm.stats, or secrets.sync for a harness's tmpfs secrets, to the VM's Guest
-// Service.
+// vm.stats, or secrets.sync for a harness's tmpfs secrets, or display.set for
+// screen.fit, to the VM's Guest Service.
 func (m *Manager) GuestCall(ctx context.Context, id, method string, params, result any) error {
-	if !FileMethods[method] && !SyncMethods[method] && method != "guest.stats" && method != "secrets.sync" {
+	if !FileMethods[method] && !SyncMethods[method] && method != "guest.stats" && method != "secrets.sync" && method != "display.set" {
 		return errors.New("not a Guest Service method glovd passes on: " + method)
 	}
 	c, _, err := m.guest(id)

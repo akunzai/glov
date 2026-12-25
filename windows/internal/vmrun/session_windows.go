@@ -47,6 +47,7 @@ type session struct {
 	silent time.Time   // when the last answer came, while unresponsive
 	client *rpc.Client // while connected
 	conns  int         // connections established, for ConnectionID
+	ended  int         // those of them that ended
 	// onReady runs once each connection is ready.
 	onReady func()
 	// onNotify receives the notifications notify does not handle.
@@ -138,20 +139,13 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 		return
 	}
 	defer c.Close()
-	defer func() {
-		s.mu.Lock()
-		s.client = nil
-		s.mu.Unlock()
-	}()
+	defer s.end()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if !s.heartbeat(ctx, c) {
 		return
 	}
-	s.mu.Lock()
-	s.client = c
-	s.conns++
-	s.mu.Unlock()
+	s.begin(c)
 	if s.onReady != nil {
 		go s.onReady()
 	}
@@ -170,6 +164,28 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 			s.set("unresponsive", nil)
 		}
 	}
+}
+
+func (s *session) begin(c *rpc.Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.client = c
+	s.conns++
+}
+
+func (s *session) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client != nil {
+		s.client = nil
+		s.ended++
+	}
+}
+
+func (s *session) ends() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended
 }
 
 // notify handles the Guest Service's notifications.

@@ -18,11 +18,18 @@ type Shot struct {
 	// Size is the PNG's, and Frame the whole scaled screen's, which the
 	// coordinates of the input that follows are relative to.
 	Size, Frame image.Point
+	// Connection names the connection it was taken over.
+	Connection string
 }
 
+// maxPlain is how many pixels an uncompressed PNG has at most: 2560x1600,
+// Windows VMs' largest screen, which still fits in a frame of glovd's as Base64.
+const maxPlain = 2560 * 1600
+
 // shoot scales screen down to maxWidth, never up, and then cuts out region
-// (nil for all), given in pixels of the scaled screen.
-func shoot(screen *image.RGBA, maxWidth int, region *Rect) (Shot, error) {
+// (nil for all), given in pixels of the scaled screen. A plain picture is not
+// compressed, if it is not too large for that.
+func shoot(screen *image.RGBA, maxWidth int, region *Rect, plain bool) (Shot, error) {
 	if size := screen.Rect.Size(); size.X > maxWidth {
 		h := math.Round(float64(size.Y) * float64(maxWidth) / float64(size.X))
 		screen = shrink(screen, maxWidth, max(1, int(h)))
@@ -37,7 +44,11 @@ func shoot(screen *image.RGBA, maxWidth int, region *Rect) (Shot, error) {
 		cut = screen.SubImage(r)
 	}
 	var out bytes.Buffer
-	if err := png.Encode(&out, cut); err != nil {
+	var encoder png.Encoder
+	if size := cut.Bounds().Size(); plain && size.X*size.Y <= maxPlain {
+		encoder.CompressionLevel = png.NoCompression
+	}
+	if err := encoder.Encode(&out, cut); err != nil {
 		return Shot{}, err
 	}
 	return Shot{PNG: out.Bytes(), Size: cut.Bounds().Size(), Frame: frame}, nil

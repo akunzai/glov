@@ -217,6 +217,20 @@ func (d *Display) release() {
 // Screenshot takes a picture of the screen at most maxWidth wide (0 for
 // DefaultWidth), or of a region of it.
 func (d *Display) Screenshot(ctx context.Context, maxWidth int, region *Rect) (Shot, error) {
+	return d.ScreenshotFor(ctx, maxWidth, region, How{})
+}
+
+// How a screenshot is taken, for a program that shows every frame.
+type How struct {
+	// Plain leaves out compression, which takes most of the time.
+	Plain bool
+	// Aside keeps the coordinates of input without a frame (see InFrame) those of
+	// the screenshot before.
+	Aside bool
+}
+
+// ScreenshotFor is Screenshot, taken as how says.
+func (d *Display) ScreenshotFor(ctx context.Context, maxWidth int, region *Rect, how How) (Shot, error) {
 	if maxWidth < 0 {
 		return Shot{}, proto.Errorf(proto.CodeInvalidParams, "maxWidth must be positive")
 	}
@@ -224,9 +238,11 @@ func (d *Display) Screenshot(ctx context.Context, maxWidth int, region *Rect) (S
 		maxWidth = DefaultWidth
 	}
 	var screen *image.RGBA
+	var connection string
 	take := func(c *rdp.Client) (err error) {
 		ctx, cancel := context.WithTimeoutCause(ctx, paintTimeout, errors.New("the VM's display sent no picture in time"))
 		defer cancel()
+		connection = c.ID
 		screen, err = c.Frame(ctx)
 		return cause(ctx, err)
 	}
@@ -243,17 +259,43 @@ func (d *Display) Screenshot(ctx context.Context, maxWidth int, region *Rect) (S
 	if err != nil {
 		return Shot{}, fmt.Errorf("screenshot failed: %w", err)
 	}
-	shot, err := shoot(screen, maxWidth, region)
+	shot, err := shoot(screen, maxWidth, region, how.Plain)
 	if err != nil {
 		return Shot{}, err
 	}
-	d.mu.Lock()
-	d.frame = shot.Frame
-	d.mu.Unlock()
+	shot.Connection = connection
+	if !how.Aside {
+		d.mu.Lock()
+		d.frame = shot.Frame
+		d.mu.Unlock()
+	}
 	return shot, nil
 }
 
 var errDropped = errors.New("the connection to the VM's display ended")
+
+type (
+	checkKey struct{}
+	frameKey struct{}
+)
+
+// InFrame has the input calls made with the returned context take their
+// coordinates for pixels of a screenshot whose Frame was frame, instead of the
+// latest one's.
+func InFrame(ctx context.Context, frame image.Point) context.Context {
+	return context.WithValue(ctx, frameKey{}, frame)
+}
+
+// Check says whether input may go to a connection to the display, by its name,
+// whose screen has this size now.
+type Check func(connection string, size image.Point) error
+
+// Checked has the input calls made with the returned context ask check once
+// their turn has come, and again before each move and press. They fail with its
+// error if nothing was pressed yet.
+func Checked(ctx context.Context, check Check) context.Context {
+	return context.WithValue(ctx, checkKey{}, check)
+}
 
 // input runs f as the only one sending input.
 func (d *Display) input(ctx context.Context, f func(*pointer) error) error {
@@ -262,11 +304,22 @@ func (d *Display) input(ctx context.Context, f func(*pointer) error) error {
 	}
 	defer func() { <-d.inputting }()
 	return d.with(ctx, func(c *rdp.Client) error {
-		err := f(&pointer{ctx: ctx, d: d, c: c})
-		if err != nil && ctx.Err() == nil {
-			return fmt.Errorf("the input may have arrived in part, take a screenshot to see: %w", err)
+		p := &pointer{ctx: ctx, d: d, c: c}
+		p.frame, _ = ctx.Value(frameKey{}).(image.Point)
+		p.check, _ = ctx.Value(checkKey{}).(Check)
+		_, err := p.ready()
+		if err == nil {
+			err = f(p)
 		}
-		return err
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return err
+		case p.refused != nil && !p.pressed:
+			return p.refused
+		case p.refused != nil: // without its code, which says that nothing was sent
+			return fmt.Errorf("the input arrived in part: %v", err)
+		}
+		return fmt.Errorf("the input may have arrived in part, take a screenshot to see: %w", err)
 	})
 }
 
@@ -355,9 +408,24 @@ type pointer struct {
 	ctx context.Context
 	d   *Display
 	c   *rdp.Client
-	// frame is the screenshot the call's coordinates are of: the latest when
-	// it first moves, whatever others take meanwhile.
+	// frame is the screenshot the call's coordinates are of: InFrame's, or the
+	// latest when it first moves, whatever others take meanwhile.
 	frame image.Point
+	check Check // or nil
+	// refused is check's error, pressed whether a button was pressed before.
+	refused error
+	pressed bool
+}
+
+// ready waits until the display takes input, which it does not while the
+// screen changes its size, and returns the size, if check lets the call go on.
+func (p *pointer) ready() (image.Point, error) {
+	size, err := p.c.SizeNow(p.ctx)
+	if err == nil && p.check != nil {
+		p.refused = p.check(p.c.ID, size)
+		err = p.refused
+	}
+	return size, err
 }
 
 // move moves to pixel x, y of the latest screenshot, or of a default one if
@@ -375,7 +443,10 @@ func (p *pointer) move(x, y int) error {
 		}
 		p.frame = shot.Frame
 	}
-	size := p.c.Size()
+	size, err := p.ready()
+	if err != nil {
+		return err
+	}
 	return p.c.Move(p.ctx, image.Pt(onScreen(x, p.frame.X, size.X), onScreen(y, p.frame.Y, size.Y)))
 }
 
@@ -388,6 +459,10 @@ func onScreen(at, frame, screen int) int {
 
 // hold keeps button b pressed while f runs.
 func (p *pointer) hold(b rdp.Button, f func() error) error {
+	if _, err := p.ready(); err != nil {
+		return err
+	}
+	p.pressed = true
 	err := p.c.Press(p.ctx, b, true)
 	if err == nil {
 		err = f()

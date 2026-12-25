@@ -89,7 +89,8 @@ func TestWindowsVMDocument(t *testing.T) {
 	for _, want := range []string{`"StopOnReset":false`, `"ApplySecureBootTemplate":"Apply"`, `"SecureBootTemplateId":"` + MicrosoftWindowsTemplate + `"`,
 		`"DiskNumber":0`, `"NetworkAdapters":{"nic":{"EndpointId":"ep","MacAddress":"00-15-5D-00-00-01"}}`, `"ShouldTerminateOnLastHandleClosed":false`,
 		`"DefaultConnectSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)"`,
-		`"ConnectionOptions":{"AccessSids":["S-1-5-21-1-2-3-1001"],"NamedPipe":"\\\\.\\pipe\\d"}`, `"Keyboard":{}`, `"Mouse":{}`} {
+		`"ConnectionOptions":{"AccessSids":["S-1-5-21-1-2-3-1001"],"NamedPipe":"\\\\.\\pipe\\d"}`, `"Keyboard":{}`, `"Mouse":{}`,
+		`"HorizontalResolution":2560,"ResolutionType":2,"VerticalResolution":1600`} {
 		if !strings.Contains(installed, want) {
 			t.Errorf("document lacks %s:\n%s", want, installed)
 		}

@@ -47,15 +47,19 @@ type Server struct {
 
 	guest   *Guest
 	pressed map[int]bool              // buttons, as this connection has them
+	early   map[int]bool              // those pressed while no session ran, after the first
 	ready   atomic.Pointer[time.Time] // when input is no longer dropped; nil without a session
+	greeted atomic.Bool               // a session has run
 }
 
 // Guest is what outlives a connection: how often each pointer button is
 // pressed, by its flag. A display counts that over all connections, and does
-// not release what a connection leaves behind.
+// not release what a connection leaves behind. A button pressed between two
+// sessions of a connection and released in the next one is dead from then on.
 type Guest struct {
 	mu      sync.Mutex
 	presses map[int]int
+	dead    map[int]bool
 }
 
 // Pressed reports whether the guest sees any button down.
@@ -93,7 +97,7 @@ func Accept(conn net.Conn, guest *Guest, w, h int) (*Server, error) {
 	if guest == nil {
 		guest = &Guest{}
 	}
-	s := &Server{conn: conn, r: bufio.NewReader(conn), events: make(chan Event, 1024), guest: guest, pressed: map[int]bool{}}
+	s := &Server{conn: conn, r: bufio.NewReader(conn), events: make(chan Event, 1024), guest: guest, pressed: map[int]bool{}, early: map[int]bool{}}
 	if err := s.accept(w, h); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("rdptest: %w", err)
@@ -160,10 +164,13 @@ func (s *Server) DemandActive(w, h int) error {
 	return s.share(1, pack(uint32(0x103ea), uint16(4), uint16(len(general)+len(bitmap)+4), []byte("RDP\x00"), uint16(2), uint16(0), general, bitmap, uint32(0)))
 }
 
+// Stop drops input from now on, before Deactivate tells the client.
+func (s *Server) Stop() { s.ready.Store(nil) }
+
 // Deactivate stops the session until the next DemandActive; input is dropped
 // from now on, whether or not the client knows.
 func (s *Server) Deactivate() error {
-	s.ready.Store(nil)
+	s.Stop()
 	return s.share(6, nil)
 }
 
@@ -236,6 +243,7 @@ func (s *Server) receive() {
 				return
 			}
 			s.ready.Store(new(time.Now().Add(deaf)))
+			s.greeted.Store(true)
 		case 0x1c:
 			for e := body[4:]; len(e) >= 12; e = e[12:] {
 				if e := (Event{int(le.Uint16(e[4:])), int(le.Uint16(e[6:])), int(le.Uint16(e[8:])), int(le.Uint16(e[10:]))}); s.take(e) {
@@ -259,14 +267,22 @@ func (s *Server) take(e Event) bool {
 		return false
 	}
 	s.pressed[b] = down
-	if !ready {
-		return false
-	}
 	g := s.guest
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.presses == nil {
-		g.presses = map[int]int{}
+		g.presses, g.dead = map[int]int{}, map[int]bool{}
+	}
+	if !ready {
+		s.early[b] = down && s.greeted.Load()
+		return false
+	}
+	if !down && s.early[b] {
+		g.dead[b] = true
+	}
+	s.early[b] = false
+	if g.dead[b] {
+		return false
 	}
 	before := g.presses[b]
 	if down {

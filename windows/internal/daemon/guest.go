@@ -44,6 +44,7 @@ type guestCheck struct {
 // checked once per connection.
 func (d *Daemon) status(ctx context.Context, r store.Record) api.VMInfo {
 	info := d.info(r)
+	info.ScreenFits = r.OS == api.Windows && info.State == "running"
 	gs := info.GuestService
 	if gs == nil || gs.State != "ready" || gs.ConnectionID == nil {
 		return info

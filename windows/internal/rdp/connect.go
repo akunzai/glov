@@ -254,9 +254,12 @@ func (c *Client) activate(p []byte) error {
 		c.ptrMu.Lock()
 		c.ptr = image.Pt(w, h).Div(2)
 		c.ptrMu.Unlock()
-	}
-	if err == nil {
-		err = c.buttons(true) // before the font list, which starts the session
+		// Before the font list, which starts the session. Not again when the
+		// screen's size changed: on a connection the display knows already, the
+		// guest then took no more clicks until the VM was stopped.
+		if err == nil {
+			err = c.buttons(true)
+		}
 	}
 	if err != nil {
 		return err
@@ -272,8 +275,9 @@ func (c *Client) send(p []byte) error {
 		// The server would take what follows for the rest of this packet, or
 		// decrypt it with the wrong part of the key stream.
 		c.fail(fmt.Errorf("send to the display: %w", err))
+		return c.Err() // which may be an earlier failure, and why this one
 	}
-	return err
+	return nil
 }
 
 func (c *Client) sendMCS(p []byte) error { return c.send(append([]byte{2, 0xf0, 0x80}, p...)) }

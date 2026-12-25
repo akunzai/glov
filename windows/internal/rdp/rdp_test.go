@@ -232,17 +232,87 @@ func TestUpdateInFragments(t *testing.T) {
 }
 
 func TestScreenChangesItsSize(t *testing.T) {
-	c, s := connect(t, 64, 64)
-	must(t, s.Paint(image.Rect(0, 0, 64, 64), red))
-	until(t, c, 0, 0, red)
-	must(t, s.Deactivate())
-	must(t, s.DemandActive(128, 96))
-	must(t, s.Paint(image.Rect(0, 0, 128, 96), green))
-	if f := until(t, c, 0, 0, green); f.Rect.Max != image.Pt(128, 96) || c.Size() != f.Rect.Max {
-		t.Errorf("%v, Size %v", f.Rect, c.Size())
+	synctest.Test(t, func(t *testing.T) {
+		c, s := connect(t, 64, 64)
+		must(t, s.Paint(image.Rect(0, 0, 64, 64), red))
+		until(t, c, 0, 0, red)
+		time.Sleep(2 * time.Second) // no button is in doubt
+		must(t, s.Deactivate())
+		must(t, s.DemandActive(128, 96))
+		must(t, s.Paint(image.Rect(0, 0, 128, 96), green))
+		if f := until(t, c, 0, 0, green); f.Rect.Max != image.Pt(128, 96) || c.Size() != f.Rect.Max {
+			t.Errorf("%v, Size %v", f.Rect, c.Size())
+		}
+		must(t, c.Move(t.Context(), image.Pt(100, 90)))
+		if e := <-s.Events(); e != (rdptest.Event{Kind: 0x8001, Flags: 0x0800, X: 100, Y: 90}) {
+			t.Errorf("%+v", e)
+		}
+		for _, b := range []rdp.Button{rdp.Left, rdp.Right, rdp.Middle} {
+			for _, down := range []bool{true, false} {
+				must(t, c.Press(t.Context(), b, down))
+				if e := <-s.Events(); e.Flags&int(b) == 0 || e.Flags&0x8000 != 0 != down {
+					t.Errorf("%+v, want button %x, down %v", e, int(b), down)
+				}
+			}
+		}
+	})
+}
+
+// The client learns of a session's end after it released a button: the server
+// has it as released then, the guest as pressed.
+func TestAClickLostToAResizeIsMadeUpFor(t *testing.T) {
+	for name, down := range map[string]bool{"press": true, "release": false} {
+		t.Run(name, func(t *testing.T) {
+			var g rdptest.Guest
+			c, s := connectTo(t, &g, 64, 64)
+			if !down {
+				must(t, c.Press(t.Context(), rdp.Left, true))
+				<-s.Events()
+			}
+			s.Stop()
+			must(t, c.Press(t.Context(), rdp.Left, down))
+			must(t, s.Deactivate())
+			s.DemandActive(32, 32) // fails, if the client was quick
+			select {
+			case <-c.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatalf("the connection goes on; pressed: %v", g.Pressed())
+			}
+			c, s = connectTo(t, &g, 32, 32)
+			if g.Pressed() {
+				t.Error("still pressed")
+			}
+			for len(s.Events()) > 0 {
+				<-s.Events()
+			}
+			must(t, c.Press(t.Context(), rdp.Left, true))
+			if e := <-s.Events(); e.Flags != int(rdp.Left)|0x8000 {
+				t.Errorf("%+v", e)
+			}
+		})
 	}
-	must(t, c.Move(t.Context(), image.Pt(100, 90)))
-	if e := <-s.Events(); e != (rdptest.Event{Kind: 0x8001, Flags: 0x0800, X: 100, Y: 90}) {
+}
+
+// A drag goes on for longer than the client doubts its events.
+func TestAButtonHeldDuringAResizeIsReleased(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var g rdptest.Guest
+		c, s := connectTo(t, &g, 64, 64)
+		must(t, c.Press(t.Context(), rdp.Left, true))
+		<-s.Events()
+		time.Sleep(2 * time.Second)
+		must(t, s.Deactivate())
+		must(t, s.DemandActive(32, 32))
+		if e := <-s.Events(); e.Flags != int(rdp.Left) || g.Pressed() || c.Err() != nil {
+			t.Errorf("%+v, pressed %v, %v", e, g.Pressed(), c.Err())
+		}
+	})
+}
+
+func TestTheCornerADisplayIgnores(t *testing.T) {
+	c, s := connect(t, 64, 64)
+	must(t, c.Move(t.Context(), image.Point{}))
+	if e := <-s.Events(); e != (rdptest.Event{Kind: 0x8001, Flags: 0x0800, Y: 1}) {
 		t.Errorf("%+v", e)
 	}
 }
@@ -397,19 +467,22 @@ func TestAButtonLeftPressedIsReleasedByTheNextConnection(t *testing.T) {
 }
 
 func TestInputWaitsForANewSession(t *testing.T) {
-	c, s := connect(t, 64, 64)
-	must(t, s.Deactivate())
-	time.Sleep(20 * time.Millisecond)
-	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if err := c.Key(short, 1, true); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("without a session: %v", err)
-	}
-	must(t, s.DemandActive(32, 32))
-	must(t, c.Key(t.Context(), 1, true))
-	if e := <-s.Events(); e.Kind != 4 {
-		t.Errorf("%+v", e)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, s := connect(t, 64, 64)
+		time.Sleep(2 * time.Second) // no button is in doubt
+		must(t, s.Deactivate())
+		time.Sleep(20 * time.Millisecond)
+		short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if err := c.Key(short, 1, true); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("without a session: %v", err)
+		}
+		must(t, s.DemandActive(32, 32))
+		must(t, c.Key(t.Context(), 1, true))
+		if e := <-s.Events(); e.Kind != 4 {
+			t.Errorf("%+v", e)
+		}
+	})
 }
 
 func TestAServerThatStartsNoNewSessionIsGivenUp(t *testing.T) {
@@ -465,38 +538,41 @@ func TestAFailedSendEndsTheConnection(t *testing.T) {
 // A release that comes between two sessions is lost, so each session starts
 // with one.
 func TestWhatIsPressedIsReleasedInANewSession(t *testing.T) {
-	const a, del = rdp.Key(0x1e), rdp.Key(0x53) | rdp.Extended
-	var g rdptest.Guest
-	c, s := connectTo(t, &g, 64, 64, a, del)
-	released := func() {
-		t.Helper()
-		for _, want := range []rdptest.Event{{Kind: 4, Flags: 0xc000, X: 0x1e}, {Kind: 4, Flags: 0xc100, X: 0x53}} {
-			if e := <-s.Events(); e != want {
-				t.Errorf("%+v, want %+v", e, want)
+	synctest.Test(t, func(t *testing.T) {
+		const a, del = rdp.Key(0x1e), rdp.Key(0x53) | rdp.Extended
+		var g rdptest.Guest
+		c, s := connectTo(t, &g, 64, 64, a, del)
+		released := func() {
+			t.Helper()
+			for _, want := range []rdptest.Event{{Kind: 4, Flags: 0xc000, X: 0x1e}, {Kind: 4, Flags: 0xc100, X: 0x53}} {
+				if e := <-s.Events(); e != want {
+					t.Errorf("%+v, want %+v", e, want)
+				}
 			}
 		}
-	}
-	released()
-	must(t, c.Move(t.Context(), image.Pt(60, 60)))
-	must(t, c.Key(t.Context(), a, true))
-	must(t, c.Press(t.Context(), rdp.Left, true))
-	for range 3 {
-		<-s.Events()
-	}
-	must(t, s.Deactivate())
-	// The client may not know yet: these are lost, or wait for the session.
-	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	c.Key(short, a, false)
-	c.Press(short, rdp.Left, false)
-	if !g.Pressed() {
-		t.Fatal("the release was not lost")
-	}
-	must(t, s.DemandActive(32, 32))
-	released()
-	if e := <-s.Events(); e != (rdptest.Event{Kind: 0x8001, Flags: 0x1000, X: 31, Y: 31}) || g.Pressed() {
-		t.Errorf("%+v, still pressed: %v", e, g.Pressed())
-	}
+		released()
+		must(t, c.Move(t.Context(), image.Pt(60, 60)))
+		must(t, c.Key(t.Context(), a, true))
+		must(t, c.Press(t.Context(), rdp.Left, true))
+		for range 3 {
+			<-s.Events()
+		}
+		time.Sleep(2 * time.Second) // no button is in doubt
+		must(t, s.Deactivate())
+		// The client may not know yet: these are lost, or wait for the session.
+		short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		c.Key(short, a, false)
+		c.Press(short, rdp.Left, false)
+		if !g.Pressed() {
+			t.Fatal("the release was not lost")
+		}
+		must(t, s.DemandActive(32, 32))
+		released()
+		if e := <-s.Events(); e != (rdptest.Event{Kind: 0x8001, Flags: 0x1000, X: 31, Y: 31}) || g.Pressed() {
+			t.Errorf("%+v, still pressed: %v", e, g.Pressed())
+		}
+	})
 }
 
 func TestAScreenPaintedInPartThatKeepsMovingIsShown(t *testing.T) {

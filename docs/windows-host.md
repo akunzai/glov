@@ -15,9 +15,10 @@ Guest Service protocol, for the features it has:
 - `glov snapshot list|create|revert|delete`: named snapshots of a stopped VM's disk, with its egress settings.
 - `glov vm screenshot` of a Windows VM, and the MCP tools that click, type and scroll in it
   ([Screen and input](#screen-and-input)).
+- `glov view`: a window onto a running Windows VM ([A window onto a VM](#a-window-onto-a-vm)).
 - `glov mcp`, serving the matching MCP tools.
 
-It has no VM window, and no live snapshots: a snapshot holds the disk of a stopped VM, never its memory.
+It has no live snapshots: a snapshot holds the disk of a stopped VM, never its memory.
 `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
 
@@ -197,8 +198,8 @@ glov vm screenshot win11 -o screen.png        # --max-width N scales it down (de
 This works from the VM's first second, without the Guest Service: during Windows Setup, at the sign-in and lock screens,
 and with a UAC prompt on the secure desktop. No window opens and nothing needs elevation. Clicks, keys and scrolling go
 through the MCP tools `click`, `move`, `drag`, `type`, `key` and `scroll` ([MCP](install.md)), whose coordinates are
-pixels of the latest screenshot of that VM, whoever took it. The screen is 1280x800; what size the guest sets it to is
-what screenshots have, but glov does not resize it yet.
+pixels of the latest screenshot of that VM, whoever took it. A new VM's screen is 1280x800; screenshots show whatever
+size the guest sets it to, and an open `glov view` window sets it to its own.
 
 `type` and `key` press the keys of a US keyboard. Characters outside printable US-ASCII, newline and tab are refused
 before anything is typed, and a guest set to another keyboard layout or input method types what that makes of those
@@ -215,6 +216,36 @@ The VM's process serves the screen only when the PC has a certificate for it, wh
 feature on. Without one, glov-broker makes its own when a Windows VM starts (`glov VM display` under Personal in the
 computer's certificates, `certlm.msc`): self-signed, trusted by nothing, its private key not exportable. It is replaced
 before it expires and once the PC was renamed. The connection's safety is the pipe's access list, not this certificate.
+
+### A window onto a VM
+
+```powershell
+glov view win11                # --read-only forwards no input, --log-fps prints frame rate and timing
+```
+
+The window shows the VM's screen about 10 times a second and sends it your keyboard, pointer and wheel. It needs no
+elevation and is a plain client of `glovd`: closing it, or Ctrl+C in its terminal, leaves the VM running. A Linux VM has no
+screen, so use `glov vm console` for it.
+
+- **Keys.** While input is forwarded, Alt, F10 and Alt+F4 go to the guest; in read-only mode they work the window.
+  Shortcuts with the Windows key and Ctrl+Alt+Delete stay with this PC: Input > Send Ctrl+Alt+Delete sends the latter.
+  Only printable US-ASCII can be typed, and the guest needs a US keyboard layout ([above](#screen-and-input)); the
+  window turns your input method off for itself. A click or drag reaches the guest when you release the button.
+- **Full screen.** Ctrl+Alt+Enter, or View > Full Screen, enters it, and Ctrl+Alt+Enter leaves it.
+- **When the VM or `glovd` is away**, the last picture stays, dimmed, with the reason above it, and the window recovers by
+  itself. What you typed before or meanwhile is dropped, never sent to the VM that comes back. An open window does not
+  start `glovd`; the next `glov` command does.
+- **Screen size.** The guest takes the largest of its screen modes that fits in the window: 640x480, 800x600, 1024x768,
+  1152x864, 1280x720, 1280x800, 1280x1024, 1366x768, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080 or 2560x1600.
+  Black bars fill the rest. This needs somebody signed in to the guest, and a VM started by a glov-broker that offers
+  these modes; an older one offers 1280x800 alone, which the window then scales. Run `glov host install-broker`
+  elevated, then `glov vm stop` and `glov vm start` the VM. An existing VM still starts at 1280x800 after that, as it does
+  each time, whatever size a window gave it before.
+- **Read-only** leaves the guest's screen as it is, too, and the window scales it; turning input on fits it. (On a Mac a
+  read-only window does resize the guest.)
+
+An agent can work in the VM meanwhile: the coordinates it clicks at stay those of its own latest screenshot, not of the
+window's pictures. Its input and yours do not mix within one call, but take turns.
 
 ## Shares
 

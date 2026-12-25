@@ -4,7 +4,28 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/akunzai/glov/windows/internal/rpc"
 )
+
+func TestSessionEnds(t *testing.T) {
+	s := newSession(newJobs(), nil)
+	s.end() // a Guest Service that never answered
+	for i := range 2 {
+		s.begin(&rpc.Client{})
+		s.set("ready", &guestInfo{})
+		s.set("unresponsive", nil)
+		s.set("ready", nil)
+		if n := s.ends(); n != i {
+			t.Errorf("%d ended while the connection is up, want %d", n, i)
+		}
+		s.end()
+		s.end()
+		if n := s.ends(); n != i+1 {
+			t.Errorf("%d ended, want %d", n, i+1)
+		}
+	}
+}
 
 func TestSessionStatus(t *testing.T) {
 	s := newSession(newJobs(), nil)

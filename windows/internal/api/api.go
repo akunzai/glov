@@ -70,12 +70,14 @@ const (
 	// The screen, keyboard and pointer of a Windows VM, as the macOS glovd
 	// serves them. The input methods return Done.
 	MethodScreenshot = "screen.screenshot"
-	MethodClick      = "input.click"
-	MethodMove       = "input.move"
-	MethodDrag       = "input.drag"
-	MethodType       = "input.type"
-	MethodKey        = "input.key"
-	MethodScroll     = "input.scroll"
+	// MethodScreenFit has the guest's screen follow a viewer's window.
+	MethodScreenFit = "screen.fit"
+	MethodClick     = "input.click"
+	MethodMove      = "input.move"
+	MethodDrag      = "input.drag"
+	MethodType      = "input.type"
+	MethodKey       = "input.key"
+	MethodScroll    = "input.scroll"
 	// Guest commands: glov exec starts a job and reads its output until it
 	// exits; glov cp moves file contents with GuestCall's file methods,
 	// reading and writing host files itself, as the user.
@@ -130,6 +132,10 @@ const (
 // open VM hold tmpfs secrets as real values, until the call is repeated
 // with AllowPlainSecrets.
 const CodePlainSecrets = -32002
+
+// CodeStaleInput is an input method's refusal of input meant for a connection
+// that is no longer the VM's (Screenshot.ConnectionID): nothing of it was sent.
+const CodeStaleInput = -32003
 
 // NotifyProgress is a notification glovd sends while a request runs
 // long (vm.create downloading and converting the image); params are Progress.
@@ -392,6 +398,12 @@ type ScreenshotParams struct {
 	MaxWidth *int `json:"maxWidth,omitzero"`
 	// Region cuts out a part, in pixels of the scaled screen.
 	Region *Region `json:"region,omitzero"`
+	// Plain asks for a PNG without compression, for a viewer on this PC: it is
+	// larger, and ready much sooner.
+	Plain bool `json:"plain,omitzero"`
+	// Aside is for a caller whose input names its frame: input that names none
+	// goes on to refer to the screenshot before.
+	Aside bool `json:"aside,omitzero"`
 }
 
 // Region is a part of a screenshot.
@@ -411,6 +423,26 @@ type Screenshot struct {
 	Height      int    `json:"height"`
 	FrameWidth  int    `json:"frameWidth"`
 	FrameHeight int    `json:"frameHeight"`
+	// ConnectionID names glovd's connection to the screen and the boot behind
+	// it: it is another once glovd, the VM or its Guest Service restarted, or
+	// glovd had to connect to the screen again. Input that names one no longer the VM's is
+	// refused with CodeStaleInput; input that names none is always taken.
+	ConnectionID string `json:"connectionID,omitzero"`
+}
+
+// ScreenFitParams are screen.fit's: the size in pixels a viewer would like
+// the guest's screen to be. Its result, a ScreenSize, is the mode the guest
+// switched to: that size if it has it, else the largest that fits.
+type ScreenFitParams struct {
+	VM     string `json:"vm"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+// ScreenSize is a screen's size in pixels.
+type ScreenSize struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
 }
 
 // Done is the result of a method with nothing to tell.
@@ -427,6 +459,14 @@ type ClickParams struct {
 	Button string `json:"button,omitzero"`
 	// Count is 1 by default.
 	Count *int `json:"count,omitzero"`
+	// FrameWidth and FrameHeight are Screenshot's, of the one the coordinates
+	// are of; without them that is the latest one taken without Aside. With
+	// ConnectionID they have to be the screen's own size, unscaled: input for a
+	// screen that has another size by now is refused with CodeStaleInput.
+	FrameWidth  int `json:"frameWidth,omitzero"`
+	FrameHeight int `json:"frameHeight,omitzero"`
+	// ConnectionID is Screenshot's.
+	ConnectionID string `json:"connectionID,omitzero"`
 }
 
 // DragParams are input.drag's.
@@ -437,18 +477,30 @@ type DragParams struct {
 	ToX    int    `json:"toX"`
 	ToY    int    `json:"toY"`
 	Button string `json:"button,omitzero"`
+	// FrameWidth and FrameHeight are Screenshot's, of the one the coordinates
+	// are of; without them that is the latest one taken without Aside. With
+	// ConnectionID they have to be the screen's own size, unscaled: input for a
+	// screen that has another size by now is refused with CodeStaleInput.
+	FrameWidth  int `json:"frameWidth,omitzero"`
+	FrameHeight int `json:"frameHeight,omitzero"`
+	// ConnectionID is Screenshot's.
+	ConnectionID string `json:"connectionID,omitzero"`
 }
 
 // TypeParams are input.type's: printable US-ASCII, newlines and tabs.
 type TypeParams struct {
 	VM   string `json:"vm"`
 	Text string `json:"text"`
+	// ConnectionID is Screenshot's.
+	ConnectionID string `json:"connectionID,omitzero"`
 }
 
 // KeyParams are input.key's: a key or a chord joined with +.
 type KeyParams struct {
 	VM  string `json:"vm"`
 	Key string `json:"key"`
+	// ConnectionID is Screenshot's.
+	ConnectionID string `json:"connectionID,omitzero"`
 }
 
 // ScrollParams are input.scroll's: notches to the right and down at X, Y.
@@ -458,6 +510,14 @@ type ScrollParams struct {
 	Y  int    `json:"y"`
 	DX int    `json:"dx,omitzero"`
 	DY int    `json:"dy,omitzero"`
+	// FrameWidth and FrameHeight are Screenshot's, of the one the coordinates
+	// are of; without them that is the latest one taken without Aside. With
+	// ConnectionID they have to be the screen's own size, unscaled: input for a
+	// screen that has another size by now is refused with CodeStaleInput.
+	FrameWidth  int `json:"frameWidth,omitzero"`
+	FrameHeight int `json:"frameHeight,omitzero"`
+	// ConnectionID is Screenshot's.
+	ConnectionID string `json:"connectionID,omitzero"`
 }
 
 // ExecKillParams are exec.kill's.
@@ -530,6 +590,8 @@ type VMInfo struct {
 	Disk int `json:"disk,omitzero"`
 	// Project: the VM is a project's (glov claude).
 	Project *Project `json:"project,omitempty"`
+	// ScreenFits: screen.fit can resize the VM's screen now (vm.status only).
+	ScreenFits bool `json:"screenFits,omitzero"`
 	// Only while the VM runs.
 	GuestService *GuestService `json:"guestService,omitempty"`
 }

@@ -108,6 +108,9 @@ func run(cmd command) error {
 		defer stop()
 		return runMCP(ctx)
 	}
+	if cmd.name == "view" {
+		return runView(cmd)
+	}
 	if cmd.name == "ssh-relay" {
 		return runSSHRelay(context.Background(), cmd.vm)
 	}

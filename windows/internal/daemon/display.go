@@ -9,6 +9,7 @@ import (
 	"image"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -26,36 +27,40 @@ func (d *Daemon) displayMethods(ctx context.Context, caller string, s *proto.Ser
 		if p.MaxWidth != nil {
 			width = *p.MaxWidth
 		}
-		err = d.onDisplay(caller, p.VM, func(v *display.Display) error {
-			shot, err := v.Screenshot(ctx, width, (*display.Rect)(p.Region))
-			res = api.Screenshot{PNG: shot.PNG, Width: shot.Size.X, Height: shot.Size.Y, FrameWidth: shot.Frame.X, FrameHeight: shot.Frame.Y}
+		err = d.onDisplay(caller, p.VM, func(r store.Record, v *display.Display) error {
+			// Read first: input for a boot that ends meanwhile is refused.
+			boot := d.boot(r)
+			shot, err := v.ScreenshotFor(ctx, width, (*display.Rect)(p.Region), display.How{Plain: p.Plain, Aside: p.Aside})
+			res = api.Screenshot{PNG: shot.PNG, Width: shot.Size.X, Height: shot.Size.Y, FrameWidth: shot.Frame.X, FrameHeight: shot.Frame.Y,
+				ConnectionID: connectionID(shot.Connection, boot)}
 			return err
 		})
 		return res, err
 	})
+	handleDisplay(s, api.MethodScreenFit, func(p api.ScreenFitParams) (api.ScreenSize, error) { return d.screenFit(ctx, caller, p) })
 	handleDisplay(s, api.MethodClick, func(p api.ClickParams) (api.Done, error) {
 		count := 1
 		if p.Count != nil {
 			count = *p.Count
 		}
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error { return v.Click(ctx, p.X, p.Y, p.Button, count) })
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Pt(p.FrameWidth, p.FrameHeight), func(ctx context.Context, v *display.Display) error { return v.Click(ctx, p.X, p.Y, p.Button, count) })
 	})
 	handleDisplay(s, api.MethodMove, func(p api.ClickParams) (api.Done, error) {
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error { return v.Move(ctx, p.X, p.Y) })
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Pt(p.FrameWidth, p.FrameHeight), func(ctx context.Context, v *display.Display) error { return v.Move(ctx, p.X, p.Y) })
 	})
 	handleDisplay(s, api.MethodDrag, func(p api.DragParams) (api.Done, error) {
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error {
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Pt(p.FrameWidth, p.FrameHeight), func(ctx context.Context, v *display.Display) error {
 			return v.Drag(ctx, image.Pt(p.FromX, p.FromY), image.Pt(p.ToX, p.ToY), p.Button)
 		})
 	})
 	handleDisplay(s, api.MethodType, func(p api.TypeParams) (api.Done, error) {
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error { return v.Type(ctx, p.Text) })
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Point{}, func(ctx context.Context, v *display.Display) error { return v.Type(ctx, p.Text) })
 	})
 	handleDisplay(s, api.MethodKey, func(p api.KeyParams) (api.Done, error) {
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error { return v.Key(ctx, p.Key) })
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Point{}, func(ctx context.Context, v *display.Display) error { return v.Key(ctx, p.Key) })
 	})
 	handleDisplay(s, api.MethodScroll, func(p api.ScrollParams) (api.Done, error) {
-		return api.Done{OK: true}, d.onDisplay(caller, p.VM, func(v *display.Display) error { return v.Scroll(ctx, p.X, p.Y, p.DX, p.DY) })
+		return api.Done{OK: true}, d.onInput(ctx, caller, p.VM, p.ConnectionID, image.Pt(p.FrameWidth, p.FrameHeight), func(ctx context.Context, v *display.Display) error { return v.Scroll(ctx, p.X, p.Y, p.DX, p.DY) })
 	})
 }
 
@@ -107,20 +112,82 @@ func required(raw jsontext.Value, t reflect.Type) error {
 	return nil
 }
 
-// onDisplay calls f with the display of caller's VM ref, which has to run and
-// to run Windows, and words what goes wrong.
-func (d *Daemon) onDisplay(caller, ref string, f func(*display.Display) error) error {
+// runningScreen is caller's VM ref, which has to run and to run Windows.
+func (d *Daemon) runningScreen(caller, ref string) (store.Record, error) {
 	r, err := d.load(caller, ref)
+	if err != nil {
+		return r, err
+	}
+	if r.OS != api.Windows {
+		return r, proto.Errorf(proto.CodeInvalidParams, "VM %s runs Linux and has no screen: see its console with glov vm console %s, and run commands with glov exec", r.Name, r.Name)
+	}
+	if !d.VMs.Running(r.ID) {
+		return r, guestErr(r, vmrun.ErrNotRunning)
+	}
+	return r, nil
+}
+
+// onDisplay calls f with the display of caller's VM ref and words what goes
+// wrong.
+func (d *Daemon) onDisplay(caller, ref string, f func(store.Record, *display.Display) error) error {
+	r, err := d.runningScreen(caller, ref)
 	if err != nil {
 		return err
 	}
-	if r.OS != api.Windows {
-		return proto.Errorf(proto.CodeInvalidParams, "VM %s runs Linux and has no screen: see its console with glov vm console %s, and run commands with glov exec", r.Name, r.Name)
+	return displayErr(r, f(r, d.displays.Of(r.ID, func(ctx context.Context) (net.Conn, error) { return d.VMs.DialDisplay(ctx, r.ID) })))
+}
+
+// onInput is onDisplay for input meant for the connection id (see
+// api.Screenshot), or for any if id is empty, at pixels of a frame of that
+// size, or of the latest if it is empty.
+func (d *Daemon) onInput(ctx context.Context, caller, ref, id string, frame image.Point, f func(context.Context, *display.Display) error) error {
+	framed := frame.X > 0 && frame.Y > 0
+	return d.onDisplay(caller, ref, func(r store.Record, v *display.Display) error {
+		if framed {
+			ctx = display.InFrame(ctx, frame)
+		}
+		if id != "" {
+			ctx = display.Checked(ctx, func(connection string, size image.Point) error {
+				if connectionID(connection, d.boot(r)) != id {
+					return proto.Errorf(api.CodeStaleInput, "VM %s or its display restarted since that screenshot: the input was not sent", r.Name)
+				}
+				if framed && frame != size {
+					return proto.Errorf(api.CodeStaleInput, "the screen of VM %s is no longer %dx%d but %dx%d: the input was not sent", r.Name, frame.X, frame.Y, size.X, size.Y)
+				}
+				return nil
+			})
+		}
+		return f(ctx, v)
+	})
+}
+
+// boot tells a guest that restarted by itself from before: that ends its
+// Guest Service's connection, but not the one to the display. A restart before
+// the Guest Service first answered goes unnoticed.
+func (d *Daemon) boot(r store.Record) string { return strconv.Itoa(d.VMs.GuestEnds(r.ID)) }
+
+func connectionID(display, boot string) string { return display + "/" + boot }
+
+// screenFit has the guest switch to the largest of its screen modes that fits
+// the size asked for.
+func (d *Daemon) screenFit(ctx context.Context, caller string, p api.ScreenFitParams) (size api.ScreenSize, err error) {
+	r, err := d.runningScreen(caller, p.VM)
+	if err != nil {
+		return size, err
 	}
-	if !d.VMs.Running(r.ID) {
-		return guestErr(r, vmrun.ErrNotRunning)
+	if err := installed(r); err != nil {
+		return size, err
 	}
-	return displayErr(r, f(d.displays.Of(r.ID, func(ctx context.Context) (net.Conn, error) { return d.VMs.DialDisplay(ctx, r.ID) })))
+	// The sides the Guest Service's display.set takes.
+	const smallest, largest = 320, 8192
+	if p.Width < smallest || p.Height < smallest {
+		return size, proto.Errorf(proto.CodeInvalidParams, "width and height: each at least %d", smallest)
+	}
+	want := api.ScreenSize{Width: min(p.Width, largest), Height: min(p.Height, largest)}
+	if err := d.VMs.GuestCall(ctx, r.ID, "display.set", want, &size); err != nil {
+		return size, guestErr(r, tooOld(r, "resizing the screen", err))
+	}
+	return size, nil
 }
 
 func displayErr(r store.Record, err error) error {

@@ -80,6 +80,8 @@ var parseCases = map[string]command{
 	"share sync dev proj/src --verify":                        {name: "share sync", vm: "dev", ref: "proj/src", verify: true},
 	"share status dev":                                        {name: "share status", vm: "dev"},
 	"share status -w dev proj":                                {name: "share status", vm: "dev", share: share.Share{Name: "proj"}, watch: true},
+	"view win":                                                {name: "view", vm: "win"},
+	"view --read-only win --log-fps":                          {name: "view", vm: "win", readOnly: true, logFPS: true},
 	"vm console dev":                                          {name: "vm console", vm: "dev"},
 	"vm console -f dev":                                       {name: "vm console", vm: "dev", watch: true},
 	"vm screenshot win -o a.png":                              {name: "vm screenshot", vm: "win", output: "a.png"},
