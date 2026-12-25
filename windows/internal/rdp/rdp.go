@@ -32,7 +32,15 @@ const (
 	// sessionTimeout bounds waiting for a session, of which the server may
 	// end one and never start the next.
 	sessionTimeout = 10 * time.Second
+	// buttonDoubt is how long after a button event a session's end may mean
+	// that the event was lost: the client learns of the end only once it has read
+	// what the server sent before. firstDoubt is that for what a new connection
+	// releases, shorter since a screen often changes its size right then.
+	buttonDoubt = time.Second
+	firstDoubt  = 300 * time.Millisecond
 )
+
+var errButtonLost = errors.New("the screen changed its size right after a button event, which may have been lost")
 
 // Client is one connection to a display. Its methods may run concurrently.
 type Client struct {
@@ -57,7 +65,10 @@ type Client struct {
 	active  chan struct{} // closed while the server takes input
 	ready   *time.Timer   // releases everything, then closes active
 	greeted bool          // of the read loop: the first session has started
+	settled bool          // everything was released once
 	info    uint32        // the server's last error info
+	held    Button        // the buttons pressed on this connection
+	doubt   time.Time     // until then, a session's end fails the connection
 	err     error
 	done    chan struct{}
 }
@@ -152,17 +163,25 @@ func (c *Client) started() {
 	})
 }
 
-// stopped holds input back until started is called again.
-func (c *Client) stopped() {
+// stopped holds input back until started is called again. It fails after a
+// button event that may have been lost: the server then has the button as this
+// connection left it, ignores another release, and the guest goes on seeing it
+// pressed. Only a new connection can let go of it (see buttons). A key's release
+// is taken however often it is sent, so releaseAll makes up for a lost one.
+func (c *Client) stopped() error {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	if time.Now().Before(c.doubt) {
+		return errButtonLost
+	}
 	if c.ready == nil {
-		return
+		return nil
 	}
 	if !c.ready.Stop() {
 		c.active = make(chan struct{})
 	}
 	c.ready = nil
+	return nil
 }
 
 func (c *Client) releaseAll() error {
@@ -171,6 +190,14 @@ func (c *Client) releaseAll() error {
 			return err
 		}
 	}
+	c.stateMu.Lock()
+	if c.held != 0 {
+		c.held, c.doubt = 0, time.Now().Add(buttonDoubt)
+	} else if !c.settled {
+		c.doubt = time.Now().Add(firstDoubt)
+	}
+	c.settled = true
+	c.stateMu.Unlock()
 	return c.buttons(false)
 }
 
@@ -256,6 +283,9 @@ const (
 
 // Move moves the pointer to pixel p of the screen.
 func (c *Client) Move(ctx context.Context, p image.Point) error {
+	if p == (image.Point{}) {
+		p.Y = 1 // a VM's display leaves the pointer where it is for 0, 0
+	}
 	c.ptrMu.Lock()
 	c.ptr = p
 	c.ptrMu.Unlock()
@@ -268,7 +298,34 @@ func (c *Client) Press(ctx context.Context, b Button, down bool) error {
 	if down {
 		flags |= mouseDown
 	}
-	return c.mouse(ctx, flags)
+	for {
+		if err := c.awaitActive(ctx); err != nil {
+			return err
+		}
+		if c.pressing(b, down) {
+			break
+		}
+	}
+	p := c.pointer()
+	return c.sendInput(eventMouse, flags, p.X, p.Y)
+}
+
+// pressing records a button event about to be sent, unless the session has
+// stopped: so stopped sees every one sent before it.
+func (c *Client) pressing(b Button, down bool) bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	select {
+	case <-c.active:
+	default:
+		return false
+	}
+	c.held &^= b
+	if down {
+		c.held |= b
+	}
+	c.doubt = time.Now().Add(buttonDoubt)
+	return true
 }
 
 // Wheel turns the wheel by one notch: down or up, or with horizontal right
@@ -316,11 +373,7 @@ func (c *Client) sendKey(k Key, down bool) error {
 }
 
 func (c *Client) sendInput(kind int, params ...int) error {
-	err := c.sendData(dataInput, *new(writer).le16(1, 0).le32(0).le16(kind).le16(params...))
-	if err != nil {
-		return fmt.Errorf("send to the display: %w", err)
-	}
-	return nil
+	return c.sendData(dataInput, *new(writer).le16(1, 0).le32(0).le16(kind).le16(params...))
 }
 
 // receive handles what the server sends until the connection fails.
@@ -526,7 +579,7 @@ func (c *Client) shareMessages(p []byte) error {
 		case shareDemandActive:
 			err = c.activate(body)
 		case shareDeactivate:
-			c.stopped() // the screen's size changes: shareDemandActive follows
+			err = c.stopped() // the screen's size changes: shareDemandActive follows
 		case shareData:
 			err = c.dataMessage(body)
 		}
