@@ -1,20 +1,21 @@
 # Windows host
 
-The Windows edition of glov runs Linux VMs on a Windows PC, through the Host Compute Service that WSL 2 and
+The Windows edition of glov runs Linux and Windows 11 VMs on a Windows PC, through the Host Compute Service that WSL 2 and
 Windows containers also use. It is a separate Go implementation (`windows/`) of the same `glov` commands, MCP tools and
 Guest Service protocol, for the features it has:
 
 - Linux VMs: Ubuntu 26.04 LTS (the default) or Debian 13, from the distros' x86_64 cloud images.
+- [Windows 11 VMs](#windows-vms): Professional or Home, installed unattended from Microsoft's own media.
 - `glov exec`, `glov cp`, `glov ssh`, `glov vm console`, and [shares](#shares): `glov share sync` copies a host
   folder into the guest, and a live share keeps the two in step both ways (no mount in either case).
-- Every VM is isolated: no network adapter, its only way out an egress allowlist proxy in `glovd` (`--egress open`
+- Every Linux VM is isolated: no network adapter, its only way out an egress allowlist proxy in `glovd` (`--egress open`
   for any public host); for coding-agent harnesses, model-API keys kept on the host and a template that
   `glov vm reset` returns each task to.
 - `glov claude`, `codex` and `agy` on a project, which reaches its VM [through git](isolated-harness-vms.md#on-a-windows-host).
 - `glov snapshot list|create|revert|delete`: named snapshots of a stopped VM's disk, with its egress settings.
 - `glov mcp`, serving the matching MCP tools.
 
-It has no Windows guests, no VM window or screenshots, and no live snapshots: a snapshot holds the disk of a
+It has no VM window or screenshots, and no live snapshots: a snapshot holds the disk of a
 stopped VM, never its memory. `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later
 one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
@@ -28,12 +29,13 @@ snapshot's egress settings without giving back hosts, private hosts or MCP edits
   work.
 - An administrator account, once, to install glov-broker. Everything else, `glov host install` included, runs from a
   normal, non-elevated shell.
-- Disk space: about 2 GiB in the cache for Ubuntu and 1 GiB for Debian, and each VM's disk
-  grows to what its guest writes.
+- Disk space: about 2 GiB in the cache for Ubuntu, 1 GiB for Debian and 10 GiB for Windows 11, and each VM's disk
+  grows to what its guest writes (a Windows guest starts at about 18 GiB).
+- For Windows VMs, a Windows licence for each: glov installs without one and does not activate it.
 
 ## Install a release
 
-Each release has a Windows x64 archive with `glov.exe`, `glovd.exe`, `glov-broker.exe` and the Linux Guest Service,
+Each release has a Windows x64 archive with `glov.exe`, `glovd.exe`, `glov-broker.exe` and the Guest Services,
 and its SHA-256 file. Download and unpack it in a normal PowerShell:
 
 ```powershell
@@ -86,8 +88,9 @@ needs, `glov-broker.exe` included, so the installed `glov host install-broker` w
 glov runs in two parts:
 
 - **glov-broker**, a Windows service running as SYSTEM, makes the Host Compute Service calls a user cannot: it
-  creates, starts and stops the VMs. It builds each VM from a narrow request (CPUs, memory, disk paths), opens those
-  disks as the caller, refuses one under a link or junction or owned by someone else, and ties each VM to the user
+  creates, starts and stops the VMs, and makes the [networks](networking.md#windows-vms-on-a-windows-host) Windows VMs
+  are on. It builds each VM from a narrow request (CPUs, memory, disk and install media paths), opens those
+  files as the caller, refuses one under a link or junction or owned by someone else, and ties each VM to the user
   who made it, so no other user sees or drives it. `glov host install-broker` copies it to
   `%ProgramFiles%\glov\broker` and starts it; it also removes the `glovd` service that earlier builds installed,
   leaving that service's data in `%ProgramData%\glov`. `glov host uninstall-broker` removes it once no VM runs.
@@ -96,12 +99,12 @@ glov runs in two parts:
   now; `glov` also starts it when it is not running. It keeps your VMs, secrets and egress proxies in your glov home,
   `%LOCALAPPDATA%\glov` (`GLOV_HOME`, set as a user environment variable, moves it).
 
-On an upgrade VMs keep running, but every connection a VM has open through the egress
-proxy breaks while `glovd` restarts, so let downloads, pushes and harness turns in the VMs finish first. After an
-upgrade, `glov vm status <vm>` ends in `update available` until
-`glov vm guest update <vm>` installs the new Guest Service ([Updates](operations.md#update-the-guest-service)).
-`glov host install --cache D:\glov-cache` keeps the image cache elsewhere, and `glov host uninstall` removes your
-`glovd`, keeping VMs and data. `glov` names `glov host install-broker` when glov-broker is missing or too old for it.
+On an upgrade VMs keep running, but every connection a VM has open through the egress proxy breaks while `glovd`
+restarts, so let downloads, pushes and harness turns in the VMs finish first. After an upgrade, `glov vm status <vm>`
+ends in `update available` until `glov vm guest update <vm>` installs the new Guest Service
+([Updates](operations.md#update-the-guest-service)). `glov host install --cache D:\glov-cache` keeps the image cache
+elsewhere (Windows' media stay in the glov home), and `glov host uninstall` removes your `glovd`, keeping VMs and data.
+`glov` names `glov host install-broker` when glov-broker is missing or too old for it.
 
 Signing out of Windows ends `glovd`, and glov-broker shuts your VMs down unless you are still signed in to another
 session (a disconnected Remote Desktop one counts), where `glov` starts `glovd` again. Windows shutting down stops
@@ -125,7 +128,7 @@ For development, build the same files from a clone and install them the same way
 
 ```powershell
 mise trust; mise install
-mise run windows:build                        # glov.exe, glovd.exe, glov-broker.exe and the Linux Guest Service in .build\windows
+mise run windows:build                        # glov.exe, glovd.exe, glov-broker.exe and the Guest Services in .build\windows
 # once, in an elevated shell:
 .build\windows\glov.exe host install-broker   # or: mise run windows:install-broker
 # then, in a normal shell:
@@ -146,18 +149,55 @@ claude mcp add glov -- glov mcp           # or point any MCP client at `glov mcp
 `--no-start` leaves the new VM stopped. `glov help` lists the command groups and common commands; `glov help <group>` lists a group's commands and
 `glov help <group> <command>` shows one command's options, as does `--help` after it. `glov guide` prints the agent skill, which covers the Windows edition's pitfalls.
 
+## Windows VMs
+
+```powershell
+glov vm create win11 --os windows             # downloads the media once, installs Windows and waits until it is ready
+glov exec win11 -- pwsh -NoProfile -Command '$PSVersionTable.PSVersion'
+glov exec win11 --as user -- cmd.exe /c whoami
+```
+
+`vm create --os windows` installs Windows 11 x64 unattended: an empty dynamic disk of 200G, 6 vCPUs and 12G of memory
+(`--disk-size`, `--cpus`, `--memory`; at least 64G, 2 and 4G), from the media of `--language` and `--edition` (default
+en-US Professional; also `Core`, and the languages of Microsoft's catalog, such as `--language zh-TW`). The time zone is
+the PC's, or `--time-zone "Taipei Standard Time"` (`tzutil /l` lists the IDs). Setup signs in an Administrators account
+`glov` with a random password that never expires, kept in `vms\<vm>\secrets\`, and installs the Guest Service and
+PowerShell 7. The command prints each phase and returns when Windows is ready, about ten minutes after the download;
+`--no-start` leaves the installed VM stopped. An install that fails, is interrupted (Ctrl+C, `glovd` ending) or is not
+done within 60 minutes is not resumed: `glov vm status` says `install-failed` with the reason, `vm start` refuses the
+VM, and `glov vm delete` makes room to create it again.
+
+The first Windows VM downloads about 5 GB: Windows' own media, which `glovd` finds in Microsoft's Media Creation Tool
+catalog and checks against the SHA-1 there, the PowerShell 7 installer from its GitHub release, and wimlib from
+wimlib.net, which unpacks the media; the last two are pinned by SHA-256. They stay in `cache\windows\`, with a
+bootable image per edition, for the next VM. Nothing removes them: delete that folder to get the space back.
+
+What differs from a Linux VM:
+
+- It is not isolated: it has a network adapter behind NAT and reaches the internet directly, and your LAN
+  ([Networking](networking.md#windows-vms-on-a-windows-host)). `glov egress`, `secret grant`, `vm trust`, coding agents,
+  `vm reset` and live shares refuse it.
+- `glov ssh` and `vm console` refuse it too; use `glov exec`.
+- A share is copied to `C:\mnt\<drive>\<path>`: `C:\src\proj` becomes `C:\mnt\c\src\proj` in the guest.
+- `vm configure --disk-size` grows the disk but not C:. Extend it in the guest; the recovery partition behind C: is in
+  the way and has to be removed or moved first.
+- It boots with Secure Boot and no TPM, so Setup's TPM check is skipped, and BitLocker has no TPM to keep its key in.
+- It needs a glov-broker that knows Windows VMs. An older one keeps running your Linux VMs, and `vm create` names
+  `glov host install-broker` before it downloads anything.
+
 ## Shares
 
 The guest never mounts a host folder. `glov share add <vm> <name> <folder>` names one, which the guest sees at
-`/mnt/<drive>/<path>` in its own file system, and one of two ways copies it there:
+`/mnt/<drive>/<path>` (a Windows guest at `C:\mnt\<drive>\<path>`) in its own file system, and one of two ways copies it
+there:
 
 - `glov share sync <vm> <name>` mirrors the host folder into the guest once: changed files are written, and files the
   host lacks are deleted. Run it again after host edits.
-- `glov share add <vm> <name> <folder> --live` keeps the folder and the guest's copy in step both ways while the VM
-  runs. A background `glov share agent` started by `share add`, `vm start` and `share sync` copies each change within
-  a fraction of a second, and runs a full comparison at its start and every few minutes. A file changed on both sides
-  since they last matched keeps the newer one; the other is lost, and `glov share status <vm>` lists the path.
-  `glov share sync` on a live share asks its agent for a full comparison at once. The agent exits, letting go of
+- `glov share add <vm> <name> <folder> --live` (Linux guests) keeps the folder and the guest's copy in step both ways
+  while the VM runs. A background `glov share agent` started by `share add`, `vm start` and `share sync` copies each
+  change within a fraction of a second, and runs a full comparison at its start and every few minutes. A file changed on
+  both sides since they last matched keeps the newer one; the other is lost, and `glov share status <vm>` lists the
+  path. `glov share sync` on a live share asks its agent for a full comparison at once. The agent exits, letting go of
   the folder, within seconds of the VM stopping or being deleted or of `share remove`.
 
 A live share's guest copy is ext4, so `git status` and builds in the guest run at disk speed. Some limits:
@@ -184,8 +224,9 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
 | `%ProgramFiles%\glov\broker` | `glov-broker.exe` |
 | `%ProgramData%\glov-broker` | glov-broker's log and which user owns each VM ID |
 | `%LOCALAPPDATA%\glov\bin` | `glov.exe`, `glovd.exe` and the Guest Service it installs into guests |
-| `%LOCALAPPDATA%\glov\vms\<vm>\` | `vm.json`, the VM's disks, `console.log`, `egress.log`, `secrets\` (SSH keys), and each live share's state (`sync\`); only you, SYSTEM and administrators can open it |
+| `%LOCALAPPDATA%\glov\vms\<vm>\` | `vm.json`, the VM's disks, `console.log`, `egress.log`, `secrets\` (SSH keys, a Windows VM's password), and each live share's state (`sync\`); only you, SYSTEM and administrators can open it |
 | `%LOCALAPPDATA%\glov\cache\` | Cloud images converted to VHDX, shared by the VMs as their base disks. After `vm create` and `vm delete`, builds no VM uses are removed, except the newest of each distro, and both commands print what they removed |
+| `%LOCALAPPDATA%\glov\cache\windows\` | Windows 11's media as downloaded and as a bootable image per edition, the PowerShell 7 installer and wimlib; kept until you delete the folder |
 | `%LOCALAPPDATA%\glov\secrets\` | `glov secret` values, DPAPI-encrypted for you, and `secrets.json` (names, sources, hosts) |
 | `%LOCALAPPDATA%\glov\egress-ca\` | The egress CA that isolated VMs trust and that signs the hosts the proxy intercepts |
 | `%LOCALAPPDATA%\glov\glovd.log` | `glovd`'s log |
@@ -194,11 +235,12 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
 | `%LOCALAPPDATA%\glov\ssh_config` | The `glov-<vm>` SSH hosts git reaches project VMs through (`glov claude`); `ssh_config.declined` remembers a no to the `Include` |
 | `%LOCALAPPDATA%\glov\project-remotes.json` | The repositories of project remotes you let a project's VM reach |
 
-Read a VM's boot with `glov vm console <vm>`, without elevation.
+Read a Linux VM's boot with `glov vm console <vm>`, without elevation.
 
 ## More
 
-- [Networking on a Windows host](networking.md#linux-vms-on-a-windows-host), and
+- Networking on a Windows host, of [Linux](networking.md#linux-vms-on-a-windows-host) and
+  [Windows](networking.md#windows-vms-on-a-windows-host) VMs, and
   [isolated VMs](networking.md#isolated-vms-on-a-windows-host) with model-API keys and harnesses.
 - [MCP on a Windows host](install.md#connect-an-mcp-client): the tools that differ from macOS.
 - From Git Bash, set `MSYS_NO_PATHCONV=1` for `glov exec` and `glov cp`. Otherwise guest paths such as `/bin/sh` turn

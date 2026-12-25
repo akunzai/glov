@@ -25,6 +25,11 @@ The contract between `glovd` (host) and `glov-guest` (guest). Both sides impleme
   `XXXXXXXX-FACB-11E6-BD58-64006A7986D3` vsock template); the guest sees the host as CID 2, so the check above holds.
   glovd uses the VM's own ID as its `RuntimeId`. A connect sent before the guest listens hangs until Windows' 30 s
   hv_sock connect timeout, so the host dials with a 1 s timeout and retries; the guest listens about 2 s after boot.
+- Windows guest on a Windows host: the same service ID, over `hv_sock` on both sides. The Guest Service listens on it
+  when the machine's firmware says it runs on Hyper-V (`SystemManufacturer` `Microsoft Corporation`,
+  `SystemProductName` `Virtual Machine`), and on the virtio-serial port otherwise. It accepts only peers whose VM ID is
+  the parent partition's, `a42e7cda-d03f-480c-9cc2-a4de20abb878` (`HV_GUID_PARENT`), and closes the rest, a loopback
+  connection from the guest included, logging each. One host connection at a time, as on Linux.
 - The stream survives neither side's restart cleanly: virtio-serial gives the guest no EOF when the host side closes.
   So the Guest Service never treats a read error or silence as fatal; it keeps the port open (reopening on error) and serves
   whatever arrives. The host treats a reconnect as a new session and calls `guest.info` first, and notices silence with
@@ -326,7 +331,9 @@ and `connectionID` work the same way against the `glov-guest-linux-amd64` next t
 `/usr/local/bin/glov-guest` with `sha256sum` through `exec.start`, stages the binary with `file.write` in
 `/run/glov-guest-update`, checks it and starts its `install` detached: on Debian and Ubuntu a `systemd-run` unit copies
 it to `/usr/local/bin/glov-guest.next` first (Debian mounts `/run` noexec), runs that copy's `install` and removes it. It waits for a new connection, checks the installed
-file again and removes the staging directory. An update is refused while exec jobs or a share sync run; `--force` goes ahead, and the jobs it cut off read as lost. `vm.stats` measures
+file again and removes the staging directory. In a Windows guest it uses `glov-guest-windows-amd64.exe`, PowerShell's
+`Get-FileHash` on `C:\Program Files\glov\glov-guest.exe`, `C:\ProgramData\glov\update` and a one-time SYSTEM task
+`GlovGuestServiceUpdate`, as the Mac does. An update is refused while exec jobs or a share sync run; `--force` goes ahead, and the jobs it cut off read as lost. `vm.stats` measures
 the host with HCS's processor runtime, the `vmmem` process of a VM whose memory is taken on demand (matched by the VM's
 account SID) and the VHDX file, and calls `guest.stats` for the guest's side.
 

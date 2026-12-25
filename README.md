@@ -2,8 +2,8 @@
 
 # glov
 
-glov runs virtual machines for AI agents: Windows and Linux VMs on an Apple silicon Mac, and Linux VMs on a
-Windows PC ([Windows host](docs/windows-host.md)). Agents use them in two ways:
+glov runs virtual machines for AI agents: Windows and Linux VMs, on an Apple silicon Mac or on a Windows PC
+([Windows host](docs/windows-host.md)). Agents use them in two ways:
 
 - **Drive a VM over [MCP](https://modelcontextprotocol.io).** An agent can start and stop a VM, run commands and move
   files in the guest, see the screen and drive the keyboard and pointer, and take and revert snapshots.
@@ -20,10 +20,10 @@ On a Mac:
 - `glov view <vm>` opens a window onto a running VM (`--read-only` forwards no input).
 - A small **Guest Service** (Go) runs in each guest and talks to the host over virtio-serial (Windows) or vsock (Linux).
 
-On a Windows PC, the same `glov` commands and MCP tools drive Linux guests (Ubuntu or Debian) through
-Windows' Host Compute Service, with `glovd` running as the user, a small `glov-broker` service making the HCS calls
+On a Windows PC, the same `glov` commands and MCP tools drive Linux guests (Ubuntu or Debian) and Windows 11 guests
+through Windows' Host Compute Service, with `glovd` running as the user, a small `glov-broker` service making the HCS calls
 that need SYSTEM, and the Guest Service on `hv_sock`. It also has
-isolated harness VMs and disk-only snapshots, but no Windows guests, VM window, screenshots or live snapshots.
+isolated harness VMs (Linux) and disk-only snapshots, but no VM window, screenshots or live snapshots.
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ flowchart LR
   d --> q["QEMU + HVF<br/>Windows guest (Mac)"]
   d --> vz["Virtualization.framework<br/>Linux guest (Mac)"]
   d -- "named pipe" --> b["glov-broker<br/>Windows service"]
-  b --> hcs["Host Compute Service<br/>Linux guest (Windows)"]
+  b --> hcs["Host Compute Service<br/>Linux or Windows guest (Windows)"]
   q -- virtio-serial --> wa["Guest Service"]
   vz -- vsock --> la["Guest Service"]
   hcs -- hv_sock --> ha["Guest Service"]

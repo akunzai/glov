@@ -1,5 +1,7 @@
 # Windows VMs
 
+This page is about Windows VMs on a Mac; for a Windows PC, see [Windows host](windows-host.md#windows-vms).
+
 ## Create a Windows VM
 
 ```sh
