@@ -46,6 +46,10 @@ struct GuestSettingChange: Equatable, Sendable {
             // Servers set replace DHCP's; none left goes back to DHCP, which a later session must still do.
             if new.dns?.isEmpty ?? true { change.mark.insert(.dnsReset) } else { change.clear.insert(.dnsReset) }
         }
+        if new.engine == .qemu, old.isolated != new.isolated {
+            settings.insert(.egressProxy)
+            if new.isolated { change.clear.insert(.proxyReset) } else { change.mark.insert(.proxyReset) }
+        }
         if requests.contains(.sshAgain) || old.sshPort != new.sshPort {
             settings.insert(.ssh)
             change.mark.insert(.sshSetup)
@@ -62,7 +66,7 @@ struct GuestSettingChange: Equatable, Sendable {
     /// The Windows setup a guest gets from its Guest Service session: applied now only while that answers, since its
     /// markers or vm.json carry it to the next session anyway. The others are tried whenever the Guest Service runs, so
     /// the caller hears of a secret it could not take out of the guest.
-    static let waitsForAnsweringGuest: Set<GuestReconciler.Setting> = [.partitionResize, .dns, .ssh, .passwordNeverExpires]
+    static let waitsForAnsweringGuest: Set<GuestReconciler.Setting> = [.partitionResize, .dns, .ssh, .passwordNeverExpires, .egressProxy]
 
     /// Leaves the markers in the VM's `directory`, for whichever session applies them. Run while holding the VM's
     /// vm.json lock, so that of two changes in a row the later one's markers stay.

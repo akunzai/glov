@@ -343,7 +343,7 @@ private let firmware: String? = {
 private struct LaunchedQEMU: VMEngine {
     let qemu: QEMUEngine
     private let machines = Machines()
-    init(home: GlovHome) { qemu = QEMUEngine(home: home) }
+    init(home: GlovHome) { qemu = QEMUEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues())) }
     func machine(of name: String) -> VirtualMachine? { machines.get(name) }
 
     var runsInDaemon: Bool { qemu.runsInDaemon }

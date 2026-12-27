@@ -23,14 +23,14 @@ import Testing
         init(harnesses: [String] = ["t"]) async throws {
             home = GlovHome(path: try shortTempDir())
             try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
-            // QEMU's socket channel stands in for vsock; the delivery does not depend on the engine.
+            // A socket channel stands in for vsock; the delivery does not depend on the engine.
             try home.create(VMConfig(
-                name: "box", directory: home.directory(of: "box"), firmwareCode: home.path + "/code.fd", tpm: false,
+                name: "box", directory: home.directory(of: "box"), engine: .vz, firmwareCode: home.path + "/code.fd", tpm: false,
                 isolated: true, egress: .init(), harnesses: harnesses))
             let config = try home.loadConfig("box")
             fake = try FakeGuestService(socketPath: config.guestSocketPath)
             fake.os = "linux"
-            dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: values))
+            dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: values), engines: [.vz: FixtureEngine()])
             await dispatcher.setHarnessProfilesForTesting([TmpfsSecretTests.profile])
             await dispatcher.startGuestService(config)
             for _ in 0..<400 where await dispatcher.guestServiceForTesting("box")?.isReady != true { try await Task.sleep(for: .milliseconds(25)) }

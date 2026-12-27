@@ -83,6 +83,19 @@ enum SnapshotRevert: Equatable {
 /// QEMU runs each VM in its own process, which outlives the daemon, and keeps snapshots inside the qcow2 disk.
 struct QEMUEngine: VMEngine {
     let home: GlovHome
+    /// For the egress proxy of isolated VMs, which substitutes no secret here (their guests do not trust its CA).
+    let secrets: SecretBroker
+    private let egress = EgressSockets()
+    init(home: GlovHome, secrets: SecretBroker, clock: any GlovClock = .system) {
+        self.home = home
+        self.secrets = secrets
+        self.clock = clock
+    }
+
+    private func serveEgress(_ config: VMConfig) throws {
+        try egress.serve(config, config.isolated ? EgressGate(proxy: EgressProxy(config: config, home: home, tls: nil, secrets: secrets)) : nil)
+    }
+
     var clock: any GlovClock = .system
     var runsInDaemon: Bool { false }
     var reboot: RebootStrategy { .guest }
@@ -106,9 +119,13 @@ struct QEMUEngine: VMEngine {
     /// A Windows install starts its 60-minute limit when the installer first boots, recorded in vm.json.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
         let vm = try VirtualMachine(config: config)
-        if try await vm.attach() { return Launch(machine: vm, attached: true) }
+        if try await vm.attach() {
+            try serveEgress(config)
+            return Launch(machine: vm, attached: true)
+        }
         if let refusal = WindowsInstall.refusal(config.name, config.install) { throw GlovError.unsupported(refusal) }
         let displaySize = config.effectiveDisplay == .virtioGPU ? await HostScreen.fullScreenSize() : nil
+        try serveEgress(config)
         try await vm.start(loadSnapshot: loadSnapshot, displaySize: displaySize)
         if config.install != nil {
             // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
@@ -123,7 +140,9 @@ struct QEMUEngine: VMEngine {
 
     func reattach(_ config: VMConfig) async throws -> (any Machine)? {
         let vm = try VirtualMachine(config: config)
-        return try await vm.attach() ? vm : nil
+        guard try await vm.attach() else { return nil }
+        try serveEgress(config)
+        return vm
     }
 
     private func running(_ machine: (any Machine)?) async -> VirtualMachine? {

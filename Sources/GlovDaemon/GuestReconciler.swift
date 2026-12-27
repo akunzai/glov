@@ -6,6 +6,7 @@ import GlovDaemonAPI
 enum PendingGuestWork: String, Sendable, Equatable, CaseIterable {
     case partitionResize = "resize-partition"
     case dnsReset = "reset-dns"
+    case proxyReset = "reset-egress-proxy"
     case sshSetup = "setup-ssh"
 
     static let windowsResizePartitionScript = #"""
@@ -59,6 +60,7 @@ public actor GuestReconciler {
         case dns
         case ssh
         case passwordNeverExpires
+        case egressProxy
     }
 
     public struct GuestOps: Sendable {
@@ -93,6 +95,8 @@ public actor GuestReconciler {
         public var gitSignIns: (@Sendable () async -> [GitSignIn.Entry]?)?
         public var trust: (@Sendable () async -> [VMConfig.Egress.Trust]?)?
         public var dns: (@Sendable () async -> [String]?)?
+        /// Windows: whether programs are to go out through the egress proxy; nil when vm.json cannot be read.
+        public var egressProxy: (@Sendable () async -> Bool?)?
         public var allowWindowsSetup: @Sendable () async -> Bool
 
         public init(
@@ -285,7 +289,7 @@ public actor GuestReconciler {
         case "linux":
             return [.tmpfsSecrets, .harnessMode, .gitSignIns, .trust]
         case "windows":
-            return await desired.allowWindowsSetup() ? [.partitionResize, .dns, .ssh, .passwordNeverExpires] : []
+            return await desired.allowWindowsSetup() ? [.egressProxy, .partitionResize, .dns, .ssh, .passwordNeverExpires] : []
         default:
             return []
         }
@@ -326,6 +330,8 @@ public actor GuestReconciler {
             await applySSH()
         case .passwordNeverExpires:
             await applyPasswordNeverExpires()
+        case .egressProxy:
+            await applyEgressProxy()
         }
     }
 
@@ -445,6 +451,27 @@ public actor GuestReconciler {
         } catch {
             if error is CancellationError || Task.isCancelled { return nil }
             let problem = "cannot expand Windows system partition: \(error)"
+            DaemonLog.write("\(vmName): \(problem)")
+            return problem
+        }
+    }
+
+    /// Points Windows programs at the egress proxy, or takes that back after `glov vm configure --no-isolated`.
+    private func applyEgressProxy() async -> String? {
+        guard !Task.isCancelled else { return nil }
+        guard let info = await ops.sessionInfo(), info.os == "windows", let on = await desired.egressProxy?() else { return nil }
+        guard on || PendingGuestWork.isPending(.proxyReset, in: vmDirectory) else { return nil }
+        do {
+            let r = try await ops.execMaintenance(
+                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", WindowsEgressProxy.script(on: on)], timeout: 60))
+            guard r.exited, r.code == 0 else { throw RPCError(code: RPCError.failed, message: failure("set the proxy", r)) }
+            guard !Task.isCancelled else { return nil }
+            if !on { PendingGuestWork.clear(.proxyReset, in: vmDirectory) }
+            if r.tail.contains("changed") { DaemonLog.write("\(vmName): Windows \(on ? "uses the egress proxy" : "no longer uses the egress proxy")") }
+            return nil
+        } catch {
+            if error is CancellationError || Task.isCancelled { return nil }
+            let problem = "cannot set Windows' proxy: \(error)"
             DaemonLog.write("\(vmName): \(problem)")
             return problem
         }

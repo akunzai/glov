@@ -36,7 +36,9 @@ description: glov CLI gotchas. Use when running commands or moving files in a Wi
 
 ## Isolated VMs
 
-A VM created with `--isolated` (on a Windows host, every Linux VM) has no network device: it reaches only the hosts `glov egress list <vm>` shows, through a proxy on the host (the Mac, or `glovd` on Windows).
+A VM created with `--isolated` (on a Windows host, every Linux VM) reaches only the hosts `glov egress list <vm>` shows, through a proxy on the host (the Mac, or `glovd` on Windows).
+
+- An isolated Windows VM on a Mac: only programs that use the Windows proxy, WinHTTP's or `HTTPS_PROXY` get out, and names do not resolve in the guest. Windows Update is cut off too. `glov vm configure <vm> --isolated`/`--no-isolated` is the user's decision: never lift isolation yourself.
 
 - Find what a failing tool tried to reach with `glov egress log <vm> --denied` (`--follow` while it runs) before changing anything.
 - Widening the allowlist is the user's decision: every allowed host is a way out of the VM. Ask, then `glov egress allow <vm> <host>`; remove install-time hosts again with `glov egress remove` once done. MCP `egress_allow`/`egress_remove` are refused until the user runs `glov egress mcp <vm> on`; never run that yourself. A private-network host (`--private`) and an internal CA (`glov vm trust add`) are the user's alone to add. So is open mode (`glov vm configure <vm> --egress open`: any public host, still through the proxy); `glov egress list` shows which mode a VM is in. A refusal that a VM "would hold <secret> as real values in tmpfs while open" names a command with `--allow-plain-secrets`: tell the user, who decides; never pass that flag yourself.

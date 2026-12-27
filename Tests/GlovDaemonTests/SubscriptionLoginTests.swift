@@ -20,7 +20,7 @@ import Testing
             home = GlovHome(path: try shortTempDir())
             try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
             try home.create(VMConfig(
-                name: "box", directory: home.directory(of: "box"), firmwareCode: home.path + "/code.fd", tpm: false,
+                name: "box", directory: home.directory(of: "box"), engine: .vz, firmwareCode: home.path + "/code.fd", tpm: false,
                 isolated: true, egress: .init(allow: ["api.openai.com"]), harnesses: ["claude", "codex"]))
             let config = try home.loadConfig("box")
             fake = try FakeGuestService(socketPath: config.guestSocketPath)
@@ -32,7 +32,7 @@ import Testing
                 SubscriptionLoginTests.configPath: Data(SubscriptionLoginTests.codex.files.first { $0.path == ".codex/config.toml" }!.content
                     .replacingOccurrences(of: "approval_policy = \"on-request\"", with: "approval_policy = \"never\"").utf8),
             ]
-            dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+            dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()), engines: [.vz: FixtureEngine()])
             await dispatcher.startGuestService(config)
             for _ in 0..<400 where await dispatcher.guestServiceForTesting("box")?.isReady != true { try await Task.sleep(for: .milliseconds(25)) }
         }

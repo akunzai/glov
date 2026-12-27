@@ -54,7 +54,7 @@ public actor Dispatcher {
         self.clock = clock
         let peers = PeerRelay(home: home)
         self.peers = peers
-        self.engines = engines ?? [.qemu: QEMUEngine(home: home, clock: clock), .vz: VZEngine(home: home, secrets: secrets, peers: peers, clock: clock)]
+        self.engines = engines ?? [.qemu: QEMUEngine(home: home, secrets: secrets, clock: clock), .vz: VZEngine(home: home, secrets: secrets, peers: peers, clock: clock)]
         self.secrets = secrets
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
@@ -138,6 +138,13 @@ public actor Dispatcher {
                 try await self.configureVM(
                     name, cpus: p.cpus, memory: p.memory, diskSize: p.diskSize, balloon: p.balloon,
                     addForwards: p.addForwards ?? [], removeForwards: p.removeForwards ?? [], requireChange: true)
+                return try JSONValue(encoding: await self.info(name))
+            }
+        case Method.vmIsolate:
+            let p = try params.decode(Params.Isolate.self)
+            let name = try resolve(p.vm)
+            return try await exclusive(name) {
+                try await self.setIsolated(name, p.isolated)
                 return try JSONValue(encoding: await self.info(name))
             }
         case Method.vmDNS:
@@ -230,7 +237,7 @@ public actor Dispatcher {
             return try JSONValue(encoding: Results.PeerLogPage(records: page.records, cursor: page.cursor))
         case Method.trustList:
             let name = try resolve(params.decode(Params.Trust.self).vm)
-            return try JSONValue(encoding: Self.trustResult(name, try isolatedConfig(name)))
+            return try JSONValue(encoding: Self.trustResult(name, try isolatedConfig(name, linux: true)))
         case Method.trustAdd, Method.trustRemove:
             let p = try params.decode(Params.Trust.self)
             let name = try resolve(p.vm)
@@ -240,7 +247,7 @@ public actor Dispatcher {
                 guard let pem = p.certificate else { throw RPCError(code: RPCError.invalidParams, message: "certificate: give the PEM text") }
                 do { added = try TrustedCertificate.make(name: label, pem: pem) } catch { throw RPCError(code: RPCError.failed, message: error.description) }
             } else { added = nil }
-            let (before, after) = try await changeEgress(name) { egress in
+            let (before, after) = try await changeEgress(name, linux: true) { egress in
                 var list = egress.trust ?? []
                 if let added {
                     if let i = list.firstIndex(where: { $0.name == added.name }) { list[i] = added } else { list.append(added) }
@@ -281,7 +288,7 @@ public actor Dispatcher {
             let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
             var changes: [(name: String, before: VMConfig, after: VMConfig)] = []
             for vm in holders {
-                let (before, after) = try await changeEgress(vm) { egress in
+                let (before, after) = try await changeEgress(vm, linux: true) { egress in
                     egress.secrets = egress.secrets?.filter { $0 != name }
                     if egress.secrets?.isEmpty == true { egress.secrets = nil }
                 }
@@ -302,7 +309,7 @@ public actor Dispatcher {
             }
             let grant = method == Method.secretGrant
             let declared = try tmpfsDeclared(home.loadConfig(name))
-            let (before, after) = try await changeEgress(name) { egress in
+            let (before, after) = try await changeEgress(name, linux: true) { egress in
                 let edit: VMConfig.Egress.Edit = grant ? .grant(names: names, allowPlainSecrets: p.allowPlainSecrets == true) : .revoke(names: names)
                 egress = try Self.applying(egress, edit, vm: name, tmpfs: declared)
             }
@@ -327,9 +334,9 @@ public actor Dispatcher {
             }
             let add = try patterns(p.add), remove = try patterns(p.remove)
             if add.isEmpty && remove.isEmpty {
-                return try JSONValue(encoding: Results.SecretRepos(vm: name, repos: try isolatedConfig(name).egress?.repos ?? []))
+                return try JSONValue(encoding: Results.SecretRepos(vm: name, repos: try isolatedConfig(name, linux: true).egress?.repos ?? []))
             }
-            _ = try await editEgress(name) { egress in
+            _ = try await editEgress(name, linux: true) { egress in
                 var repos = egress.repos ?? []
                 let missing = remove.filter { !repos.contains($0) }
                 guard missing.isEmpty else { throw RPCError(code: RPCError.failed, message: "VM \(name) has no repository \(missing.joined(separator: ", "))") }
@@ -341,7 +348,7 @@ public actor Dispatcher {
         case Method.secretGrants:
             let p = try params.decode(Params.SecretGrant.self)
             let name = try resolve(p.vm)
-            _ = try isolatedConfig(name)
+            _ = try isolatedConfig(name, linux: true)
             return try JSONValue(encoding: try await secretGrants(name))
         case Method.egressLog:
             let p = try params.decode(Params.EgressLogRead.self)
@@ -395,10 +402,11 @@ public actor Dispatcher {
             }
             let deadline = ContinuousClock.now + .seconds(p.timeout ?? 60)
             if p.state == "guest-ready" {
-                let (name, agent) = try agent(p.vm, control: false)
+                // Looked up each time: a VM created isolated restarts at the end of its install, with a new one.
+                var (name, agent) = try agent(p.vm, control: false)
                 // During a Windows install the Guest Service answers before setup.ps1 is done: ready means the install finished.
                 func installing() throws -> Bool {
-                    guard let install = (try? home.loadConfig(name))?.install else { return false }
+                    guard let install = (try? home.loadConfig(name))?.install else { return isolating.contains(name) }
                     if let failure = install.failure {
                         throw RPCError(code: RPCError.failed, message: "the Windows install of VM \(name) failed: \(failure)")
                     }
@@ -406,6 +414,7 @@ public actor Dispatcher {
                 }
                 while true {
                     let pending = try installing()
+                    if !pending { agent = try self.agent(name, control: false).1 }
                     if !pending, await agent.isReady { break }
                     if ContinuousClock.now >= deadline, pending {
                         throw RPCError(
@@ -842,6 +851,7 @@ public actor Dispatcher {
                 DaemonLog.write("\(name): cannot unplug the install drives, they go at the next start: \(error)")
             }
         }
+        if config.isolated { return await isolateInstalled(config) }
         let finished: VMConfig
         do { finished = try home.update(name) { config in if config.install != nil { config = config.finishingInstall() } } } catch {
             DaemonLog.write("\(name): cannot record the finished install: \(error)")
@@ -851,6 +861,31 @@ public actor Dispatcher {
         // The session's pass skipped the Windows setup (the password that must not expire among it) while installing:
         // run it now rather than at the next start or daemon reload, which may be weeks away.
         _ = try? await guestFollows([(name, config, finished)])
+    }
+
+    /// VMs whose install is over and that now restart without the network it needed (`VMConfig.restrictsNetwork`).
+    private var isolating: Set<String> = []
+
+    /// Ends the install of a VM created isolated and restarts it, cut off from now on. The new session does the Windows
+    /// setup that installing held back. vm.json says the install is over only once the machine with the network is gone:
+    /// a daemon that dies before that leaves an unfinished install, never a VM that passes for isolated and is not.
+    private func isolateInstalled(_ config: VMConfig) async {
+        let name = config.name
+        isolating.insert(name)
+        defer { isolating.remove(name) }
+        do {
+            try await exclusive(name) {
+                let vm = await self.machineIfRunning(name)
+                // Now, so the services of the next boot already start with the proxy's variables.
+                if vm != nil, let problem = await self.agents[name]?.reconcile(.egressProxy) { DaemonLog.write("\(name): \(problem)") }
+                await vm?.stop(timeout: .seconds(120))
+                await self.dropConsole(name)
+                await self.stopGuestService(name)
+                _ = try self.home.update(name) { config in if config.install != nil { config = config.finishingInstall() } }
+                await self.deleteSecretDrives(config)
+                if vm != nil { try await self.startVM(name) }
+            }
+        } catch { DaemonLog.write("\(name): installed, but cannot start it isolated: \(error)") }
     }
 
     func finishInstallForTesting(_ name: String) async { await finishInstall(name) }
@@ -968,6 +1003,7 @@ public actor Dispatcher {
     /// Whether `name` runs, with its Guest Service and install progress.
     private func runState(_ name: String, config: VMConfig?) async -> Results.VMInfo {
         let install = config?.install
+        if isolating.contains(name) { return .init(name: name, state: "installing", engine: config?.engine.rawValue) }
         if let vm = machines[name], await vm.isRunning {
             var agent: Results.GuestServiceStatus?
             if let running = agents[name] { agent = Self.withMacPressure(await running.status(), mac: MacResources.memory()) } else if config?.guestService == false {
@@ -1092,6 +1128,7 @@ public actor Dispatcher {
                 return config.dns
             }
         }
+        if config.engine == .qemu { desired.egressProxy = { (try? home.loadConfig(name))?.isolated } }
         let agent = VMGuestService(
             config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS, clock: clock,
             desiredState: desired)
@@ -1109,16 +1146,16 @@ public actor Dispatcher {
     /// Changes an isolated VM's egress settings in vm.json through `GlovHome.update`, so no other vm.json writer
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
     /// re-reads vm.json for every connection, so this applies to the next one.
-    private func editEgress(_ name: String, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void) async throws -> Results.Egress {
-        Self.egressResult(name, try await changeEgress(name, change).after)
+    private func editEgress(_ name: String, linux: Bool = false, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void) async throws -> Results.Egress {
+        Self.egressResult(name, try await changeEgress(name, linux: linux, change).after)
     }
 
     /// `editEgress`, answering with the VM's vm.json before and after, for `guestFollows`.
     private func changeEgress(
-        _ name: String, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
+        _ name: String, linux: Bool = false, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
     ) async throws -> (before: VMConfig, after: VMConfig) {
         try await exclusive(name) {
-            _ = try await self.isolatedConfig(name)
+            _ = try await self.isolatedConfig(name, linux: linux)
             return try self.updateConfig(name) { config in
                 var egress = config.egress ?? .init()
                 try change(&egress)
@@ -1317,8 +1354,6 @@ public actor Dispatcher {
             open: config.egress?.open)
     }
 
-    /// The egress CA and its TLS contexts, made when the first isolated VM starts and shared by all of them.
-    /// The VM's config, refusing one that is not isolated: only those have an egress policy.
     // MARK: peers (glov peer)
 
     /// The Guest Service of a VM an isolated VM may use. Nothing here starts a VM: the errors go to the isolated VM, and
@@ -1347,7 +1382,7 @@ public actor Dispatcher {
         guard let vm = p.vm, let peer = p.peer else { throw RPCError(code: RPCError.invalidParams, message: "name the isolated VM and the Windows VM") }
         let name = try resolve(vm), other = try resolve(peer)
         func refuse(_ message: String) -> RPCError { RPCError(code: RPCError.failed, message: message) }
-        guard try home.loadConfig(name).isolated else { throw refuse("VM \(name) is not an isolated Linux VM (glov vm create --engine vz --isolated, or glov claude), the only kind that can use another VM") }
+        guard case let from = try home.loadConfig(name), from.isolated, from.engine == .vz else { throw refuse("VM \(name) is not an isolated Linux VM (glov vm create --engine vz --isolated, or glov claude), the only kind that can use another VM") }
         let target = try home.loadConfig(other)
         guard target.engine == .qemu else { throw refuse("VM \(other) is not a Windows VM, the only kind another VM can use") }
         guard HostTree.windowsName(name) else { throw refuse("Windows cannot hold a folder named \(name), which is where the VM's projects would go") }
@@ -1378,12 +1413,41 @@ public actor Dispatcher {
         return await peerGrants(of: name)
     }
 
-    private func isolatedConfig(_ name: String) throws -> VMConfig {
+    /// The VM's config, refusing one that is not isolated: only those have an egress policy. `linux` also refuses a
+    /// Windows VM: secrets and trusted certificates need the egress CA in the guest, which only Linux guests get.
+    private func isolatedConfig(_ name: String, linux: Bool = false) throws -> VMConfig {
         let config = try home.loadConfig(name)
         guard config.isolated else {
-            throw RPCError(code: RPCError.failed, message: "VM \(name) is not isolated: egress policy applies only to VMs created with glov vm create --engine vz --isolated")
+            throw RPCError(
+                code: RPCError.failed,
+                message: "VM \(name) is not isolated: egress policy applies only to VMs created with glov vm create \(config.engine == .vz ? "--engine vz " : "")--isolated"
+                    + (config.engine == .qemu ? ", and to a stopped Windows VM after glov vm configure \(name) --isolated" : ""))
+        }
+        if linux, config.engine == .qemu {
+            throw RPCError(code: RPCError.failed, message: "VM \(name) is a Windows VM: secrets and trusted certificates are for isolated Linux VMs")
         }
         return config
+    }
+
+    /// `vm.isolate`: from the next start, cuts a Windows VM off from all but its egress allowlist, or gives its network back.
+    /// Not part of `vm.configure`, which MCP clients may call.
+    private func setIsolated(_ name: String, _ isolated: Bool) async throws {
+        let config = try home.loadConfig(name)
+        guard config.engine == .qemu else {
+            throw RPCError(code: RPCError.failed, message: "VM \(name) is a Linux VM, which is isolated or not from its creation (glov vm create --engine vz --isolated)")
+        }
+        guard config.install == nil else { throw RPCError(code: RPCError.failed, message: "VM \(name) has an unfinished Windows install") }
+        guard config.guestService else { throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, which sets Windows up for the egress proxy") }
+        if let vm = machines[name], await vm.isRunning {
+            throw RPCError(code: RPCError.failed, message: "stop VM \(name) first (glov vm stop \(name)): isolation applies when it starts")
+        }
+        _ = try updateConfig(name) { config in
+            config.isolated = isolated
+            if isolated {
+                config.network = true  // the way to the proxy is QEMU's network device
+                config.egress = config.egress ?? .init()
+            }
+        }
     }
 
     /// Refuses a VM whose `agentControl` is off. Read from vm.json each time, so a change applies at once.
