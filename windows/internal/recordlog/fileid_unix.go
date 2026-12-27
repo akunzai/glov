@@ -1,6 +1,6 @@
 //go:build unix
 
-package egress
+package recordlog
 
 import (
 	"errors"
