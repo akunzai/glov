@@ -94,6 +94,11 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only, with []st
 	if err != nil {
 		return err
 	}
+	if !noHostConfig { // before anything changes in the VM
+		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
+			return err
+		}
+	}
 	var shares []api.ShareInfo
 	if err := call(ctx, c, api.MethodShareList, api.VMParams{VM: name}, &shares); err != nil {
 		return err
@@ -268,16 +273,16 @@ func copyHostConfig(ctx context.Context, c caller, vm string, profiles []harness
 		return err
 	}
 	defer os.RemoveAll(staging)
-	rep, err := harness.StageHostConfig(copies, home, staging)
+	maxMiB, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey))
+	if err != nil {
+		return err
+	}
+	rep, err := harness.StageHostConfig(copies, home, staging, maxMiB)
 	if err != nil {
 		return err
 	}
 	guestHome := "/home/" + provision.User
-	targets := []string{"rm", "-rf", "--"}
-	for _, cp := range copies {
-		targets = append(targets, guestHome+"/"+cp.Guest)
-	}
-	if code, out, err := guestRun(ctx, c, vm, targets); err != nil || code != 0 {
+	if code, out, err := guestRun(ctx, c, vm, harness.RemoveHostCopies(copies, guestHome)); err != nil || code != 0 {
 		return fmt.Errorf("could not remove the earlier host config copy in %s (exit code %d, %v): %s", vm, code, err, out)
 	}
 	var tops []string
@@ -345,6 +350,11 @@ func runHarnessAdd(ctx context.Context, c caller, vm, name string, noHostConfig 
 	prof, err := harness.Named(name)
 	if err != nil {
 		return err
+	}
+	if !noHostConfig {
+		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("%s: setting up %s\n", vm, prof.Title)
 	var res api.HarnessAdded

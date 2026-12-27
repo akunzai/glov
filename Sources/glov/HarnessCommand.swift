@@ -24,8 +24,9 @@ struct HarnessCommand: AsyncParsableCommand {
                 registry-1.docker.io, auth.docker.io and production.cloudfront.docker.com for Docker Hub.
 
                 Then it copies your own harness config from this Mac into the guest user's home (instructions, rules, skills, \
-                agents and commands; never settings, hooks or credentials), following symbolic links, and replacing an earlier \
-                copy. It is a one-way copy: nothing is written back. --no-host-config copies none of it.
+                agents and commands, and all of ~/.agents but its memories; never the harness's settings, hooks or credentials), following symbolic links, and replacing an earlier \
+                copy. It is a one-way copy: nothing is written back. --no-host-config copies none of it. \
+                The copy may hold 10,000 files and 256 MiB; GLOV_HOST_CONFIG_MAX_MIB in the environment sets another number of MiB.
                 """)
         @Argument(help: "VM name or unique prefix.") var vm: String
         @Flag(name: .customLong("no-host-config"), help: "Do not copy your harness config from this Mac into the VM.") var noHostConfig = false
@@ -46,6 +47,7 @@ struct HarnessCommand: AsyncParsableCommand {
                     throw Failure("VM \(name) has no harness \(other) (it has \(names.joined(separator: ", "))); glov vm harness add \(name) \(other) adds it")
                 }
                 let tools = try GuestTools.selection(with: with)
+                if !noHostConfig { _ = try HostConfig.maxMiB() }  // before anything changes in the VM
                 let profiles = try names.filter { only.isEmpty || only.contains($0) }.map { try HarnessProfile.named($0) }
 
                 let client = daemonClient()
@@ -144,11 +146,10 @@ struct HarnessCommand: AsyncParsableCommand {
             let staging = scratch + "/host-config-" + UUID().uuidString
             try FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(atPath: staging) }
-            let report = try HostConfig.stage(copies, hostHome: NSHomeDirectory(), into: staging)
+            let report = try HostConfig.stage(copies, hostHome: NSHomeDirectory(), into: staging, maxMiB: HostConfig.maxMiB())
             let guestHome = "/home/\(CloudInitSeed.user)"
             // Replace an earlier copy whole, so what was removed on the Mac goes from the guest too.
-            let targets = copies.map { guestHome + "/" + $0.guest }
-            guard try await runAs(client, vm, ["rm", "-rf", "--"] + targets, as: "user") == 0 else { throw Failure("could not remove the earlier host config copy in \(vm)") }
+            guard try await runAs(client, vm, HostConfig.removal(copies, guestHome: guestHome), as: "user") == 0 else { throw Failure("could not remove the earlier host config copy in \(vm)") }
             for c in report.copied {
                 _ = try await client.call(Method.copyToVM, Params.CopyToVM(vm: vm, hostPath: staging + "/" + c.guest, guestPath: guestHome + "/" + c.guest), as: Results.Copy.self)
             }
