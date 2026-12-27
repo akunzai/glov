@@ -389,8 +389,8 @@ public actor GuestChannel {
         received += 1
         lastFrame = clock.now
         misses = 0
-        guard let message = try? JSONDecoder().decode(JSONValue.self, from: frame) else {
-            log("dropped a \(frame.count)-byte frame from the Guest Service that is not JSON")
+        guard !JSONNesting.isTooDeep(frame), let message = try? JSONDecoder().decode(JSONValue.self, from: frame) else {
+            log("dropped a \(frame.count)-byte frame from the Guest Service that is not JSON, or nests too deep")
             return
         }
         if case .int(let id)? = message["id"], message["method"] == nil {

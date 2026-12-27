@@ -87,3 +87,15 @@ func entryAt(r *os.Root, rel string) (dirEntry, error) {
 	}
 	return dirEntry{name, kindOf(uint32(st.Mode)), st.Size, unix.TimespecToNsec(st.Mtim), keyOf(&st)}, nil
 }
+
+const openRegular = unix.O_RDONLY | unix.O_NONBLOCK
+
+// statOpened is an open file's size and stat key, and whether it is a regular
+// file.
+func statOpened(f *os.File) (size int64, key string, regular bool, err error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return 0, "", false, err
+	}
+	return st.Size, keyOf(&st), kindOf(uint32(st.Mode)) == kindFile, nil
+}

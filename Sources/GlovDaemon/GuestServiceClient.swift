@@ -243,9 +243,33 @@ struct GuestServiceClient: Sendable {
         var verify: Bool
         var exclude: [ShareExcludes.Rule]
         var offset: Int
+        /// Only hashes on record: the guest reads no file, and one it has no record of has an empty hash.
+        var recorded: Bool?
     }
 
-    struct SyncManifestEntry: Decodable, Equatable {
+    struct SyncChunk: Codable, Equatable {
+        var data: Data
+        var size: Int
+        /// The file's stat key when this was read: another one in the next chunk means it changed.
+        var key: String
+        var eof: Bool
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            data = try c.decode(Data.self, forKey: .data)
+            size = try c.decode(Int.self, forKey: .size)
+            key = try c.decode(String.self, forKey: .key)
+            eof = try c.decodeIfPresent(Bool.self, forKey: .eof) ?? false
+        }
+    }
+
+    /// At most 512 KiB of the file `path` below `root`, reached through no link.
+    func syncRead(share id: String, root: String, path: String, offset: Int) async throws -> SyncChunk {
+        struct P: Encodable { var id: String; var root: String; var path: String; var offset: Int }
+        return try await call("sync.read", P(id: id, root: root, path: path, offset: offset), what: "copying from its peer folder", cancellable: true)
+    }
+
+    struct SyncManifestEntry: Codable, Equatable {
         var path: String
         var dir: Bool
         var size: Int
@@ -283,7 +307,7 @@ struct GuestServiceClient: Sendable {
     }
 
     /// One step of a mirror: `delete`, `rmdir` and `mkdir` carry a path; `write` also a chunk of the file.
-    struct SyncOp: Encodable {
+    struct SyncOp: Codable {
         var op: String
         var path: String
         var offset: Int?
@@ -300,7 +324,7 @@ struct GuestServiceClient: Sendable {
         }
     }
 
-    struct SyncFailure: Decodable, Equatable {
+    struct SyncFailure: Codable, Equatable {
         var path: String
         var message: String
         var locked: Bool

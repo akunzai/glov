@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/akunzai/glov/guest/internal/display"
 	"github.com/akunzai/glov/guest/internal/guestservice"
 	"github.com/akunzai/glov/guest/internal/logfile"
+	"github.com/akunzai/glov/guest/internal/peer"
 	"github.com/akunzai/glov/guest/internal/transport"
 )
 
@@ -27,6 +29,9 @@ const (
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == peer.Command {
+		os.Exit(runPeer(os.Args[1:]))
+	}
 	stdio := flag.Bool("stdio", false, "serve the protocol over stdin/stdout instead of the guest port")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {

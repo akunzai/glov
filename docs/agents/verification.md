@@ -287,7 +287,14 @@ a link, see `CloudInitSeed.networkConfig`).
   restarting: the next `curl https://example.com` and `curl http://example.com/` succeed. `https://example.com:8443`,
   another host, `--noproxy '*'`, the NAT gateway `192.168.64.1` (also when allowlisted as `192.168.64.1:80`: "no
   public address") and `1.1.1.1` fail. With `*.ubuntu.com` allowed, `apt-get update` works.
-- A guest `AF_VSOCK` connect to CID 2 is reset on every port but 4024 (try 4022, 4023, 4025).
+- A guest `AF_VSOCK` connect to CID 2 is reset on every port but 4024 and 4026 (try 4022, 4023, 4025).
+- Peer VMs ([peer-vms.md](../peer-vms.md)), with a Windows VM `win` on the same daemon and a git repository holding `samples/HelloFramework`
+  in the isolated VM: as the guest user, `glov-peer sync win` names `glov peer allow <vm> win` until you run it on the Mac.
+  Then sync, build with `glov-peer exec win -- ...`, change a line, sync and build again (`bin\` and `obj\` stay),
+  `glov-peer cp win:bin ./out`. An exit code passes through; output appears while the command runs; Ctrl+C and
+  `glov peer remove` during a long command each end its process in Windows (`Get-Process`). After
+  `mklink /J` in the project's folder to a folder outside it, neither `sync` nor `cp` reads, writes or deletes there.
+  `glov peer log <vm>` has a line for each.
 - SSH over vsock: `glov ssh <vm> -- uname -a` works with no network device. In `glov ssh <vm>`, a full-screen TUI
   (`htop`, `vim`, `claude`) redraws when the terminal is resized, keeps its colors, and Ctrl-C reaches the program, not
   the session. With an agent running on the Mac (`ssh-add -l` lists a key),

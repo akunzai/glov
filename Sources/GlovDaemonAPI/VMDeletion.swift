@@ -26,6 +26,13 @@ public enum VMDeletion {
             try await (stop ?? { try await Self.forceStop($0, in: home) })(name)
         }
         try FileManager.default.removeItem(atPath: dir)
+        // Grants to use it (glov peer) end with it. One left here allows nothing either: a later VM of this name has another uuid.
+        for other in home.vmNames() where (try? home.loadConfig(other))?.peers?.contains(where: { $0.vm == name }) == true {
+            try home.update(other) { config in
+                config.peers?.removeAll { $0.vm == name }
+                if config.peers?.isEmpty == true { config.peers = nil }
+            }
+        }
         return .deleted
     }
 

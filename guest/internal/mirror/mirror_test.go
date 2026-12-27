@@ -532,3 +532,30 @@ func TestAccessDeniedIsNotReportedAsLocked(t *testing.T) {
 		t.Fatalf("failures = %+v", fails)
 	}
 }
+
+// A recorded-only listing reads no file: what sync.apply wrote has its hash,
+// anything else, or a file changed since, has none.
+func TestARecordedListingHashesNothing(t *testing.T) {
+	f := newFixture(t)
+	f.apply(true, write("a.txt", "a"), write("b.txt", "b"))
+	f.put("bin/out.dll", "built")
+	f.put("b.txt", "changed there")
+	all, first := f.manifest(mirror.ManifestParams{Recorded: true})
+	if first.Hashed != 0 || all["a.txt"].Hash != sum("a") || all["b.txt"].Hash != "" || all["bin/out.dll"].Hash != "" {
+		t.Fatalf("hashed %d, entries %+v", first.Hashed, all)
+	}
+}
+
+func TestReadStaysBelowTheRoot(t *testing.T) {
+	f := newFixture(t)
+	f.put("d/a.txt", "hello")
+	r, err := f.m.Read(mirror.ReadParams{ID: "proj", Root: f.root, Path: "d/a.txt", Offset: 1})
+	if err != nil || string(r.Data) != "ello" || !r.EOF || r.Size != 5 || r.Key == "" {
+		t.Fatalf("read = %+v, %v", r, err)
+	}
+	for _, p := range []string{"", "d", "../x", "missing", "d/a.txt:stream", `d\a.txt`} {
+		if _, err := f.m.Read(mirror.ReadParams{ID: "proj", Root: f.root, Path: p}); err == nil {
+			t.Errorf("read of %q succeeded", p)
+		}
+	}
+}

@@ -1,5 +1,3 @@
-//go:build unix
-
 package mirror
 
 import (
@@ -7,7 +5,6 @@ import (
 	"io"
 
 	"github.com/akunzai/glov/guest/proto"
-	"golang.org/x/sys/unix"
 )
 
 // readChunk bounds one sync.read answer's data, so it fits the 1 MiB frame
@@ -55,17 +52,17 @@ func (m *Manager) Read(p ReadParams) (ReadResult, error) {
 	}
 	// The name may have been swapped for a link since reach: the os.Root
 	// keeps the open inside the root, and the file opened must be a regular
-	// file; O_NONBLOCK keeps a FIFO swapped in from blocking the open.
-	f, err := dir.OpenFile(native(p.Path), unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	// file (openRegular keeps a FIFO swapped in from blocking the open).
+	f, err := dir.OpenFile(native(p.Path), openRegular, 0)
 	if err != nil {
 		return ReadResult{}, proto.FromOS(err)
 	}
 	defer f.Close()
-	var st unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+	size, key, regular, err := statOpened(f)
+	if err != nil {
 		return ReadResult{}, proto.FromOS(err)
 	}
-	if kindOf(uint32(st.Mode)) != kindFile {
+	if !regular {
 		return ReadResult{}, proto.Errorf(proto.CodeOS, "%s is no file below the share's root", p.Path)
 	}
 	buf := make([]byte, readChunk)
@@ -73,5 +70,5 @@ func (m *Manager) Read(p ReadParams) (ReadResult, error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return ReadResult{}, proto.FromOS(err)
 	}
-	return ReadResult{Data: buf[:n], Size: st.Size, Key: keyOf(&st), EOF: p.Offset+int64(n) >= st.Size}, nil
+	return ReadResult{Data: buf[:n], Size: size, Key: key, EOF: p.Offset+int64(n) >= size}, nil
 }

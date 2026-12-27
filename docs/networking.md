@@ -226,6 +226,8 @@ default deny: it allows a CONNECT, or a plain-HTTP request, only to a host in th
 - MCP clients may change the allowlist only after `glov egress mcp <vm> on` (vm.json `"mcpEdits": true`); `off`, the
   default, refuses `egress_allow` and `egress_remove` so an MCP-only agent cannot widen its own way out. No MCP tool sets
   the switch. It does not stop an agent that can run `glov` in a Mac shell.
+- A Windows VM that you allow it with `glov peer allow` is another way out: commands there use that VM's network, not
+  this allowlist ([peer-vms.md](peer-vms.md)).
 - Names resolve on the Mac, so the guest needs no DNS. The Mac itself, the LAN, private and link-local ranges are
   refused even when allowlisted, and so is everything the host reaches without the proxy: there is no route.
 - A self-hosted service on a private network or VPN (an internal GitLab, say) needs `glov egress allow <vm> <host>

@@ -83,6 +83,7 @@ func New(version string) *Service {
 	mirrors := mirror.NewManager(mirror.StateDir, mirror.PrepareStateDir)
 	s.HandleAsync("sync.manifest", mirrors.Manifest)
 	s.HandleAsync("sync.apply", mirrors.Apply)
+	s.HandleAsync("sync.read", mirrors.Read)
 	// Inline, so that a cancel reaches the share before any later call does.
 	s.Handle("sync.status", mirrors.Status)
 	s.Handle("sync.cancel", mirrors.Cancel)

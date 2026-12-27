@@ -82,6 +82,7 @@ glov view win11
 - [Windows VMs](docs/windows.md): creating them, SSH, and syncing host folders into the guest
 - [Linux VMs](docs/linux.md): Ubuntu and Debian, and live host folder shares
 - [Run a coding agent in an isolated VM](docs/isolated-harness-vms.md): the threat model, setup, egress and its limits
+- [Let an isolated VM use a Windows VM](docs/peer-vms.md): building and testing on Windows from an agent's Linux VM
 - [Networking](docs/networking.md): what each engine's network reaches, isolated VMs, model API keys and port forwards
 - [Remote access](docs/remote.md): the VMs of another Mac or Windows PC over SSH
 - [Updates and resource use](docs/operations.md): updating the Guest Service, and `glov vm stats`

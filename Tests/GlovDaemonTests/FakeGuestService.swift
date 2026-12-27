@@ -123,7 +123,9 @@ final class FakeGuestService: @unchecked Sendable {
     }
 
     private func frame(_ message: JSONValue) -> Data {
-        let payload = (try? JSONEncoder().encode(message)) ?? Data()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes  // as the Guest Service
+        let payload = (try? encoder.encode(message)) ?? Data()
         var n = UInt32(payload.count).bigEndian
         return Data(bytes: &n, count: 4) + payload
     }
@@ -200,6 +202,14 @@ final class FakeGuestService: @unchecked Sendable {
         case "sync.cancel" where supportsSync: respond(fd, id)
         case "sync.status" where supportsSync && syncStatus != nil: respond(fd, id, result: syncStatus!)
         case "sync.apply" where supportsSync: syncApply(fd, id, p)
+        case "sync.read" where supportsSync:
+            guard case .string(let root)? = p["root"], case .string(let path)? = p["path"], case .int(let offset)? = p["offset"],
+                let file = files[root + "\\" + path.replacingOccurrences(of: "/", with: "\\")], offset <= file.count
+            else { return respond(fd, id, error: (2, "no such file")) }
+            let data = Data(file.dropFirst(offset).prefix(512 << 10))
+            respond(fd, id, result: [
+                "data": .string(data.base64EncodedString()), "size": .int(file.count), "key": "k", "eof": .bool(offset + data.count == file.count),
+            ])
         case "exec.start": startProcess(fd, id, p)
         case "exec.stdin":
             let pid = int(p["pid"])

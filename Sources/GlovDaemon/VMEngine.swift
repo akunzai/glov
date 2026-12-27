@@ -173,6 +173,8 @@ struct QEMUEngine: VMEngine {
 struct VZEngine: VMEngine {
     let home: GlovHome
     let secrets: SecretBroker
+    /// Serves what isolated VMs do on the VMs they were allowed.
+    var peers: PeerRelay?
     var clock: any GlovClock = .system
     /// The egress proxy's certificate authority, loaded (or made) at the first start of an isolated VM.
     let tls = EgressTLSSource()
@@ -206,11 +208,11 @@ struct VZEngine: VMEngine {
         return (nil, "no Virtualization.framework process holds \(held) open")
     }
 
-    /// An isolated VM reaches the network only through its egress proxy, made here.
+    /// An isolated VM reaches the network only through its egress proxy, made here, and other VMs only through `peers`.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
         let gate = config.isolated
             ? EgressGate(proxy: EgressProxy(config: config, home: home, tls: try await tls.get(home), secrets: secrets)) : nil
-        let vm = VZMachine(config: config, egress: gate?.accept)
+        let vm = VZMachine(config: config, egress: gate?.accept, peer: config.isolated ? peers?.accept(from: config.name) : nil)
         try await vm.start(restoring: loadSnapshot)
         return Launch(machine: vm, attached: false)
     }

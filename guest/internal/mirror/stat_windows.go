@@ -115,16 +115,33 @@ func fileKey(path string) (string, error) {
 		return "", &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	defer windows.CloseHandle(h)
+	_, k, _, err := statHandle(h)
+	if err != nil {
+		return "", &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	return k, nil
+}
+
+// statHandle is an open file's size and stat key, as listDir reports them, and
+// whether it is a regular file.
+func statHandle(h windows.Handle) (size int64, k string, regular bool, err error) {
 	var basic fileBasicInfo
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
-		return "", &os.PathError{Op: "stat", Path: path, Err: err}
+		return 0, "", false, err
 	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return "", &os.PathError{Op: "stat", Path: path, Err: err}
+		return 0, "", false, err
 	}
-	size := int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
-	return key(size, basic.LastWriteTime, basic.ChangeTime, uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow)), nil
+	size = int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow)
+	k = key(size, basic.LastWriteTime, basic.ChangeTime, uint64(info.FileIndexHigh)<<32|uint64(info.FileIndexLow))
+	return size, k, kindOf(info.FileAttributes) == kindFile, nil
+}
+
+const openRegular = os.O_RDONLY
+
+func statOpened(f *os.File) (size int64, key string, regular bool, err error) {
+	return statHandle(windows.Handle(f.Fd()))
 }
 
 // entryAt stats rel below r without following it if it is a reparse point,
