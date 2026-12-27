@@ -24,6 +24,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/egress"
+	"github.com/akunzai/glov/windows/internal/guest"
 	"github.com/akunzai/glov/windows/internal/hcs"
 	"github.com/akunzai/glov/windows/internal/rpc"
 )
@@ -112,7 +113,7 @@ func (m *Manager) CheckWindows(ctx context.Context) error { return m.host.CheckW
 type running struct {
 	spec    Spec
 	sys     system
-	session *session
+	session *Session
 	exited  chan struct{} // closed once HCS no longer runs the VM
 	stopped chan struct{} // closed once glovd has cleaned up after it
 	cancel  context.CancelFunc
@@ -300,10 +301,13 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, ports []hostPort)
 		j = newJobs()
 		m.jobs[spec.ID] = j
 	}
-	r := &running{spec: spec, sys: sys, session: newSession(j, spec.OnReady), exited: make(chan struct{}), stopped: make(chan struct{}), cancel: cancel}
-	r.session.onNotify = spec.OnNotify
+	dial := func(ctx context.Context, notify rpc.NotifyFunc) (*rpc.Client, error) {
+		return guest.Dial(ctx, id, notify)
+	}
+	r := &running{spec: spec, sys: sys, session: newSession(spec.Name, j, dial), exited: make(chan struct{}), stopped: make(chan struct{}), cancel: cancel}
+	r.session.onReady, r.session.onNotify = spec.OnReady, spec.OnNotify
 	m.vms[spec.ID] = r
-	go r.session.run(ctx, id)
+	go r.session.Run(ctx)
 	for _, p := range ports {
 		go p.serve(p.ln)
 	}
@@ -337,7 +341,7 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, ports []hostPort)
 		m.mu.Unlock()
 		closePorts(ports)
 		revokeMedia(spec)
-		j.stopped()
+		r.session.Stopped()
 		close(r.stopped)
 		slog.Info("VM stopped", "vm", spec.Name)
 	}()
@@ -371,7 +375,7 @@ func (m *Manager) Info(id string) (string, *api.GuestService) {
 	if !ok {
 		return "stopped", nil
 	}
-	return "running", r.session.status()
+	return "running", r.session.Status()
 }
 
 // GuestEnds counts the connections to the Guest Service that have ended since
@@ -386,7 +390,7 @@ func (m *Manager) GuestEnds(id string) int {
 }
 
 // ExecRunning counts the VM's exec jobs that have not exited, without glovd's
-// own (Maintenance) and those of ExecSpool.
+// own (Maintenance) and Commands.
 func (m *Manager) ExecRunning(id string) int {
 	m.mu.Lock()
 	j := m.jobs[id]

@@ -9,7 +9,7 @@ import (
 )
 
 func TestSessionEnds(t *testing.T) {
-	s := newSession(newJobs(), nil)
+	s := NewSession("vm", nil)
 	s.end() // a Guest Service that never answered
 	for i := range 2 {
 		s.begin(&rpc.Client{}, "l")
@@ -29,17 +29,17 @@ func TestSessionEnds(t *testing.T) {
 
 func TestJobsAreLostWithTheirGuestServiceOnly(t *testing.T) {
 	j := newJobs()
-	s := newSession(j, nil)
+	s := newSession("vm", j, nil)
 	connect := func(service string) {
 		s.begin(&rpc.Client{}, "l")
 		s.set("ready", &guestInfo{BootID: "b", ServiceID: service})
 	}
 	connect("one")
-	_, run, err := s.guest()
+	c, err := s.guest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := j.started(1, run, false, nil)
+	id := j.started(1, c.run, false, nil)
 	s.end()
 	connect("one")
 	if r, _ := j.read(id, 0, 1); r.Lost {
@@ -53,13 +53,13 @@ func TestJobsAreLostWithTheirGuestServiceOnly(t *testing.T) {
 }
 
 func TestSessionStatus(t *testing.T) {
-	s := newSession(newJobs(), nil)
-	if g := s.status(); g.State != "connecting" || g.OS != nil || g.Problem != nil {
+	s := NewSession("vm", nil)
+	if g := s.Status(); g.State != "connecting" || g.OS != nil || g.Problem != nil {
 		t.Fatalf("new session = %+v", g)
 	}
 	user := "root"
 	s.set("ready", &guestInfo{Version: "1.2", OS: "linux", User: &user, BootID: "b1"})
-	if g := s.status(); g.State != "ready" || *g.Version != "1.2" || *g.OS != "linux" || *g.User != "root" || *g.BootID != "b1" {
+	if g := s.Status(); g.State != "ready" || *g.Version != "1.2" || *g.OS != "linux" || *g.User != "root" || *g.BootID != "b1" {
 		t.Fatalf("ready = %+v", g)
 	}
 	if !s.ready() {
@@ -67,12 +67,12 @@ func TestSessionStatus(t *testing.T) {
 	}
 	s.set("unresponsive", nil)
 	s.silent = s.silent.Add(-7 * time.Second)
-	g := s.status()
+	g := s.Status()
 	if g.State != "unresponsive" || *g.Version != "1.2" || g.User != nil || g.BootID != nil || g.Problem == nil || !strings.Contains(*g.Problem, "7s") {
 		t.Fatalf("unresponsive = %+v (problem %v)", g, g.Problem)
 	}
 	s.set("connecting", nil)
-	if g := s.status(); g.Version != nil || g.Problem != nil {
+	if g := s.Status(); g.Version != nil || g.Problem != nil {
 		t.Fatalf("reconnecting = %+v", g)
 	}
 }

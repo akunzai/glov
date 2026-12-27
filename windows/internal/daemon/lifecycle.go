@@ -40,17 +40,15 @@ type Runner interface {
 	ExecStart(ctx context.Context, id string, p vmrun.ExecParams) (string, error)
 	ExecRead(id, job string, cursor, max int) (vmrun.Read, error)
 	ExecKill(ctx context.Context, id, job string) error
-	// ExecSpool is ExecStart with all output kept in spool; ExecEnd stops the
-	// job if it still runs, and forgets it.
-	ExecSpool(ctx context.Context, id string, p vmrun.ExecParams, spool vmrun.Spool) (job string, leased bool, err error)
-	ExecEnd(ctx context.Context, id, job string) error
+	// StartCommand is vmrun.Session.StartCommand.
+	StartCommand(id string, p vmrun.ExecParams, dir string, maxOutput int) (*vmrun.Command, error)
 	GuestCall(ctx context.Context, id, method string, params, result any) error
 	// DialSSH connects to the guest's sshd through its SSH relay.
 	DialSSH(ctx context.Context, id string) (io.ReadWriteCloser, error)
 	// DialDisplay connects to the RDP server of a Windows VM's display.
 	DialDisplay(ctx context.Context, id string) (net.Conn, error)
 	// ExecRunning counts the VM's exec jobs that have not exited, without
-	// glovd's own (Maintenance) and those of ExecSpool.
+	// glovd's own (Maintenance) and Commands.
 	ExecRunning(id string) int
 	// Usage measures the running VM on the host.
 	Usage(id string) (vmrun.Usage, error)

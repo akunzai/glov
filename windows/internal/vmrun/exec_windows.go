@@ -12,18 +12,16 @@ import (
 	"github.com/Microsoft/go-winio/pkg/guid"
 	"golang.org/x/sys/windows"
 
-	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/guest"
-	"github.com/akunzai/glov/windows/internal/rpc"
 	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
-// guest is the running VM id's Guest Service connection and guestInfo.run.
-func (m *Manager) guest(id string) (*rpc.Client, string, error) {
+// guest is the connection to the running VM id's Guest Service.
+func (m *Manager) guest(id string) (connection, error) {
 	r, ok := m.get(id)
 	if !ok {
-		return nil, "", ErrNotRunning
+		return connection{}, ErrNotRunning
 	}
 	return r.session.guest()
 }
@@ -40,74 +38,21 @@ func (m *Manager) jobsOf(id string) (*jobs, error) {
 
 // ExecStart starts p in the VM's guest and returns the job's ID.
 func (m *Manager) ExecStart(ctx context.Context, id string, p ExecParams) (string, error) {
-	job, _, err := m.execStart(ctx, id, p, nil)
+	r, ok := m.get(id)
+	if !ok {
+		return "", ErrNotRunning
+	}
+	job, _, err := r.session.start(ctx, p, nil)
 	return job, err
 }
 
-// ExecSpool is ExecStart with all output kept in spool, which ExecEnd closes;
-// on an error the caller does. The command ends with the connection to the Guest
-// Service, unless leased is false: that service is too old.
-func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool Spool) (job string, leased bool, err error) {
+// StartCommand is Session.StartCommand on the running VM id.
+func (m *Manager) StartCommand(id string, p ExecParams, dir string, maxOutput int) (*Command, error) {
 	r, ok := m.get(id)
 	if !ok {
-		return "", false, ErrNotRunning
+		return nil, ErrNotRunning
 	}
-	p.Lease = r.session.currentLease()
-	// A command that wrote too much is stopped at once, however slowly its
-	// output is read.
-	spool.full = func(job string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		m.ExecKill(ctx, id, job) // ExecEnd tries again
-	}
-	return m.execStart(ctx, id, p, &spool)
-}
-
-func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool *Spool) (job string, leased bool, err error) {
-	c, run, err := m.guest(id)
-	if err != nil {
-		return "", false, err
-	}
-	j, err := m.jobsOf(id)
-	if err != nil {
-		return "", false, err
-	}
-	defer j.begin()()
-	var res struct {
-		PID    int  `json:"pid"`
-		Leased bool `json:"leased"`
-	}
-	if err := c.Call(ctx, "exec.start", p, &res); err != nil {
-		return "", false, err
-	}
-	return j.started(res.PID, run, p.Maintenance, spool), res.Leased, nil
-}
-
-// ExecEnd ends a job of ExecSpool if it still runs, and forgets it. While the
-// Guest Service does not answer it waits for it, until ctx ends.
-func (m *Manager) ExecEnd(ctx context.Context, id, job string) error {
-	j, err := m.jobsOf(id)
-	if err != nil {
-		return err
-	}
-	defer j.end(job)
-	for {
-		if _, err := j.pid(job); err != nil {
-			return nil // it has ended
-		}
-		err := m.ExecKill(ctx, id, job)
-		if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Code == proto.CodeNotFound {
-			j.forget(job)
-			return nil
-		} else if ok || err == nil || errors.Is(err, ErrNotRunning) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return err
-		case <-time.After(redialWait):
-		}
-	}
+	return r.session.StartCommand(p, dir, maxOutput)
 }
 
 // ExecRead returns a job's output from cursor on, at most max bytes.
@@ -125,15 +70,14 @@ func (m *Manager) ExecKill(ctx context.Context, id, job string) error {
 	if err != nil {
 		return err
 	}
-	pid, err := j.pid(job)
-	if err != nil {
+	if _, err := j.pid(job); err != nil {
 		return err
 	}
-	c, _, err := m.guest(id)
-	if err != nil {
-		return err
+	r, ok := m.get(id)
+	if !ok {
+		return ErrNotRunning
 	}
-	return c.Call(ctx, "exec.kill", map[string]int{"pid": pid}, nil)
+	return r.session.kill(ctx, job)
 }
 
 // GuestCall passes one of FileMethods or SyncMethods, or guest.stats for
@@ -143,7 +87,7 @@ func (m *Manager) GuestCall(ctx context.Context, id, method string, params, resu
 	if !FileMethods[method] && !SyncMethods[method] && method != "guest.stats" && method != "secrets.sync" && method != "display.set" {
 		return errors.New("not a Guest Service method glovd passes on: " + method)
 	}
-	c, _, err := m.guest(id)
+	c, err := m.guest(id)
 	if err != nil {
 		return err
 	}
