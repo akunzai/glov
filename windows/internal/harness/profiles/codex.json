@@ -115,7 +115,10 @@
     {"host": ".codex/AGENTS.md", "guest": ".codex/AGENTS.md"},
     {"host": ".agents/skills", "guest": ".agents/skills"},
     {"host": ".codex/agents", "guest": ".codex/agents"},
-    {"host": ".codex/prompts", "guest": ".codex/prompts"}
+    {"host": ".codex/prompts", "guest": ".codex/prompts"},
+    {"host": ".agents/AGENTS.md", "guest": ".agents/AGENTS.md"},
+    {"host": ".agents/USER.md", "guest": ".agents/USER.md"},
+    {"host": ".agents/rules", "guest": ".agents/rules"}
   ],
   "sessions": [".codex/sessions"]
 }

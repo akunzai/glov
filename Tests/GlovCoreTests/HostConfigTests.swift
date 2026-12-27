@@ -62,6 +62,10 @@ import Testing
             "hostConfig /etc: give a relative path inside the home directory",
             "hostConfig .codex: overlaps .codex/config.toml, which glov writes",
         ])
-        for p in HarnessProfile.all { #expect(!(p.hostConfig ?? []).isEmpty, "\(p.name)") }
+        for p in HarnessProfile.all {
+            let guests = (p.hostConfig ?? []).map(\.guest)
+            #expect(Set(guests).isSuperset(of: [".agents/AGENTS.md", ".agents/USER.md", ".agents/rules", ".agents/skills"]), "\(p.name)")
+            #expect(!guests.contains(".agents"), "\(p.name): its memories stay on the Mac")
+        }
     }
 }

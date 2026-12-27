@@ -226,6 +226,27 @@ so they survive the revert that starts each task (`--no-sessions` at `vm create`
 a task did; never resume them with a harness on the Mac, since the guest wrote them.
 [docs/networking.md](networking.md#harness-profiles) has the details.
 
+## Notes shared with the VM
+
+The install copies your shared instructions and skills (`~/.agents/AGENTS.md`, `USER.md`, `rules` and `skills`) one way.
+Notes that agents write under `~/.agents/memories` are not copied. To let the agent in a VM read and write those of its
+project, share that one folder and link it to the path the agent looks in. On a Mac, for the project `app`:
+
+```sh
+mkdir -p ~/.agents/memories/projects/app
+glov vm stop <vm>          # shares are attached at the start
+glov share add <vm> memories ~/.agents/memories/projects/app
+glov vm start <vm> && glov vm wait <vm> guest-ready
+glov exec <vm> --as user -- sh -c 'mkdir -p ~/.agents/memories/projects && ln -sfn /mnt/memories ~/.agents/memories/projects/app'
+```
+
+On a Windows host, add the share with `--live` while the VM runs, and link the guest path that `glov share list <vm>`
+shows: the folder and the guest's copy are kept in step both ways.
+
+**This opens the boundary a little.** An agent outside the VM reads these notes later, so a hostile harness can leave
+instructions in them. Review what a VM wrote before you rely on it. Share only the project's own folder: whatever is
+shared, the VM can read and send to any host it may reach.
+
 ## Subscriptions
 
 ```sh
