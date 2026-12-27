@@ -138,7 +138,7 @@ import Testing
         var u = GuestServiceUpdate(vm: "win11", binary: path, home: f.home, client: f.client)
         // The daemon has no VM process here, so it reports the VM stopped. Report the fake agent: ready, except after the
         // install ran and until the host has reconnected (the restart drops the connection a little later, which a slow
-        // host may not have seen yet).
+        // host may not have seen yet), and on a new connection after that, in case a slow host polls only then.
         let before = f.fake.accepted
         u.adjustStatus = { [fake = f.fake] i in
             var i = i
@@ -148,7 +148,7 @@ import Testing
                     || "\($0["argv"] ?? [])".contains("\"/run\"")
             }
             let restarting = ran && fake.accepted <= before
-            i.agent = .init(state: restarting ? "connecting" : "ready", os: fake.os, version: "0.0-fake")
+            i.agent = .init(state: restarting ? "connecting" : "ready", os: fake.os, version: "0.0-fake", connectionID: "\(fake.accepted)")
             return i
         }
         u.timeout = 10
