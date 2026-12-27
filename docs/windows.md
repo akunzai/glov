@@ -185,6 +185,21 @@ how to put it back (`glov vm configure win11 --balloon on`, installing or removi
 Disk-only snapshots of a stopped VM are not affected, and live snapshots taken before glov recorded the machine are
 not checked.
 
+## Restarting after a live snapshot
+
+On Homebrew's `qemu` (11.2.0 and earlier) or `glov-qemu` before 11.1.3_1, a Windows VM hangs when Windows restarts after a
+live snapshot was taken since the VM started: the screen stays off and one vCPU stays busy. When a live snapshot ends,
+QEMU on macOS makes the UEFI flash writable for the guest, whose writes then no longer reach QEMU, and the firmware
+waits forever. Install or upgrade `glov-qemu`, which is patched, then
+stop and start the VM once:
+
+```sh
+brew install akunzai/tap/glov-qemu   # or: brew upgrade glov-qemu
+```
+
+Without it, stop and start the VM (`glov vm stop`, `glov vm start`) instead of restarting Windows. A VM that hangs already
+needs `glov vm stop --force`.
+
 ## Sync host folders into a Windows VM
 
 A Windows guest cannot mount a host folder. Instead, declare the folder once as a **share** and mirror it into the guest

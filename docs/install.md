@@ -10,7 +10,8 @@
 - `brew install qemu swtpm wimlib`, for Windows guests: QEMU and its UEFI firmware, a software TPM, and `wimlib-imagex`
   to build the install ISO
 - Optional, for Windows guests: `brew install akunzai/tap/glov-qemu`, a QEMU build whose virtio-balloon gives the memory a
-  guest hands over back to macOS (Homebrew's `qemu` keeps it on macOS), for `glov vm balloon`. It is keg-only, so it
+  guest hands over back to macOS (Homebrew's `qemu` keeps it on macOS), for `glov vm balloon`, and which lets Windows
+  restart after a live snapshot ([windows.md](windows.md#restarting-after-a-live-snapshot)). It is keg-only, so it
   stays off `PATH` and leaves `qemu` alone; `glovd` uses it for Windows VMs whenever it is installed, with the UEFI
   firmware that ships with it, so upgrading one formula never pairs its firmware with the other's QEMU. Keep `qemu`
   installed as well: VMs fall back to it, and its firmware, if `glov-qemu` is removed.
