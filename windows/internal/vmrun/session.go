@@ -11,10 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Microsoft/go-winio/pkg/guid"
-
 	"github.com/akunzai/glov/windows/internal/api"
-	"github.com/akunzai/glov/windows/internal/guest"
 	"github.com/akunzai/glov/windows/internal/rpc"
 )
 
@@ -46,9 +43,19 @@ type guestInfo struct {
 // service keeps output and exits for the next one.
 func (i *guestInfo) run() string { return i.BootID + "/" + i.ServiceID }
 
-// session is the host's connection to one VM's Guest Service.
-type session struct {
+// Dialer connects to a Guest Service, or gives up when ctx ends; notify takes
+// that service's notifications.
+type Dialer func(ctx context.Context, notify rpc.NotifyFunc) (*rpc.Client, error)
+
+// Session is the host's connection to one VM's Guest Service. It redials for
+// as long as Run runs.
+type Session struct {
+	name string // the VM's
+	dial Dialer
 	jobs *jobs // the VM's, kept across boots
+	// commandWait bounds a Command's start, and its end while the Guest Service
+	// does not answer.
+	commandWait time.Duration
 
 	mu     sync.Mutex
 	state  string // "connecting", "ready" or "unresponsive"
@@ -58,37 +65,46 @@ type session struct {
 	lease  string      // the connection's, sent with each heartbeat
 	conns  int         // connections established, for ConnectionID
 	ended  int         // those of them that ended
+	off    bool        // the VM stopped
 	// onReady runs once each connection is ready.
 	onReady func()
 	// onNotify receives the notifications notify does not handle.
 	onNotify func(method string, params jsontext.Value)
 }
 
-func newSession(j *jobs, onReady func()) *session {
-	return &session{state: "connecting", jobs: j, onReady: onReady}
+// NewSession is for the VM called name, without jobs of an earlier one.
+func NewSession(name string, dial Dialer) *Session { return newSession(name, newJobs(), dial) }
+
+func newSession(name string, j *jobs, dial Dialer) *Session {
+	return &Session{name: name, dial: dial, state: "connecting", jobs: j, commandWait: 30 * time.Second}
 }
 
-// guest returns the connection to a Guest Service that answers, and its
-// guestInfo.run.
-func (s *session) guest() (*rpc.Client, string, error) {
+// connection is one to a Guest Service that answers.
+type connection struct {
+	*rpc.Client
+	run   string // guestInfo.run
+	lease string
+}
+
+func (s *Session) guest() (connection, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
 	case s.state == "unresponsive":
-		return nil, "", errors.New("the Guest Service is not responding")
+		return connection{}, errors.New("the Guest Service is not responding")
 	case s.state != "ready" || s.client == nil:
-		return nil, "", errors.New("the Guest Service is not ready yet: glov vm wait <vm> guest-ready")
+		return connection{}, errors.New("the Guest Service is not ready yet: glov vm wait <vm> guest-ready")
 	}
-	return s.client, s.info.run(), nil
+	return connection{s.client, s.info.run(), s.lease}, nil
 }
 
-func (s *session) ready() bool {
+func (s *Session) ready() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state == "ready"
 }
 
-func (s *session) set(state string, info *guestInfo) {
+func (s *Session) set(state string, info *guestInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if state == "unresponsive" && s.state != "unresponsive" {
@@ -103,8 +119,8 @@ func (s *session) set(state string, info *guestInfo) {
 	}
 }
 
-// status is the Guest Service part of vm.status.
-func (s *session) status() *api.GuestService {
+// Status is the Guest Service part of vm.status.
+func (s *Session) Status() *api.GuestService {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g := &api.GuestService{State: s.state}
@@ -125,10 +141,10 @@ func (s *session) status() *api.GuestService {
 	return g
 }
 
-// run keeps a connection to the Guest Service until ctx ends.
-func (s *session) run(ctx context.Context, vmID guid.GUID) {
+// Run keeps a connection to the Guest Service until ctx ends.
+func (s *Session) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		s.connect(ctx, vmID)
+		s.connect(ctx)
 		if ctx.Err() == nil {
 			s.set("connecting", nil)
 			select {
@@ -141,9 +157,9 @@ func (s *session) run(ctx context.Context, vmID guid.GUID) {
 
 // connect dials once and, if the Guest Service answers, heartbeats until
 // the connection ends.
-func (s *session) connect(ctx context.Context, vmID guid.GUID) {
+func (s *Session) connect(ctx context.Context) {
 	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
-	c, err := guest.Dial(dctx, vmID, s.notify)
+	c, err := s.dial(dctx, s.notify)
 	cancel()
 	if err != nil {
 		return
@@ -177,14 +193,14 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 	}
 }
 
-func (s *session) begin(c *rpc.Client, lease string) {
+func (s *Session) begin(c *rpc.Client, lease string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.client, s.lease = c, lease
 	s.conns++
 }
 
-func (s *session) end() {
+func (s *Session) end() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.client != nil {
@@ -193,14 +209,14 @@ func (s *session) end() {
 	}
 }
 
-func (s *session) ends() int {
+func (s *Session) ends() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ended
 }
 
 // notify handles the Guest Service's notifications.
-func (s *session) notify(method string, params jsontext.Value) {
+func (s *Session) notify(method string, params jsontext.Value) {
 	switch method {
 	case "guest.ready":
 		var info guestInfo
@@ -221,7 +237,7 @@ func (s *session) notify(method string, params jsontext.Value) {
 			Code int `json:"code"`
 		}
 		if json.Unmarshal(params, &p) == nil {
-			s.jobs.exit(p.PID, p.Code)
+			s.jobs.exit(p.PID, p.Code, s.connectedLease())
 		}
 	default:
 		if s.onNotify != nil {
@@ -230,15 +246,32 @@ func (s *session) notify(method string, params jsontext.Value) {
 	}
 }
 
-// currentLease is the lease of the last connection.
-func (s *session) currentLease() string {
+// Stopped says that the VM is off: the jobs that still ran are lost.
+func (s *Session) Stopped() {
+	s.mu.Lock()
+	s.off = true
+	s.mu.Unlock()
+	s.jobs.stopped()
+}
+
+func (s *Session) isOff() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.off
+}
+
+// connectedLease is the lease of the connection that is up, or empty.
+func (s *Session) connectedLease() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client == nil {
+		return ""
+	}
 	return s.lease
 }
 
 // heartbeat calls guest.info and records the answer.
-func (s *session) heartbeat(ctx context.Context, c *rpc.Client, lease string) bool {
+func (s *Session) heartbeat(ctx context.Context, c *rpc.Client, lease string) bool {
 	cctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
 	var info guestInfo

@@ -478,11 +478,9 @@ func (f *fakeRunner) ExecKill(_ context.Context, id, job string) error {
 	return nil
 }
 
-func (f *fakeRunner) ExecSpool(context.Context, string, vmrun.ExecParams, vmrun.Spool) (string, bool, error) {
-	return "", false, errors.New("only peerRunner spools")
+func (f *fakeRunner) StartCommand(string, vmrun.ExecParams, string, int) (*vmrun.Command, error) {
+	return nil, errors.New("only peerRunner has a Guest Service that runs commands")
 }
-
-func (f *fakeRunner) ExecEnd(context.Context, string, string) error { return nil }
 
 func (f *fakeRunner) GuestCall(ctx context.Context, id, method string, params, result any) error {
 	if !f.Running(id) {

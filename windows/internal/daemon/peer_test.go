@@ -23,6 +23,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/peer"
 	"github.com/akunzai/glov/windows/internal/recordlog"
+	"github.com/akunzai/glov/windows/internal/rpc"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/vmrun"
 )
@@ -42,34 +43,17 @@ type peerRunner struct {
 	// script writes a command's output to w; it holds until killed when it
 	// returns nil.
 	script func(argv []string, w io.Writer) *int
-	jobs   map[string]*spooled
 	killed int
+	pid    int
+	// session is the host's to win11's Guest Service, which guestService
+	// plays; guest is that service's end of the connection.
+	session *vmrun.Session
+	guest   net.Conn
 }
 
 type guestCalled struct {
 	method string
 	params map[string]any
-}
-
-type spooled struct {
-	mu       sync.Mutex
-	spool    vmrun.Spool
-	size     int
-	overflow bool
-	code     *int
-	lost     bool
-}
-
-func (s *spooled) Write(b []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.overflow || s.size+len(b) > s.spool.Max {
-		s.overflow = true
-		return len(b), nil
-	}
-	n, err := s.spool.File.WriteAt(b, int64(s.size))
-	s.size += n
-	return n, err
 }
 
 func (r *peerRunner) requests(method string) []map[string]any {
@@ -123,58 +107,97 @@ func (r *peerRunner) GuestCall(ctx context.Context, id, method string, params, r
 	return json.Unmarshal([]byte(answer), result)
 }
 
-func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams, s vmrun.Spool) (string, bool, error) {
-	r.called("exec.start", p)
+func (r *peerRunner) StartCommand(_ string, p vmrun.ExecParams, dir string, maxOutput int) (*vmrun.Command, error) {
+	return r.session.StartCommand(p, dir, maxOutput)
+}
+
+func (r *peerRunner) Stop(ctx context.Context, id string, force bool) error {
+	err := r.fakeRunner.Stop(ctx, id, force)
+	r.session.Stopped()
+	return err
+}
+
+// restartGuest ends the connection to the Guest Service, which then answers
+// again.
+func (r *peerRunner) restartGuest() {
 	r.pmu.Lock()
 	defer r.pmu.Unlock()
-	if r.noUser {
-		return "", false, proto.Errorf(proto.CodeNoUser, "no user is signed in")
-	}
-	j := &spooled{spool: s}
-	job := fmt.Sprint("peer", len(r.jobs))
-	if r.jobs == nil {
-		r.jobs = map[string]*spooled{}
-	}
-	r.jobs[job] = j
-	script := r.script
-	go func() {
-		code := new(int)
-		if script != nil {
-			code = script(p.Argv, j)
+	r.guest.Close()
+}
+
+// dialGuest connects to a new guestService.
+func (r *peerRunner) dialGuest(_ context.Context, notify rpc.NotifyFunc) (*rpc.Client, error) {
+	host, guest := net.Pipe()
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	r.guest = guest
+	go r.guestService(proto.NewConn(guest))
+	return rpc.New(host, notify), nil
+}
+
+// guestOutput writes a command's output.
+type guestOutput struct {
+	c   *proto.Conn
+	pid int
+}
+
+func (o guestOutput) Write(b []byte) (int, error) {
+	return len(b), o.c.Notify("exec.output", map[string]any{"pid": o.pid, "data": b})
+}
+
+// guestStarted is exec.start's answer; begin runs the command once it is sent.
+type guestStarted struct {
+	PID    int  `json:"pid"`
+	Leased bool `json:"leased"`
+	begin  func()
+}
+
+func (s guestStarted) Sent(bool) { go s.begin() }
+
+func (r *peerRunner) guestService(c *proto.Conn) {
+	s := proto.NewServer()
+	running := map[int]bool{}
+	s.Handle("guest.info", func(struct{}) (map[string]string, error) {
+		return map[string]string{"version": "1", "os": api.Windows, "bootId": "b", "serviceId": "s"}, nil
+	})
+	s.Handle("exec.start", func(p vmrun.ExecParams) (guestStarted, error) {
+		r.called("exec.start", p)
+		r.pmu.Lock()
+		defer r.pmu.Unlock()
+		if r.noUser {
+			return guestStarted{}, proto.Errorf(proto.CodeNoUser, "no user is signed in")
 		}
-		j.mu.Lock()
-		defer j.mu.Unlock()
-		j.code = code
-	}()
-	return job, !r.oldService, nil
-}
-
-func (r *peerRunner) ExecRead(id, job string, cursor, max int) (vmrun.Read, error) {
-	r.pmu.Lock()
-	j, ok := r.jobs[job]
-	r.pmu.Unlock()
-	if !ok { // one of glovd's own
-		return r.fakeRunner.ExecRead(id, job, cursor, max)
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	b := make([]byte, min(max, j.size-cursor))
-	if _, err := j.spool.File.ReadAt(b, int64(cursor)); err != nil && len(b) > 0 {
-		return vmrun.Read{}, err
-	}
-	return vmrun.Read{Data: b, Cursor: cursor + len(b), Exited: j.code != nil, Code: j.code, Lost: j.lost || !r.Running(id), Overflow: j.overflow}, nil
-}
-
-func (r *peerRunner) ExecEnd(_ context.Context, _, job string) error {
-	r.pmu.Lock()
-	defer r.pmu.Unlock()
-	j := r.jobs[job]
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.code == nil {
+		r.pid++
+		pid, script := r.pid, r.script
+		running[pid] = true
+		return guestStarted{pid, !r.oldService, func() {
+			code := new(int)
+			if script != nil {
+				code = script(p.Argv, guestOutput{c, pid})
+			}
+			if code == nil {
+				return
+			}
+			r.pmu.Lock()
+			delete(running, pid)
+			r.pmu.Unlock()
+			c.Notify("exec.exit", map[string]int{"pid": pid, "code": *code})
+		}}, nil
+	})
+	s.Handle("exec.kill", func(p struct {
+		PID int `json:"pid"`
+	}) (struct{}, error) {
+		r.pmu.Lock()
+		defer r.pmu.Unlock()
+		if !running[p.PID] {
+			return struct{}{}, proto.Errorf(proto.CodeNotFound, "no such process")
+		}
+		delete(running, p.PID)
 		r.killed++
-	}
-	return nil
+		go c.Notify("exec.exit", map[string]int{"pid": p.PID, "code": 1})
+		return struct{}{}, nil
+	})
+	s.Serve(context.Background(), c)
 }
 
 func (r *peerRunner) kills() int {
@@ -232,7 +255,12 @@ func newPeerFixture(t *testing.T) *peerFixture {
 		}
 	})
 	p.call = call
-	// After the callers' connections closed, before the directory goes.
+	p.r.session = vmrun.NewSession("win11", p.r.dialGuest)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go p.r.session.Run(ctx)
+	// After the callers' connections closed, before the directory goes and
+	// the Guest Service.
 	t.Cleanup(func() { p.sessions(0) })
 	for _, vm := range []string{"box", "elsewhere", "win11"} {
 		p.must(call(api.MethodVMStart, api.VMParams{VM: vm}, nil))
@@ -247,6 +275,7 @@ func newPeerFixture(t *testing.T) *peerFixture {
 		t.Cleanup(func() { l.Close() })
 	}
 	p.peers(api.MethodPeerAllow)
+	p.eventually(func() bool { return p.r.session.Status().ConnectionID != nil })
 	return p
 }
 
@@ -818,9 +847,7 @@ func TestARestartedGuestServiceEndsThePeerCommand(t *testing.T) {
 	p.r.script = hold
 	c := p.caller("box")
 	c.ok("peer.exec", execOf("Restart-Service"))
-	p.r.mu.Lock()
-	p.r.ends++
-	p.r.mu.Unlock()
+	p.r.restartGuest()
 	m, _ := c.next()
 	want(t, "exec.exit", string(m.Params), `{"error":"lost the command: the VM or its Guest Service stopped"}`)
 }

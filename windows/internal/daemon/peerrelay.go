@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/akunzai/glov/guest/proto"
-	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/peer"
 	"github.com/akunzai/glov/windows/internal/recordlog"
 	"github.com/akunzai/glov/windows/internal/store"
@@ -564,58 +562,29 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 	if program := strings.ReplaceAll(p.Argv[0], "/", `\`); strings.Contains(program, `\`) && !strings.HasPrefix(program, `\`) && !strings.Contains(program, ":") {
 		p.Argv[0] = cwd + `\` + program
 	}
-	dir := filepath.Join(s.d.Store.Root, peerOutputDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	out, err := os.CreateTemp(dir, "")
-	if err != nil {
-		return err
-	}
-	limit := cmp.Or(s.d.peers.maxOutput, maxPeerOutput)
-	ends := s.d.VMs.GuestEnds(r.ID)
-	var job string
-	var leased bool
-	started, abandoned, ended := make(chan error, 1), make(chan struct{}), make(chan struct{})
-	// A goroutine of its own waits for the answer, however late: only then can
-	// the command be stopped.
-	go func() {
-		defer close(ended)
-		defer os.Remove(out.Name())
-		defer out.Close()
-		var err error
-		job, leased, err = s.d.VMs.ExecSpool(context.WithoutCancel(s.ctx), r.ID, vmrun.ExecParams{Argv: p.Argv, Cwd: cwd, As: "user"}, vmrun.Spool{File: out, Max: limit})
-		started <- err
-		if err != nil {
-			return
-		}
-		<-abandoned
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), peerCleanup)
-		defer cancel()
-		if err := s.d.VMs.ExecEnd(ctx, r.ID, job); err != nil {
-			slog.Warn("stopping an isolated VM's command", "vm", s.vm, "peer", r.Name, "err", err)
-		}
-	}()
-	select {
-	case err = <-started:
-	case <-time.After(peerCleanup):
-		close(abandoned)
-		return fmt.Errorf("VM %s did not start the command within %s", r.Name, peerCleanup)
-	}
+	cmd, err := s.d.VMs.StartCommand(r.ID, vmrun.ExecParams{Argv: p.Argv, Cwd: cwd, As: "user"},
+		filepath.Join(s.d.Store.Root, peerOutputDir), cmp.Or(s.d.peers.maxOutput, maxPeerOutput))
 	if err != nil {
 		return peerGuestErr(r, err)
 	}
-	defer func() {
-		close(abandoned)
-		<-ended
-	}()
+	defer cmd.Close()
 	answer := map[string]string{}
-	if !leased {
+	if !cmd.Leased() {
 		answer["note"] = fmt.Sprintf("the Guest Service of VM %s is older than the host's glov: if either restarts, this command may run on there. Its owner can update it, on the host, with: glov vm guest update %s", r.Name, r.Name)
 	}
 	s.reply(id, answer)
 	s.answered = true
-	code, err := s.follow(r, job, limit, ends)
+	ctx, stop := context.WithCancelCause(s.ctx)
+	defer stop(nil)
+	s.c.SetReadDeadline(time.Time{})
+	go s.watch(ctx, stop, r)
+	code, err := cmd.Follow(ctx, func(data []byte) error {
+		if s.notify("exec.output", map[string][]byte{"data": data}) != nil {
+			return errPeerLeft
+		}
+		s.rec.Bytes += int64(len(data))
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -624,65 +593,25 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 	return nil
 }
 
-// follow sends the command's output as it is written, until it exits. The
-// guest closing its end (Ctrl+C) ends it. So does the end of the connection to
-// the Guest Service, of which there had been ends before the start: a service
-// that was restarted never reports the exit.
-func (s *peerSession) follow(r store.Record, job string, limit, ends int) (int, error) {
-	left := errors.New("stopped: glov-peer ended")
-	gone := make(chan struct{})
-	s.c.SetReadDeadline(time.Time{})
+var errPeerLeft = errors.New("stopped: glov-peer ended")
+
+// watch stops a command once the guest closes its end (Ctrl+C) or may no
+// longer use the other VM, until ctx ends.
+func (s *peerSession) watch(ctx context.Context, stop context.CancelCauseFunc, r store.Record) {
 	go func() {
-		defer close(gone)
 		io.Copy(io.Discard, s.c)
+		stop(errPeerLeft)
 	}()
-	checked, heard, cursor := time.Now(), time.Now(), 0
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
 	for {
 		select {
-		case <-s.ctx.Done():
-			return 0, context.Cause(s.ctx)
-		case <-gone:
-			return 0, left
-		default:
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
-		if time.Since(checked) > time.Second {
-			if err := s.stillAllowed(r); err != nil {
-				return 0, err
-			}
-			checked = time.Now()
-		}
-		rd, err := s.d.VMs.ExecRead(r.ID, job, cursor, api.MaxReadBytes)
-		if err != nil {
-			return 0, fmt.Errorf("lost the command: %w", err)
-		}
-		if len(rd.Data) > 0 {
-			if s.notify("exec.output", map[string][]byte{"data": rd.Data}) != nil {
-				return 0, left
-			}
-			cursor = rd.Cursor
-			s.rec.Bytes = int64(cursor)
-			continue
-		}
-		switch {
-		case rd.Overflow:
-			return 0, fmt.Errorf("stopped: the command wrote more than %d MiB", limit>>20)
-		case rd.Dropped:
-			return 0, errors.New("stopped: some of the command's output was lost")
-		case rd.Exited && rd.Code != nil:
-			return *rd.Code, nil
-		case rd.Lost || rd.Exited || s.d.VMs.GuestEnds(r.ID) != ends:
-			return 0, errors.New("lost the command: the VM or its Guest Service stopped")
-		}
-		if s.d.peerReady(r) == nil {
-			heard = time.Now()
-		} else if time.Since(heard) > time.Minute {
-			return 0, errors.New("lost the command: the VM no longer answers")
-		}
-		// Polling, as glov exec does; at most maxPeerCommands per VM at once.
-		select {
-		case <-s.ctx.Done():
-		case <-gone:
-		case <-time.After(50 * time.Millisecond):
+		if err := s.stillAllowed(r); err != nil {
+			stop(err)
 		}
 	}
 }

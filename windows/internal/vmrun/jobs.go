@@ -45,14 +45,16 @@ type Read struct {
 	Code    *int
 	Lost    bool
 	Dropped bool
-	// Overflow: a spooled job wrote more than its Spool takes, and the rest
+	// Overflow: a spooled job wrote more than its spoolFile takes, and the rest
 	// was dropped.
 	Overflow bool
+	// lease is that of the connection the exit was heard on.
+	lease string
 }
 
-// Spool is a file that keeps all of a job's output, for a reader that must
-// miss nothing and may be slow; the job's reader closes it with ExecEnd.
-type Spool struct {
+// spoolFile is a file that keeps all of a job's output, for a reader that must
+// miss nothing and may be slow; the job's reader closes it with Command.Close.
+type spoolFile struct {
 	File *os.File
 	// Max is the most bytes it takes.
 	Max int
@@ -69,17 +71,18 @@ type job struct {
 	base    int    // offset of buf[0] in the whole output
 	exited  bool
 	code    *int
+	lease   string // of the connection that told of the exit
 	lost    bool
 	changed time.Time
 	// internal: glovd's own, or a spooled one, which its caller accounts for.
 	internal bool
 	// spool, if set, takes the output in place of buf: size bytes so far.
-	spool    *Spool
+	spool    *spoolFile
 	size     int
 	overflow bool
 	// dropped: something of a spooled job's output is missing.
 	dropped bool
-	// ended: ExecEnd was called, so what the job still writes goes nowhere.
+	// ended: Command.Close was called, so what the job still writes goes nowhere.
 	ended bool
 }
 
@@ -170,7 +173,7 @@ func (j *jobs) begin() (done func()) {
 
 // started registers the job exec.start answered with pid, on run; maintenance
 // is ExecParams's, and spool, if not nil, takes its output.
-func (j *jobs) started(pid int, run string, maintenance bool, spool *Spool) string {
+func (j *jobs) started(pid int, run string, maintenance bool, spool *spoolFile) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.prune()
@@ -221,14 +224,14 @@ func (j *jobs) output(pid int, data []byte) {
 	}
 }
 
-func (j *jobs) exit(pid, code int) {
+func (j *jobs) exit(pid, code int, lease string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	jb := j.forPID(pid)
 	if jb == nil {
 		return
 	}
-	jb.exited, jb.code = true, &code
+	jb.exited, jb.code, jb.lease = true, &code, lease
 	if jb.id != "" {
 		delete(j.byPID, pid)
 	}
@@ -261,7 +264,7 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 	if !ok {
 		return Read{}, ErrNoJob
 	}
-	r := Read{Exited: jb.exited, Code: jb.code, Lost: jb.lost}
+	r := Read{Exited: jb.exited, Code: jb.code, Lost: jb.lost, lease: jb.lease}
 	if jb.spool != nil {
 		cursor = min(cursor, jb.size)
 		r.Data = make([]byte, min(max, jb.size-cursor))

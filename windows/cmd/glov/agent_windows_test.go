@@ -58,10 +58,9 @@ func (stubRunner) ExecRead(string, string, int, int) (vmrun.Read, error) {
 	return vmrun.Read{}, vmrun.ErrNotRunning
 }
 func (stubRunner) ExecKill(context.Context, string, string) error { return vmrun.ErrNotRunning }
-func (stubRunner) ExecSpool(context.Context, string, vmrun.ExecParams, vmrun.Spool) (string, bool, error) {
-	return "", false, vmrun.ErrNotRunning
+func (stubRunner) StartCommand(string, vmrun.ExecParams, string, int) (*vmrun.Command, error) {
+	return nil, vmrun.ErrNotRunning
 }
-func (stubRunner) ExecEnd(context.Context, string, string) error { return vmrun.ErrNotRunning }
 func (stubRunner) GuestCall(context.Context, string, string, any, any) error {
 	return vmrun.ErrNotRunning
 }
