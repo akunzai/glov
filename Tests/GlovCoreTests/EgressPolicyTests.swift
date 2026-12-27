@@ -40,6 +40,12 @@ import Testing
         #expect(!policy.allows(host: "api.example.com", port: 0))
     }
 
+    @Test func lackingNamesTheHostsNoEntryCovers() {
+        let policy = EgressPolicy(allow: ["github.com", "*.example.com", "git.test:8443"])
+        #expect(policy.lacking(["GitHub.com", "api.github.com", "api.github.com.", "a.example.com", "*.example.com", "example.com"]) == ["api.github.com", "example.com"])
+        #expect(policy.lacking(["git.test:8443", "git.test", "*.github.com", "not a host"]) == ["git.test", "*.github.com"])
+    }
+
     @Test func onlyPublicAddressesMayBeReached() {
         for address in ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c", "8.8.8.8", "64:ff9b::808:808", "2002:808:808::1", "2001:30::1"] {
             #expect(EgressPolicy.isReachable(address, local: []), "\(address)")

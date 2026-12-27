@@ -76,6 +76,33 @@ func (p Policy) Allows(host string, port int) bool {
 	return false
 }
 
+// Lacking is the valid ones of hosts (entries, as a secret's hosts are) that
+// the allowlist does not cover, each once. One without a port counts as
+// covered when 443 is allowed.
+func (p Policy) Lacking(hosts []string) []string {
+	var out []string
+	for _, text := range hosts {
+		e, ok := parseEntry(text)
+		host, _ := Canonical(text)
+		if !ok || slices.Contains(out, host) {
+			continue
+		}
+		covered := slices.ContainsFunc(p.entries, func(a entry) bool {
+			if !slices.Contains(a.ports, e.ports[0]) {
+				return false
+			}
+			if a.kind == kindSuffix && e.kind != kindAddr {
+				return e.kind == kindSuffix && e.name == a.name || strings.HasSuffix(e.name, "."+a.name)
+			}
+			return a.kind == e.kind && a.name == e.name && a.addr == e.addr
+		})
+		if !covered {
+			out = append(out, host)
+		}
+	}
+	return out
+}
+
 // Reachable reports whether the proxy may connect to addr: a public unicast
 // address that is none of the host's own (local). Loopback, private, CGNAT,
 // link-local, multicast, unspecified and reserved ranges are not.

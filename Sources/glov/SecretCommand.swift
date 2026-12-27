@@ -154,7 +154,11 @@ struct SecretCommand: AsyncParsableCommand {
     }
 
     struct Grant: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Let an isolated VM use secrets, and print its grants.")
+        static let configuration = CommandConfiguration(abstract: "Let an isolated VM use secrets, and print its grants.",
+            discussion: """
+                For a git sign-in (set or source with --forge) whose hosts the VM does not allow yet, glov then asks whether \
+                to allow them (default no); without a terminal it only prints the glov egress allow command.
+                """)
         @Argument(help: "VM name or unique prefix.") var vm: String
         @Argument(help: "Secret names.") var names: [String]
         @Flag(help: "Grant a secret that a harness of the VM takes as a real value in tmpfs even though the VM is open (vm configure --egress open), so any host could receive it. Without a terminal this is the only way; with one, glov asks.")
@@ -162,9 +166,20 @@ struct SecretCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let client = daemonClient()
-                printGrants(try await confirmingPlainSecrets(allow: allowPlainSecrets) { allow in
+                let grants = try await confirmingPlainSecrets(allow: allowPlainSecrets) { allow in
                     try await client.call(Method.secretGrant, Params.SecretGrant(vm: vm, names: names, allowPlainSecrets: allow ? true : nil), as: Results.SecretGrants.self)
-                })
+                }
+                printGrants(grants)
+                let granted = try await client.call(Method.secretList, Params.Secret(), as: Results.Secrets.self).secrets.filter { names.contains($0.name) }
+                let egress = try await client.call(Method.egressList, Params.Egress(vm: grants.vm), as: Results.Egress.self)
+                let err = { (text: String) in FileHandle.standardError.write(Data(text.utf8)) }
+                let hosts = gitHostsToAllow(
+                    vm: grants.vm, granted: granted, egress: egress, isTerminal: isatty(STDIN_FILENO) == 1,
+                    ask: { err($0); return readLine() }, say: { err($0 + "\n") })
+                if !hosts.isEmpty {
+                    _ = try await client.call(Method.egressAllow, Params.Egress(vm: grants.vm, hosts: hosts), as: Results.Egress.self)
+                    err("\(grants.vm): allowed \(hosts.joined(separator: ", "))\n")
+                }
             }
         }
     }

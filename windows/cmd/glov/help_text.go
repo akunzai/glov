@@ -306,7 +306,10 @@ to the secret's hosts, over TLS it intercepts with
 the egress CA the VM trusts. Source secrets are
 refreshed first. An open VM gets a secret its harness
 holds as a real value in tmpfs only with
---allow-plain-secrets, or a yes on a console`},
+--allow-plain-secrets, or a yes on a console. For a
+git sign-in whose hosts the VM does not allow yet, asks
+whether to allow them (default no); without a console it
+only prints the glov egress allow command`},
 	}},
 	{path: "secret revoke", summary: "Stop an isolated VM using secrets, from its next request", forms: []helpForm{
 		{"secret revoke <vm> <name>...", `Stop an isolated VM using secrets, from its next
