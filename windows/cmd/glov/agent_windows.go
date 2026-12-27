@@ -60,6 +60,10 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	// refreshed holds the source secrets whose command ran in this start.
 	refreshed := map[string]bool{}
 	if i := slices.IndexFunc(vms, func(v api.VMInfo) bool { return v.Name == vm }); i < 0 {
+		// The install would refuse a bad value once the VM is there.
+		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
+			return err
+		}
 		mode, err := chooseSync(cmd.agent.sync, isGit, root)
 		if err != nil {
 			return err

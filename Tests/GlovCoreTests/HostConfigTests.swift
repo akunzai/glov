@@ -89,8 +89,20 @@ import Testing
     @Test func aCopyOverTheLimitStopsAndSaysWhere() throws {
         let home = try tempDir(), staging = try tempDir()
         defer { for d in [home, staging] { try? FileManager.default.removeItem(atPath: d) } }
-        try Data(count: HostConfig.maxBytes + 1).write(to: URL(fileURLWithPath: home + "/big"))
-        #expect(throws: HostConfig.TooLarge.self) { try HostConfig.stage([.init(host: "big", guest: "big")], hostHome: home, into: staging) }
+        try Data(count: (1 << 20) + 1).write(to: URL(fileURLWithPath: home + "/big"))
+        let copies: [HarnessProfile.HostCopy] = [.init(host: "big", guest: "big")]
+        let error = #expect(throws: HostConfig.TooLarge.self) { try HostConfig.stage(copies, hostHome: home, into: staging, maxMiB: 1) }
+        #expect(error?.description.contains("1 MiB at ~/big") == true && error?.description.contains("GLOV_HOST_CONFIG_MAX_MIB") == true)
+        #expect(try HostConfig.stage(copies, hostHome: home, into: staging, maxMiB: 2).copied.count == 1)
+    }
+
+    @Test func theLimitComesFromTheEnvironmentAndABadOneIsRefused() throws {
+        #expect(try HostConfig.maxMiB(environment: [:]) == 256)
+        #expect(try HostConfig.maxMiB(environment: ["GLOV_HOST_CONFIG_MAX_MIB": ""]) == 256)
+        #expect(try HostConfig.maxMiB(environment: ["GLOV_HOST_CONFIG_MAX_MIB": "512"]) == 512)
+        for bad in ["0", "-1", "+5", "1.5", "64MiB", " 64", "1048577", "99999999999999999999"] {
+            #expect(throws: HostConfig.BadLimit.self, "\(bad)") { try HostConfig.maxMiB(environment: ["GLOV_HOST_CONFIG_MAX_MIB": bad]) }
+        }
     }
 
     @Test func theFormatRefusesCredentialsEscapesAndWhatGlovWrites() {

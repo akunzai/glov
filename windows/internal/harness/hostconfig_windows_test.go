@@ -19,7 +19,7 @@ func TestAJunctionNeitherCarriesWhatACopyExceptsNorLoops(t *testing.T) {
 			t.Fatalf("mklink /J: %v %s", err, out)
 		}
 	}
-	rep, err := StageHostConfig([]HostCopy{{Host: ".agents", Guest: ".agents", Except: []string{"memories"}}}, home, staging)
+	rep, err := StageHostConfig([]HostCopy{{Host: ".agents", Guest: ".agents", Except: []string{"memories"}}}, home, staging, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

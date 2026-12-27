@@ -32,6 +32,7 @@ extension HarnessCommand {
                     say("\(name) already has \(profile.name)")
                     return
                 }
+                if !noHostConfig { _ = try HostConfig.maxMiB() }
                 let client = daemonClient()
                 let info = try await client.call(Method.vmStatus, Params.VM(vm: name), as: Results.VMInfo.self)
                 guard info.state == "running", info.agent?.state == "ready" else {

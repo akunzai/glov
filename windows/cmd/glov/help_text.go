@@ -288,8 +288,11 @@ and Compose, which reach only the hosts the VM allows
 harness config from your user profile into the guest
 (instructions, rules, skills, agents and commands, and
 all of .agents but its memories; never the harness's
-settings, hooks or credentials; one way, links followed; --no-host-config copies none), links the
-conversation records to the harness-sessions share,
+settings, hooks or credentials; one way, links
+followed; at most 10,000 files and 256 MiB, or the MiB
+in GLOV_HOST_CONFIG_MAX_MIB; --no-host-config copies
+none), links the conversation
+records to the harness-sessions share,
 and stops the VM and freezes it as a template, egress
 settings included; a frozen VM is reset first and the
 install merged into the template. A project's VM

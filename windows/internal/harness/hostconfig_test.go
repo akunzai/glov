@@ -36,7 +36,7 @@ func TestHostConfigIsStagedWithoutCredentialsOrWhatIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	copies := []HostCopy{{Host: ".claude/CLAUDE.md", Guest: ".claude/CLAUDE.md"}, {Host: ".claude/skills", Guest: ".claude/skills"}, {Host: ".claude/agents", Guest: ".claude/agents"}}
-	rep, err := StageHostConfig(copies, home, staging)
+	rep, err := StageHostConfig(copies, home, staging, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestACopyLeavesOutWhatItExceptsOnTheHostAndInTheGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	staging := t.TempDir()
-	rep, err := StageHostConfig(copies, home, staging)
+	rep, err := StageHostConfig(copies, home, staging, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +134,27 @@ func TestHostConfigLeavesOutALinkCycleAndStopsPastItsLimit(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, "cfg"), filepath.Join(home, "cfg", "loop")); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
-	rep, err := StageHostConfig([]HostCopy{{Host: "cfg", Guest: "cfg"}}, home, t.TempDir())
+	rep, err := StageHostConfig([]HostCopy{{Host: "cfg", Guest: "cfg"}}, home, t.TempDir(), 1)
 	if err != nil || len(rep.Skipped) != 1 || rep.Skipped[0] != "~/cfg/loop (link cycle)" {
 		t.Errorf("report = %+v, %v", rep, err)
 	}
 	big := t.TempDir()
-	write(t, filepath.Join(big, "cfg", "huge"), strings.Repeat("x", MaxHostConfigBytes+1))
-	if _, err := StageHostConfig([]HostCopy{{Host: "cfg", Guest: "cfg"}}, big, t.TempDir()); err == nil || !strings.Contains(err.Error(), "--no-host-config") {
+	write(t, filepath.Join(big, "cfg", "huge"), strings.Repeat("x", 1<<20+1))
+	if _, err := StageHostConfig([]HostCopy{{Host: "cfg", Guest: "cfg"}}, big, t.TempDir(), 1); err == nil || !strings.Contains(err.Error(), "1 MiB at ~/cfg/huge; copy less, raise the MiB with GLOV_HOST_CONFIG_MAX_MIB") {
 		t.Errorf("an oversized copy = %v", err)
+	}
+}
+
+func TestTheHostConfigLimitComesFromTheEnvironmentAndABadOneIsRefused(t *testing.T) {
+	for value, want := range map[string]int{"": 256, "512": 512} {
+		if got, err := HostConfigMiB(value); err != nil || got != want {
+			t.Errorf("%q = %d, %v; want %d", value, got, err, want)
+		}
+	}
+	for _, bad := range []string{"0", "-1", "+5", "1.5", "64MiB", " 64", "1048577", "99999999999999999999"} {
+		if n, err := HostConfigMiB(bad); err == nil {
+			t.Errorf("%q = %d, want an error", bad, n)
+		}
 	}
 }
 

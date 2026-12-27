@@ -23,11 +23,27 @@ import (
 // CredentialNames hold sign-ins or tokens, wherever they are.
 var CredentialNames = []string{".credentials.json", "auth.json", "antigravity-oauth-token", "oauth_creds.json", "credentials.json", ".env"}
 
-// The most a copy holds, so a stray tree cannot fill the guest.
+// The most a copy holds, so a stray tree cannot fill the guest:
+// MaxHostConfigFiles, and DefaultHostConfigMiB unless the environment
+// variable HostConfigMiBKey says otherwise.
 const (
-	MaxHostConfigBytes = 64 << 20
-	MaxHostConfigFiles = 10_000
+	MaxHostConfigFiles   = 10_000
+	DefaultHostConfigMiB = 256
+	HostConfigMiBKey     = "GLOV_HOST_CONFIG_MAX_MIB"
 )
+
+// HostConfigMiB is the limit in MiB for value, what HostConfigMiBKey holds.
+// It refuses one that is no whole number from 1 to 1048576.
+func HostConfigMiB(value string) (int, error) {
+	if value == "" {
+		return DefaultHostConfigMiB, nil
+	}
+	n, err := strconv.ParseUint(value, 10, 32)
+	if err != nil || n < 1 || n > 1<<20 {
+		return 0, fmt.Errorf("%s=%s: give a whole number of MiB from 1 to %d", HostConfigMiBKey, value, 1<<20)
+	}
+	return int(n), nil
+}
 
 // Copied is one host config copy StageHostConfig made.
 type Copied struct {
@@ -105,9 +121,9 @@ func RemoveHostCopies(copies []HostCopy, guestHome string) []string {
 
 // StageHostConfig copies each of copies that exists below hostHome into
 // staging/<guest path>, links followed. What an Except names is left
-// out wherever a link leads to it. It fails past MaxHostConfigBytes or
+// out wherever a link leads to it. It fails past maxMiB or
 // MaxHostConfigFiles in all.
-func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigReport, error) {
+func StageHostConfig(copies []HostCopy, hostHome, staging string, maxMiB int) (HostConfigReport, error) {
 	var rep HostConfigReport
 	files, bytes := 0, 0
 	var excepted []string
@@ -181,9 +197,9 @@ func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigRep
 			}
 			files++
 			bytes += int(fi.Size())
-			if files > MaxHostConfigFiles || bytes > MaxHostConfigBytes {
-				return fmt.Errorf("the host config is over %d files or %d MiB at ~/%s; copy less, or pass --no-host-config",
-					MaxHostConfigFiles, MaxHostConfigBytes>>20, shown)
+			if files > MaxHostConfigFiles || bytes > maxMiB<<20 {
+				return fmt.Errorf("the host config is over %d files or %d MiB at ~/%s; copy less, raise the MiB with %s, or pass --no-host-config",
+					MaxHostConfigFiles, maxMiB, shown, HostConfigMiBKey)
 			}
 			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 				return err

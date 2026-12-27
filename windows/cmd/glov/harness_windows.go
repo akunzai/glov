@@ -94,6 +94,11 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only, with []st
 	if err != nil {
 		return err
 	}
+	if !noHostConfig { // before anything changes in the VM
+		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
+			return err
+		}
+	}
 	var shares []api.ShareInfo
 	if err := call(ctx, c, api.MethodShareList, api.VMParams{VM: name}, &shares); err != nil {
 		return err
@@ -268,7 +273,11 @@ func copyHostConfig(ctx context.Context, c caller, vm string, profiles []harness
 		return err
 	}
 	defer os.RemoveAll(staging)
-	rep, err := harness.StageHostConfig(copies, home, staging)
+	maxMiB, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey))
+	if err != nil {
+		return err
+	}
+	rep, err := harness.StageHostConfig(copies, home, staging, maxMiB)
 	if err != nil {
 		return err
 	}
@@ -341,6 +350,11 @@ func runHarnessAdd(ctx context.Context, c caller, vm, name string, noHostConfig 
 	prof, err := harness.Named(name)
 	if err != nil {
 		return err
+	}
+	if !noHostConfig {
+		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("%s: setting up %s\n", vm, prof.Title)
 	var res api.HarnessAdded

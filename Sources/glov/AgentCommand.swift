@@ -108,6 +108,7 @@ struct AgentCommand: AsyncParsableCommand {
                 throw Failure("VM \(name) already exists with egress \(config.egress?.open == true ? "open" : "restricted"): change it with glov vm configure \(name) --egress \(egress.rawValue)")
             }
         } else {
+            _ = try HostConfig.maxMiB()  // the install would refuse a bad value once the VM is there
             mode = try chooseSync(project)
             try await create(name, project: project, profile: profile, mode: mode, home: home, client: client)
         }

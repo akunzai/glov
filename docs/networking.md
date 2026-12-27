@@ -585,8 +585,9 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
     An install replaces everything in the guest's `~/.agents` but `memories` and `.git`, and stops if that folder is a
     link in the guest.
   - It is a copy, never a mount, so nothing the guest does reaches the Mac's config. Each install removes the earlier
-    copy and copies again; the whole copy may hold at most 10,000 files and 64 MiB. `--no-host-config` copies none of
-    it. The copy is made through a staging folder in `<home>/scratch` that is removed afterwards.
+    copy and copies again; the whole copy may hold at most 10,000 files and 256 MiB. Set
+    `GLOV_HOST_CONFIG_MAX_MIB` to another number of MiB when yours needs more; a bad value is refused before anything
+    changes in the VM. `--no-host-config` copies none of it. The copy is made through a staging folder in `<home>/scratch` that is removed afterwards.
   - Whatever is copied, a hostile guest can read and send out through the allowlist: keep secrets out of these files.
 - `notes` record what the harness still tries that is denied, and what it cannot turn off. Each profile names the
   harness version it was last verified against and the vendor docs it relies on; re-verify on a new release.

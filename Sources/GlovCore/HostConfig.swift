@@ -9,9 +9,24 @@ public enum HostConfig {
     public static let credentialNames: Set<String> = [
         ".credentials.json", "auth.json", "antigravity-oauth-token", "oauth_creds.json", "credentials.json", ".env",
     ]
-    /// The most a copy holds, in bytes and files, so a stray tree cannot fill the guest.
-    public static let maxBytes = 64 << 20
+    /// The most a copy holds, so a stray tree cannot fill the guest: `maxFiles`, and `defaultMaxMiB` unless
+    /// `$GLOV_HOST_CONFIG_MAX_MIB` says otherwise.
     public static let maxFiles = 10_000
+    public static let defaultMaxMiB = 256
+    public static let maxMiBKey = "GLOV_HOST_CONFIG_MAX_MIB"
+
+    public struct BadLimit: Error, CustomStringConvertible {
+        public var description: String
+    }
+
+    /// The limit in MiB. Throws `BadLimit` for a value that is no whole number from 1 to 1048576.
+    public static func maxMiB(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Int {
+        guard let text = environment[maxMiBKey], !text.isEmpty else { return defaultMaxMiB }
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }), let n = Int(text), (1...1 << 20).contains(n) else {
+            throw BadLimit(description: "\(maxMiBKey)=\(text): give a whole number of MiB from 1 to \(1 << 20)")
+        }
+        return n
+    }
 
     static func problems(_ copies: [HarnessProfile.HostCopy], files: [HarnessProfile.File]) -> [String] {
         var problems: [String] = []
@@ -82,8 +97,8 @@ public enum HostConfig {
     }
 
     /// Copies each of `copies` that exists under `hostHome` into `staging/<guest path>`, links followed. What an
-    /// `except` names is left out wherever a link leads to it. Throws `TooLarge` past `maxBytes` or `maxFiles` in all.
-    public static func stage(_ copies: [HarnessProfile.HostCopy], hostHome: String, into staging: String) throws -> Report {
+    /// `except` names is left out wherever a link leads to it. Throws `TooLarge` past `maxMiB` or `maxFiles` in all.
+    public static func stage(_ copies: [HarnessProfile.HostCopy], hostHome: String, into staging: String, maxMiB: Int = defaultMaxMiB) throws -> Report {
         let fm = FileManager.default
         var report = Report()
         var files = 0, bytes = 0
@@ -117,8 +132,8 @@ public enum HostConfig {
                 let size = (try fm.attributesOfItem(atPath: real)[.size] as? Int) ?? 0
                 files += 1
                 bytes += size
-                guard files <= maxFiles, bytes <= maxBytes else {
-                    throw TooLarge(description: "the host config is over \(maxFiles) files or \(maxBytes >> 20) MiB at ~/\(shown); copy less, or pass --no-host-config")
+                guard files <= maxFiles, bytes <= maxMiB << 20 else {
+                    throw TooLarge(description: "the host config is over \(maxFiles) files or \(maxMiB) MiB at ~/\(shown); copy less, raise the MiB with \(maxMiBKey), or pass --no-host-config")
                 }
                 try fm.createDirectory(atPath: (to as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
                 try fm.copyItem(atPath: real, toPath: to)
