@@ -76,7 +76,7 @@ SSH and forwarded ports work as before.
   `--egress restricted` again.
 - **curl and Git for Windows check certificate revocation**, and fail with `CRYPT_E_REVOCATION_OFFLINE` until you also
   allow the certificate authority's hosts. `glov egress log win11 --denied` names them, on port 80, such as
-  `ocsp.digicert.com` and `crl3.digicert.com`; each site's authority has its own.
+  `ocsp.digicert.com`, `crl3.digicert.com` or, for Let's Encrypt, `*.c.lencr.org`; each site's authority has its own.
 - `glov vm configure win11 --no-isolated`, while stopped, gives the VM its network back and removes the proxy settings.
   Reboot it once after the next start: programs that started before the settings were removed still have the variables.
   Likewise, after `--isolated`, programs on the desktop get the variables from the second start on.
