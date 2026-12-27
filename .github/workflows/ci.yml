@@ -53,7 +53,7 @@ jobs:
             if [ "$listed" -lt "$total" ]; then all; exit 0; fi
           fi
           if grep -qE '^guest/|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo guest=true; else echo guest=false; fi >> "$GITHUB_OUTPUT"
-          if grep -qE '^(guest|windows|skills|diskimage|testdata)/|^Sources/GlovCore/Harnesses/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
+          if grep -qE '^(guest|windows|skills|diskimage|testdata)/|^Sources/GlovCore/(Harnesses|GuestTools)/|^tools/package-windows\.ps1$|^tools/third-party-notices\.py$|^mise\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then echo windows=true; else echo windows=false; fi >> "$GITHUB_OUTPUT"
           # Markdown docs and VERSION alone skip the Swift tests (test_version.py runs in `references`, and tag pushes
           # run full release builds). Tests read skills/ and the page HerdrView links to (docs/isolated-harness-vms.md).
           skip_host='^docs/.+\.md$|^[^/]+\.md$|^VERSION$'

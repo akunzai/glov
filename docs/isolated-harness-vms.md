@@ -52,6 +52,8 @@ glov claude -c            # other arguments go to the harness: here, continue it
 - The first run creates the VM with `--isolated --harness <name>`, grants the secrets of the harness that you have
   stored (`glov secret set`), says which are missing, and runs `glov vm harness install`. Later runs start the VM if it
   is stopped. The VM keeps its state between sessions: it is never reverted.
+- The install includes gh, glab and mise. For Docker, run `glov vm harness install <vm> --with docker` once and allow
+  the registries you use ([networking.md](networking.md#tools-in-a-harness-vm)).
 - The harness runs as the guest user in a tmux session named after it, in the project directory. Detach with Ctrl-b d
   (or close the terminal) and it keeps running; the same command attaches again. When the harness exits (`/exit`,
   Ctrl-C), the session ends, and the next run starts a new conversation: `glov claude -c` (or `/resume` inside)

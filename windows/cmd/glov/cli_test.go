@@ -95,6 +95,7 @@ var parseCases = map[string]command{
 	"egress mcp box on":                                       {name: "egress mcp", vm: "box", on: true},
 	"vm harness install box":                                  {name: "harness install", vm: "box"},
 	"vm harness install box --harness codex --no-host-config": {name: "harness install", vm: "box", harnesses: []string{"codex"}, noHostConfig: true},
+	"vm harness install box --with docker":                    {name: "harness install", vm: "box", with: []string{"docker"}},
 	"vm harness add box codex":                                {name: "harness add", vm: "box", harnesses: []string{"codex"}},
 	"vm harness add --no-host-config box agy":                 {name: "harness add", vm: "box", harnesses: []string{"agy"}, noHostConfig: true},
 	"vm create box --isolated --harness claude --harness=codex": {name: "vm create", vm: "box",
@@ -149,7 +150,7 @@ func TestParse(t *testing.T) {
 		"vm create win --os plan9", "vm create win --os windows --harness claude", "vm create win --os windows --egress restricted", "vm create win --os windows --distro debian", "vm create win --language zh-TW", "vm configure win --os windows",
 		"docker", "docker setup", "vm configure dev --no-start",
 		"vm guest status dev", "vm guest check", "vm guest check dev --force", "vm guest update", "vm guest update dev --timeout 0", "vm guest update dev --timeout 7200", "vm guest update dev web",
-		"vm harness add box", "vm harness add box codex extra", "vm harness install", "vm harness install box --harness", "vm harness remove box codex", "vm harness add box --harness codex", "vm stats a b", "vm stats --verbose", "guide nope", "guide docker", "guide troubleshooting extra"} {
+		"vm harness add box", "vm harness add box codex extra", "vm harness install", "vm harness install box --harness", "vm harness install box --with", "vm harness install box --with podman", "vm harness add box codex --with docker", "vm harness remove box codex", "vm harness add box --harness codex", "vm stats a b", "vm stats --verbose", "guide nope", "guide docker", "guide troubleshooting extra"} {
 		_, err := parse(strings.Fields(line))
 		if _, ok := errors.AsType[usageError](err); !ok {
 			t.Errorf("parse(%q) err = %v, want a usage error", line, err)

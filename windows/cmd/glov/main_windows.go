@@ -175,7 +175,7 @@ func run(cmd command) error {
 		}
 		fmt.Print(describeHarnesses(ctx, c, vm.Name, vm.Harnesses))
 	case "harness install":
-		return runHarnessInstall(ctx, c, cmd.vm, cmd.harnesses, cmd.noHostConfig)
+		return runHarnessInstall(ctx, c, cmd.vm, cmd.harnesses, cmd.with, cmd.noHostConfig)
 	case "harness add":
 		return runHarnessAdd(ctx, c, cmd.vm, cmd.harnesses[0], cmd.noHostConfig)
 	case "exec":

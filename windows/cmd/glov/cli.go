@@ -62,6 +62,8 @@ type command struct {
 	// --no-host-config (add's too, with the one harness it adds).
 	harnesses    []string
 	noHostConfig bool
+	// with is vm harness install's --with: tools besides the usual ones.
+	with []string
 	// json is stats' --json; topic is guide's.
 	json  bool
 	topic string
@@ -960,7 +962,7 @@ type vmRow struct{ name, engine, state string }
 
 // parseHarness parses vm harness install and vm harness add.
 func parseHarness(args []string) (command, error) {
-	const usage = "usage: glov vm harness install <vm> [--harness NAME]... [--no-host-config], or glov vm harness add <vm> <harness> [--no-host-config]"
+	const usage = "usage: glov vm harness install <vm> [--harness NAME]... [--with docker]... [--no-host-config], or glov vm harness add <vm> <harness> [--no-host-config]"
 	if len(args) == 0 || (args[0] != "install" && args[0] != "add") {
 		return command{}, usageError(usage)
 	}
@@ -971,6 +973,12 @@ func parseHarness(args []string) (command, error) {
 	if args[0] == "install" {
 		if rest, cmd.harnesses, err = repeated(rest, "harness"); err != nil {
 			return command{}, err
+		}
+		if rest, cmd.with, err = repeated(rest, "with"); err != nil {
+			return command{}, err
+		}
+		if _, err := harness.SelectTools(cmd.with); err != nil {
+			return command{}, usageError(err.Error())
 		}
 	}
 	want := 1
