@@ -132,12 +132,12 @@ func TestReadyAndInfo(t *testing.T) {
 	if err := json.Unmarshal(ready.Params, &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.ProtocolVersion != 1 || info.Version != "test" || info.OS == "" || info.Arch == "" || info.BootID == "" {
+	if info.ProtocolVersion != 1 || info.Version != "test" || info.OS == "" || info.Arch == "" || info.BootID == "" || info.ServiceID == "" {
 		t.Fatalf("guest.ready = %+v", info)
 	}
 	var got guestservice.Info
 	json.Unmarshal(h.mustCall("guest.info", `{}`).Result, &got)
-	if got.BootID != info.BootID || got.Hostname != info.Hostname {
+	if got.BootID != info.BootID || got.Hostname != info.Hostname || got.ServiceID != info.ServiceID {
 		t.Fatalf("guest.info %+v differs from guest.ready %+v", got, info)
 	}
 }

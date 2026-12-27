@@ -593,7 +593,7 @@ func describeRun(id string, r jobrun.Result, tail string, lines int) string {
 	head := "job " + id + ": "
 	switch r.State {
 	case jobrun.Lost:
-		head += "lost (the VM stopped or rebooted, or its Guest Service was replaced, before it reported its exit)"
+		head += "lost (the VM stopped or rebooted, or its Guest Service restarted, before it reported its exit)"
 	case jobrun.Exited:
 		head += fmt.Sprintf("exit code %d", r.Code)
 	default:
@@ -631,7 +631,7 @@ func execRead(ctx context.Context, c conn, a mcpArgs) (string, error) {
 	head := "running"
 	switch {
 	case r.Lost:
-		head = "lost (the VM stopped or rebooted, or its Guest Service was replaced, before it reported its exit)"
+		head = "lost (the VM stopped or rebooted, or its Guest Service restarted, before it reported its exit)"
 	case r.Exited && r.Code != nil:
 		head = fmt.Sprintf("exit code %d", *r.Code)
 	case r.Exited:

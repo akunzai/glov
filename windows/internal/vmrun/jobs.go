@@ -64,7 +64,7 @@ type Spool struct {
 type job struct {
 	id      string
 	pid     int
-	bootID  string
+	run     string // the guestInfo.run that started it
 	buf     []byte // the last OutputWindow bytes of output
 	base    int    // offset of buf[0] in the whole output
 	exited  bool
@@ -159,9 +159,9 @@ func (j *jobs) begin() (done func()) {
 	return func() { add(-1) }
 }
 
-// started registers the job exec.start answered with pid, on bootID; spool,
+// started registers the job exec.start answered with pid, on run; spool,
 // if not nil, takes its output.
-func (j *jobs) started(pid int, bootID string, spool *Spool) string {
+func (j *jobs) started(pid int, run string, spool *Spool) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.prune()
@@ -173,7 +173,7 @@ func (j *jobs) started(pid int, bootID string, spool *Spool) string {
 	}
 	b := make([]byte, 8)
 	rand.Read(b)
-	jb.id, jb.bootID, jb.changed = hex.EncodeToString(b), bootID, time.Now()
+	jb.id, jb.run, jb.changed = hex.EncodeToString(b), run, time.Now()
 	j.byID[jb.id] = jb
 	if spool != nil {
 		early := jb.buf
@@ -224,13 +224,13 @@ func (j *jobs) exit(pid, code int) {
 	}
 }
 
-// rebooted marks the jobs of other boots that never exited as lost: the
-// guest that ran them is gone.
-func (j *jobs) rebooted(bootID string) {
+// keepOnly marks the jobs of other runs that never exited as lost: the guest or
+// the Guest Service that would report their exit is gone.
+func (j *jobs) keepOnly(run string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for pid, jb := range j.byPID {
-		if jb.bootID != bootID {
+		if jb.run != run {
 			jb.lost, jb.changed = true, time.Now()
 			delete(j.byPID, pid)
 		}
@@ -239,7 +239,7 @@ func (j *jobs) rebooted(bootID string) {
 }
 
 // stopped marks every running job lost, when the VM stops.
-func (j *jobs) stopped() { j.rebooted("\x00") }
+func (j *jobs) stopped() { j.keepOnly("\x00") }
 
 // read returns output from cursor on, at most max bytes. A read that finds
 // the job ended and nothing more to say collects it, unless it is spooled:

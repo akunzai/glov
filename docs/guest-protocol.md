@@ -60,7 +60,7 @@ change.
 
 | Method | Params | Result |
 |---|---|---|
-| `guest.info` | `{lease?}` | `{protocolVersion: 1, version, os: "windows"\|"linux", arch, hostname, user: <signed-in console user's bare account name, or null>, bootId}` |
+| `guest.info` | `{lease?}` | `{protocolVersion: 1, version, os: "windows"\|"linux", arch, hostname, user: <signed-in console user's bare account name, or null>, bootId, serviceId}` |
 | `guest.stats` | – | `{memoryTotal, memoryAvailable, diskPath, diskTotal, diskUsed, diskAvailable, load: [1, 5, 15 min] \| null, cpuBusy}` |
 | `exec.start` | `{argv: [string], cwd?, env?: {K: V}, as?: "system"\|"user", stdin?: bool, lease?}` | `{pid, leased?: true}` |
 | `exec.stdin` | `{pid, data, eof?: bool}` | `{}` |
@@ -299,6 +299,10 @@ the Guest Service only has to answer `guest.info` while other requests run, whic
   and jobs are not marked lost.
 - Recovery: the next `guest.info` answer with the same `bootId` continues the session (jobs keep reporting).
   A different `bootId`, from a heartbeat or after `guest.ready`, starts a new session: running jobs are marked lost.
+- `serviceId` is random and new whenever the Guest Service starts, on the same boot too. A Windows host keeps its jobs
+  across a dropped connection, since the Guest Service holds their output and exits for the next one, and marks them lost
+  when `serviceId` or `bootId` changes. An older Guest Service sends none, so its crash goes unnoticed there. A Mac host marks
+  jobs lost on every new session and does not need it.
 
 ## Leases
 

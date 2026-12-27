@@ -36,7 +36,15 @@ type guestInfo struct {
 	OS      string  `json:"os"`
 	User    *string `json:"user"`
 	BootID  string  `json:"bootId"`
+	// ServiceID is new whenever the Guest Service starts; empty from one that
+	// is too old to say.
+	ServiceID string `json:"serviceId"`
 }
+
+// run names the Guest Service process that answered: jobs end with it, as far
+// as the host can tell. A connection that dropped changes nothing, since the
+// service keeps output and exits for the next one.
+func (i *guestInfo) run() string { return i.BootID + "/" + i.ServiceID }
 
 // session is the host's connection to one VM's Guest Service.
 type session struct {
@@ -60,8 +68,8 @@ func newSession(j *jobs, onReady func()) *session {
 	return &session{state: "connecting", jobs: j, onReady: onReady}
 }
 
-// guest returns the connection to a Guest Service that answers, and the
-// boot it answers from.
+// guest returns the connection to a Guest Service that answers, and its
+// guestInfo.run.
 func (s *session) guest() (*rpc.Client, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,7 +79,7 @@ func (s *session) guest() (*rpc.Client, string, error) {
 	case s.state != "ready" || s.client == nil:
 		return nil, "", errors.New("the Guest Service is not ready yet: glov vm wait <vm> guest-ready")
 	}
-	return s.client, s.info.BootID, nil
+	return s.client, s.info.run(), nil
 }
 
 func (s *session) ready() bool {
@@ -88,8 +96,8 @@ func (s *session) set(state string, info *guestInfo) {
 	}
 	s.state = state
 	if info != nil {
-		if s.info == nil || s.info.BootID != info.BootID {
-			s.jobs.rebooted(info.BootID)
+		if s.info == nil || s.info.run() != info.run() {
+			s.jobs.keepOnly(info.run())
 		}
 		s.info = info
 	}

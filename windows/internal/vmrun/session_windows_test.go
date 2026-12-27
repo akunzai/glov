@@ -27,6 +27,31 @@ func TestSessionEnds(t *testing.T) {
 	}
 }
 
+func TestJobsAreLostWithTheirGuestServiceOnly(t *testing.T) {
+	j := newJobs()
+	s := newSession(j, nil)
+	connect := func(service string) {
+		s.begin(&rpc.Client{}, "l")
+		s.set("ready", &guestInfo{BootID: "b", ServiceID: service})
+	}
+	connect("one")
+	_, run, err := s.guest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := j.started(1, run, nil)
+	s.end()
+	connect("one")
+	if r, _ := j.read(id, 0, 1); r.Lost {
+		t.Error("lost by a dropped connection")
+	}
+	s.end()
+	connect("two")
+	if r, _ := j.read(id, 0, 1); !r.Lost {
+		t.Error("still waited for after the Guest Service restarted")
+	}
+}
+
 func TestSessionStatus(t *testing.T) {
 	s := newSession(newJobs(), nil)
 	if g := s.status(); g.State != "connecting" || g.OS != nil || g.Problem != nil {
