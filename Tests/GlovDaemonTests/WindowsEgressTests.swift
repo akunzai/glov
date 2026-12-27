@@ -112,13 +112,12 @@ import Testing
 
     /// The network an install needs goes with it, and nobody acts in the guest meanwhile.
     @Test(.timeLimit(.minutes(1))) func aFailedInstallOfAnIsolatedVMStopsIt() async throws {
-        let f = try await GuestServiceFixture(running: true, installTiming: InstallTiming.windows)
+        let f = try await GuestServiceFixture(engines: attaching { FixtureMachine(config: $0) }, installCheck: { _ in .failed("setup") })
         defer { f.cleanup() }
         _ = try f.home.update("win11") { $0.isolated = true; $0.install = .init(drives: [], started: Date()) }
         #expect(await f.failure(Method.execRun, ["vm": "win11", "argv": ["x"]])?.message.contains("still installing Windows") == true)
-        await f.dispatcher.setInstallPollCheckForTesting { _ in .failed("setup") }
-        await f.dispatcher.watchInstallForTesting("win11")
-        await f.dispatcher.installFinishedForTesting("win11")
+        _ = await f.dispatcher.attachRunning()
+        await f.dispatcher.installEndedForTesting("win11")
         let info = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
         #expect(info.state == "install-failed" && info.agent?.state == "stopped")
         #expect(await f.failure(Method.vmStop, ["vm": "win11"]) != nil, "it is stopped")
@@ -184,21 +183,23 @@ import Testing
 
     @Test(.timeLimit(.minutes(1))) func aVMCreatedIsolatedRestartsBeforeItIsReady() async throws {
         let starts = Starts()
-        let engine = FixtureEngine(start: { starts.add($0); return FixtureMachine(config: $0) })
-        let f = try await GuestServiceFixture(running: true, engines: [.qemu: engine, .vz: engine])
+        let attached = Attached()
+        let engine = FixtureEngine(start: { starts.add($0); return FixtureMachine(config: $0) }, running: { _ in attached.machine })
+        let f = try await GuestServiceFixture(engines: [.qemu: engine, .vz: engine])
         defer { f.cleanup() }
         _ = try f.home.update("win11") { $0.isolated = true; $0.install = .init(drives: [], started: Date()) }
         let home = f.home
         let open = OpenMachine(config: f.config) { (try? home.loadConfig("win11"))?.install != nil }
-        await f.dispatcher.attachMachineForTesting(open)
+        attached.machine = open
         f.fake.script = { argv in
             if argv.last?.contains("shutdown.exe") == true { Task { await open.powerOff() } }
             return [.exit(0)]
         }
+        _ = await f.dispatcher.attachRunning()
         async let waited = f.client.call(Method.vmWait, Params.Wait(vm: "win11", state: "guest-ready", timeout: 30), as: Results.VMInfo.self)
         try await Task.sleep(for: .milliseconds(200))
         #expect(starts.configs.isEmpty)
-        await f.dispatcher.finishInstallForTesting("win11")
+        f.fake.files[WindowsAssets.setupDoneMarker] = Data()
         #expect(try await waited.state == "running")
         #expect(await open.installingAtStop == true, "vm.json calls the VM isolated only once the machine with the network is gone")
         #expect(starts.configs.map(\.restrictsNetwork) == [true])
@@ -219,6 +220,16 @@ import Testing
         func guestIsRunning() async -> Bool { isRunning }
         func powerOff() { installingAtStop = installing(); isRunning = false }
         func stop(timeout: Duration) async { if !isRunning { return }; installingAtStop = installing(); isRunning = false }
+    }
+
+    /// The machine a new daemon finds running, made after the fixture.
+    private final class Attached: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _machine: (any Machine)?
+        var machine: (any Machine)? {
+            get { lock.withLock { _machine } }
+            set { lock.withLock { _machine = newValue } }
+        }
     }
 
     private final class Starts: @unchecked Sendable {

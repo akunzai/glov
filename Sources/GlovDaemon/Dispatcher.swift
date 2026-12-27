@@ -10,8 +10,10 @@ public actor Dispatcher {
     private let guestServiceDirectory: String
     /// The VMs asked for since the daemon started, running or not.
     private var runtimes: [String: VMRuntime] = [:]
-    private var installs: [String: Task<Void, Never>] = [:]
+    /// Their Windows installs, over or not.
+    private var installs: [String: WindowsInstallRun] = [:]
     private let installTiming: InstallTiming
+    private let installCheck: WindowsInstallRun.Check
     /// The owner's named secrets (`glov secret`) and their values, for the egress proxy.
     let secrets: SecretBroker
     /// Times Guest Service channels, share syncs, Guest Service updates and Windows installs.
@@ -29,7 +31,8 @@ public actor Dispatcher {
 
     init(
         home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory,
-        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine]? = nil, clock: any GlovClock = .system
+        secrets: SecretBroker? = nil, engines: [VMConfig.Engine: any VMEngine]? = nil, clock: any GlovClock = .system,
+        installCheck: @escaping WindowsInstallRun.Check = WindowsInstallRun.setupMarkers
     ) {
         let secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
         self.clock = clock
@@ -40,6 +43,7 @@ public actor Dispatcher {
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
         self.installTiming = installTiming
+        self.installCheck = installCheck
         peers.connect(
             target: { [weak self] name in
                 guard let self else { throw CancellationError() }
@@ -55,7 +59,7 @@ public actor Dispatcher {
             do {
                 if let started = try await runtime(name).reattach() {
                     attached.append(name)
-                    resumeInstall(started)
+                    await install(name).follow(started)
                 }
             } catch { DaemonLog.write("cannot reattach \(name): \(error)") }
         }
@@ -376,16 +380,9 @@ public actor Dispatcher {
             if p.state == "guest-ready" {
                 // Looked up each time: a VM created isolated restarts at the end of its install, with a new one.
                 var (name, agent) = try await agent(p.vm, control: false)
-                // During a Windows install the Guest Service answers before setup.ps1 is done: ready means the install finished.
-                func installing() throws -> Bool {
-                    guard let install = (try? home.loadConfig(name))?.install else { return isolating.contains(name) }
-                    if let failure = install.failure {
-                        throw RPCError(code: RPCError.failed, message: "the Windows install of VM \(name) failed: \(failure)")
-                    }
-                    return true
-                }
                 while true {
-                    let pending = try installing()
+                    // During a Windows install the Guest Service answers before setup.ps1 is done: ready means the install finished.
+                    let pending = try await install(name).pending()
                     if !pending { agent = try await self.agent(name, control: false).1 }
                     if !pending, await agent.isReady { break }
                     if ContinuousClock.now >= deadline, pending {
@@ -537,9 +534,7 @@ public actor Dispatcher {
     private func configureSSH(_ name: String, port requestedPort: Int?) async throws -> Results.SSH {
         let current = try home.loadConfig(name)
         if let refusal = engine(current).refusal(.sshForward, vm: name) { throw refusal }
-        guard current.install == nil else {
-            throw ProvisionError("VM \(name) has an unfinished Windows install")
-        }
+        try WindowsInstall.requireFinished(current)
         if let requestedPort, !(1...65535).contains(requestedPort) {
             throw ProvisionError("--ssh-port must be 1-65535")
         }
@@ -638,14 +633,20 @@ public actor Dispatcher {
     }
 
     /// Starts (or reattaches to) the VM, and watches the Windows install it is in.
-    private func startVM(_ name: String) async throws { resumeInstall(try await runtime(name).start()) }
+    private func startVM(_ name: String) async throws { await install(name).follow(try await runtime(name).start()) }
 
-    /// A Windows install is watched from its first boot, or again when its machine is attached mid-install.
-    private func resumeInstall(_ vm: VMRuntime.Started) {
-        if let install = vm.config.install, install.failure == nil, !vm.attached || install.started != nil {
-            watchInstall(vm.config.name, typeBoot: !vm.attached)
+    /// VM `name`'s Windows install, also when it has none.
+    private func install(_ name: String) -> WindowsInstallRun {
+        if let install = installs[name] { return install }
+        let install = WindowsInstallRun(vm: runtime(name), home: home, timing: installTiming, clock: clock, check: installCheck) {
+            [self] before, after in _ = try? await guestFollows([(name, before, after)])
         }
+        installs[name] = install
+        return install
     }
+
+    /// Returns once the watched install of `name` ended.
+    func installEndedForTesting(_ name: String) async { await install(name).ended() }
 
     /// `vm.reboot`: restarts the guest and returns once a Guest Service from a new boot is ready, so a caller never takes
     /// the old boot for the new one. A Windows (QEMU) guest restarts itself through `power.reboot` (a real restart, never
@@ -660,9 +661,7 @@ public actor Dispatcher {
             let runtime = await self.runtime(name)
             let vm = try await runtime.requireRunning()
             let config = try self.home.loadConfig(name)
-            if config.install != nil {
-                throw RPCError(code: RPCError.failed, message: "VM \(name) is still installing Windows: 'glov vm wait \(name) guest-ready' first")
-            }
+            try WindowsInstall.requireFinished(config)
             let manual = "'glov vm stop \(name)' (with --force if it does not stop) and 'glov vm start \(name)'"
             guard config.guestService, let agent = await runtime.guestService() else {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, so a reboot cannot tell when the new boot is ready; restart it with \(manual)")
@@ -709,145 +708,6 @@ public actor Dispatcher {
                     message: "VM \(name) did not finish rebooting within \(timeout.formatted()) s (VM \(current.state), Guest Service \(state))\(seen); look at the guest with 'glov vm screenshot \(name) -o <file>' before deciding on 'glov vm stop --force \(name)'")
             }
             try await Task.sleep(for: .milliseconds(100))
-        }
-    }
-
-    // Windows install (see WindowsInstall): the first start boots the installer; once the Guest Service answers and setup.ps1
-    // is done, the install drives are unplugged and left out of vm.json.
-
-    private func watchInstall(_ name: String, typeBoot: Bool) {
-        installs[name]?.cancel()
-        installs[name] = Task { await self.runInstall(name, typeBoot: typeBoot) }
-    }
-
-    /// Tests stand in for the guest: no agent runs in the UEFI shell.
-    func watchInstallForTesting(_ name: String, typeBoot: Bool = false) { watchInstall(name, typeBoot: typeBoot) }
-
-    /// Waits for the running install of `name` to end (tests).
-    func installFinishedForTesting(_ name: String) async { await installs[name]?.value }
-
-    private func runInstall(_ name: String, typeBoot: Bool) async {
-        guard let started = (try? home.loadConfig(name))?.install?.started else { return }
-        let outcome = await WindowsInstall.watch(
-            started: started, timing: installTiming, typeBoot: typeBoot, clock: clock,
-            send: { step in try await self.sendInstallStep(name, step) },
-            isRunning: { await self.machineIfRunning(name) != nil },
-            poll: { await self.installPoll(name) },
-            log: { DaemonLog.write("\(name): \($0)") })
-        switch outcome {
-        case .cancelled: return  // a newer watch owns the install now
-        case .finished: await finishInstall(name)
-        case .failed(let reason):
-            DaemonLog.write("\(name): Windows install failed: \(reason)")
-            await failInstall(name, reason)
-        case .timedOut:
-            let log = await setupLogTail(name)
-            let reason = WindowsInstall.formatTimeoutFailure(minutes: Int(installTiming.timeout.components.seconds / 60), logTail: log)
-            DaemonLog.write("\(name): Windows install timed out: \(reason)")
-            await failInstall(name, reason)
-        case .stopped: await failInstall(name, "the VM stopped before the install finished")
-        }
-        installs[name] = nil
-    }
-
-    private func sendInstallStep(_ name: String, _ step: WindowsInstall.Step) async throws {
-        let console = try await console(name, input: false)  // the daemon's own input: agentControl does not apply
-        switch step {
-        case .type(let text): try await console.type(text)
-        case .key(let key): try await console.key(key)
-        case .pause(let d): try await clock.sleep(for: d)
-        }
-    }
-
-    /// Tests stand in for the guest: no agent runs in the UEFI shell.
-    private var installPollCheck: (@Sendable (String) async -> WindowsInstall.PollResult)?
-    func setInstallPollCheckForTesting(_ check: @escaping @Sendable (String) async -> WindowsInstall.PollResult) { installPollCheck = check }
-
-    private func setupLogTail(_ name: String) async -> String? {
-        guard let agent = await guestService(name), await agent.isReady else { return nil }
-        return await agent.guestFileTail(WindowsAssets.setupLogPath, maxBytes: 8192)
-    }
-
-    private func installPoll(_ name: String) async -> WindowsInstall.PollResult {
-        if let installPollCheck { return await installPollCheck(name) }
-        guard let agent = await guestService(name), await agent.isReady else { return .pending }
-        if await agent.guestFileExists(WindowsAssets.setupDoneMarker) { return .finished }
-        if await agent.guestFileExists(WindowsAssets.setupFailedMarker) {
-            let marker = await agent.guestFileTail(WindowsAssets.setupFailedMarker, maxBytes: 4096)
-            let log = await agent.guestFileTail(WindowsAssets.setupLogPath, maxBytes: 8192)
-            return .failed(WindowsInstall.formatSetupFailure(marker: marker, logTail: log))
-        }
-        return .pending
-    }
-
-    /// Unplugs the install drives from the running guest (so a live snapshot matches the next start) and drops them
-    /// from vm.json; deletes the ones in the VM's secrets (the unattend image holds the password).
-    private func finishInstall(_ name: String) async {
-        guard let config = try? home.loadConfig(name), config.install != nil else { return }
-        if let vm = await runningVM(name) {
-            do { try await vm.detachDrives(config.installDriveIndices) } catch {
-                DaemonLog.write("\(name): cannot unplug the install drives, they go at the next start: \(error)")
-            }
-        }
-        if config.isolated { return await isolateInstalled(config) }
-        let finished: VMConfig
-        do { finished = try home.update(name) { config in if config.install != nil { config = config.finishingInstall() } } } catch {
-            DaemonLog.write("\(name): cannot record the finished install: \(error)")
-            return
-        }
-        deleteSecretDrives(config)
-        // The session's pass skipped the Windows setup (the password that must not expire among it) while installing:
-        // run it now rather than at the next start or daemon reload, which may be weeks away.
-        _ = try? await guestFollows([(name, config, finished)])
-    }
-
-    /// VMs whose install is over and that now restart without the network it needed (`VMConfig.restrictsNetwork`).
-    private var isolating: Set<String> = []
-
-    /// Ends the install of a VM created isolated and restarts it, cut off from now on. The new session does the Windows
-    /// setup that installing held back. vm.json says the install is over only once the machine with the network is gone:
-    /// a daemon that dies before that leaves an unfinished install, never a VM that passes for isolated and is not.
-    private func isolateInstalled(_ config: VMConfig) async {
-        let name = config.name
-        isolating.insert(name)
-        defer { isolating.remove(name) }
-        do {
-            try await exclusive(name) {
-                let runtime = await self.runtime(name)
-                let vm = await runtime.running()
-                let guest = await runtime.guestService()
-                // Now, so the services of the next boot already start with the proxy's variables.
-                if vm != nil, let problem = await guest?.reconcile(.egressProxy) { DaemonLog.write("\(name): \(problem)") }
-                // setup.ps1 runs inside the first sign-in, and Windows does not finish a shutdown, asked by ACPI or in the
-                // guest, while that goes on: wait for the desktop first.
-                let shutdown = "for ($i = 0; $i -lt 90 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 10; shutdown.exe /s /f /t 0"
-                if vm != nil { _ = try? await guest?.execRun(.init(vm: name, argv: ["powershell.exe", "-NoProfile", "-Command", shutdown], timeout: 240), maintenance: true) }
-                for _ in 0..<120 {
-                    guard await vm?.isRunning == true else { break }
-                    try await self.clock.sleep(for: .seconds(1))
-                }
-                await runtime.stop(timeout: .zero)
-                _ = try self.home.update(name) { config in if config.install != nil { config = config.finishingInstall() } }
-                await self.deleteSecretDrives(config)
-                if vm != nil { try await self.startVM(name) }
-            }
-        } catch { DaemonLog.write("\(name): installed, but cannot start it isolated: \(error)") }
-    }
-
-    func finishInstallForTesting(_ name: String) async { await finishInstall(name) }
-
-    /// An install that is not resumed: recorded as failed, and the unattend image (plain-text password) deleted.
-    /// A VM created isolated is also stopped: the network the install needed must not outlive it.
-    private func failInstall(_ name: String, _ reason: String) async {
-        guard let config = try? home.loadConfig(name), config.install != nil else { return }
-        _ = try? home.update(name) { config in config.install?.failure = reason }
-        deleteSecretDrives(config)
-        if config.isolated { await runtime(name).stop(timeout: .zero) }
-    }
-
-    private func deleteSecretDrives(_ config: VMConfig) {
-        for path in config.install?.drives ?? [] where path.hasPrefix(config.secretsDirectory + "/") {
-            try? FileManager.default.removeItem(atPath: path)
         }
     }
 
@@ -907,7 +767,7 @@ public actor Dispatcher {
                 config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
             }
         }
-        if let started { resumeInstall(started) }
+        if let started { await install(name).follow(started) }
     }
 
     private func ok() throws -> JSONValue { try JSONValue(encoding: Results.OK()) }
@@ -939,7 +799,7 @@ public actor Dispatcher {
     /// Whether `name` runs, with its Guest Service and install progress.
     private func runState(_ name: String, config: VMConfig?) async -> Results.VMInfo {
         let install = config?.install
-        if isolating.contains(name) { return .init(name: name, state: "installing", engine: config?.engine.rawValue) }
+        if await installs[name]?.restarting == true { return .init(name: name, state: "installing", engine: config?.engine.rawValue) }
         if let vm = await machineIfRunning(name) {
             var agent: Results.GuestServiceStatus?
             if let running = await guestService(name) { agent = Self.withMacPressure(await running.status(), mac: MacResources.memory()) } else if config?.guestService == false {
@@ -949,7 +809,7 @@ public actor Dispatcher {
                 name: name, state: WindowsInstall.state(running: true, install: install), pid: await vm.processID, agent: agent,
                 engine: vm.config.engine.rawValue, installFailure: install?.failure)
             if info.state == "installing", let started = install?.started {
-                info.install = WindowsInstall.progress(started: started, now: clock.date, timing: installTiming, guestReady: agent?.state == "ready")
+                info.install = await self.install(name).progress(started: started, guestReady: agent?.state == "ready")
             }
             return info
         }
@@ -1365,7 +1225,7 @@ public actor Dispatcher {
         guard config.engine == .qemu else {
             throw RPCError(code: RPCError.failed, message: "VM \(name) is a Linux VM, which is isolated or not from its creation (glov vm create --engine vz --isolated)")
         }
-        guard config.install == nil else { throw RPCError(code: RPCError.failed, message: "VM \(name) has an unfinished Windows install") }
+        try WindowsInstall.requireFinished(config)
         guard config.guestService else { throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, which sets Windows up for the egress proxy") }
         // The process too: one this daemon could not attach to has no machine here.
         let attached = await machineIfRunning(name) != nil
@@ -1418,9 +1278,7 @@ public actor Dispatcher {
         if let refusal = engine(config).refusal(.shareSync, vm: name) { throw refusal }
         let (shareName, subdir) = try ShareReference.parse(p.share)
         let share = try config.share(shareName)
-        if config.install != nil {
-            throw RPCError(code: RPCError.failed, message: "VM \(name) is still installing Windows: vm_wait guest-ready, then sync")
-        }
+        try WindowsInstall.requireFinished(config)
         let (_, agent) = try await agent(name)  // fails with "not running" when it is not
         guard await agent.isReady else {
             let status = await agent.status()

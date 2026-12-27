@@ -19,6 +19,13 @@ private final class Recorder: @unchecked Sendable {
     func poll() -> Int { lock.withLock { _polls += 1; return _polls } }
 }
 
+/// Engines whose QEMU VM kept running while no daemon did: `Dispatcher.attachRunning` then watches its install.
+func attaching(_ machine: @escaping @Sendable (VMConfig) -> any Machine) -> [VMConfig.Engine: any VMEngine] {
+    [.qemu: FixtureEngine(running: machine), .vz: FixtureEngine()]
+}
+
+private func attaching(pid: Int32) -> [VMConfig.Engine: any VMEngine] { attaching { FixtureMachine(config: $0, processID: pid) } }
+
 @Suite struct WindowsInstallTests {
     @Test func theBootLineIsTypedAfterTheDelayThenTheCDKey() {
         #expect(WindowsInstall.bootSteps(.windows) == [
@@ -165,7 +172,7 @@ private final class Recorder: @unchecked Sendable {
     @Test(.timeLimit(.minutes(1))) func aGuestFailureMarkerAndTimeoutSurfaceSetupLogTail() async throws {
         var timing = fast
         timing.timeout = .seconds(60)
-        let f = try await GuestServiceFixture(running: true, pid: 4321, installTiming: timing)
+        let f = try await GuestServiceFixture(installTiming: timing, engines: attaching(pid: 4321))
         defer { f.cleanup() }
         let unattend = f.config.secretsDirectory + "/unattend.cdr"
         try FileManager.default.createDirectory(atPath: f.config.secretsDirectory, withIntermediateDirectories: true)
@@ -176,8 +183,8 @@ private final class Recorder: @unchecked Sendable {
         f.fake.files[WindowsAssets.setupFailedMarker] = Data("OpenSSH: The remote name could not be resolved: 'github.com'".utf8)
 
         let waiting = Task { await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30]) }
-        await f.dispatcher.watchInstallForTesting("win11")
-        await f.dispatcher.installFinishedForTesting("win11")
+        #expect(await f.dispatcher.attachRunning() == ["win11"])
+        await f.dispatcher.installEndedForTesting("win11")
 
         let status = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
         #expect(status.state == "install-failed" && status.pid == 4321)
@@ -190,13 +197,13 @@ private final class Recorder: @unchecked Sendable {
 
         // Timeout while the Guest Service is ready still captures the tail of C:\glov-setup.log.
         var short = fast
-        short.timeout = .milliseconds(100)
-        let t = try await GuestServiceFixture(running: true, pid: 4322, installTiming: short)
+        short.timeout = .seconds(2)  // time for the Guest Service to answer; vm.json keeps whole seconds
+        let t = try await GuestServiceFixture(installTiming: short, engines: attaching(pid: 4322))
         defer { t.cleanup() }
-        try t.home.update("win11") { $0.install = .init(drives: [], started: Date().addingTimeInterval(-1)) }
+        try t.home.update("win11") { $0.install = .init(drives: [], started: Date()) }
         t.fake.files[WindowsAssets.setupLogPath] = Data("Downloading Win32-OpenSSH...\n".utf8)
-        await t.dispatcher.watchInstallForTesting("win11")
-        await t.dispatcher.installFinishedForTesting("win11")
+        #expect(await t.dispatcher.attachRunning() == ["win11"])
+        await t.dispatcher.installEndedForTesting("win11")
         let timedOut = try await t.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
         #expect(timedOut.state == "install-failed")
         #expect(timedOut.installFailure?.contains("not done within") == true)
@@ -266,13 +273,12 @@ let qemuFirmware: String? = {
         var patient = fast
         patient.timeout = .seconds(60)
         let launched = LaunchedQEMU(home: home)
-        let finishing = Dispatcher(home: home, installTiming: patient, engines: [.qemu: launched, .vz: FixtureEngine()])
+        let done = Recorder()
+        let finishing = Dispatcher(
+            home: home, installTiming: patient, engines: [.qemu: launched, .vz: FixtureEngine()], installCheck: { _ in done.poll() >= 10 ? .finished : .pending })
         var quick = fast
         quick.timeout = .seconds(2)
-        let failing = Dispatcher(home: home, installTiming: quick)
-        let done = Recorder()
-        await finishing.setInstallPollCheckForTesting { _ in done.poll() >= 10 ? .finished : .pending }
-        await failing.setInstallPollCheckForTesting { _ in .pending }
+        let failing = Dispatcher(home: home, installTiming: quick, installCheck: { _ in .pending })
         func call<T: Decodable>(_ method: String, _ params: JSONValue, as: T.Type) async throws -> T {
             let dispatcher = params["vm"] == "ok" ? finishing : failing
             let r = await dispatcher.handle(RPCRequest(id: 1, method: method, params: params))
@@ -289,7 +295,7 @@ let qemuFirmware: String? = {
         let started = try await call(Method.vmStart, ["vm": "ok"], as: Results.VMInfo.self)
         #expect(started.state == "installing")
         #expect(try home.loadConfig("ok").install?.started != nil)
-        await finishing.installFinishedForTesting("ok")
+        await finishing.installEndedForTesting("ok")
         let after = try home.loadConfig("ok")
         #expect(after.install == nil && after.extraDrives == [.init(path: home.path + "/mine.img")])
         #expect(!FileManager.default.fileExists(atPath: ok.directory + "/secrets/unattend.cdr"))
@@ -303,7 +309,7 @@ let qemuFirmware: String? = {
         // Fails: the limit passes without the guest being done; the VM keeps running for a look, and no start resumes it.
         _ = try makeVM(home, "slow", code: code)
         _ = try await call(Method.vmStart, ["vm": "slow"], as: Results.VMInfo.self)
-        await failing.installFinishedForTesting("slow")
+        await failing.installEndedForTesting("slow")
         let failed = try await call(Method.vmStatus, ["vm": "slow"], as: Results.VMInfo.self)
         #expect(failed.state == "install-failed" && failed.pid != nil)
         #expect(failed.installFailure?.contains("not done within") == true)
@@ -382,17 +388,46 @@ private struct LaunchedQEMU: VMEngine {
 @Suite struct FinishedInstallTests {
     @Test(.timeLimit(.minutes(1)))
     func finishingAnInstallRunsTheWindowsSetupAtOnce() async throws {
-        let f = try await GuestServiceFixture(running: true)
+        let f = try await GuestServiceFixture(engines: attaching { FixtureMachine(config: $0) })
         defer { f.cleanup() }
         let marker = CompletedGuestWork.passwordNeverExpires.path(in: f.config.directory)
         try FileManager.default.removeItem(atPath: marker)
         _ = try f.home.update("win11") { $0.install = .init(drives: [], started: Date()) }
-        let agent = try #require(await f.dispatcher.guestServiceForTesting("win11"))
-        let before = await agent.reconciliationGeneration
+        f.fake.files[WindowsAssets.setupDoneMarker] = Data()
 
-        await f.dispatcher.finishInstallForTesting("win11")
-        _ = await agent.waitForReconciliation(after: before)
+        _ = await f.dispatcher.attachRunning()
+        await f.dispatcher.installEndedForTesting("win11")
+        #expect(try f.home.loadConfig("win11").install == nil)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: marker) { try await Task.sleep(for: .milliseconds(50)) }
         #expect(FileManager.default.fileExists(atPath: marker), "no restart needed for the password to stop expiring")
         #expect(f.fake.requests("exec.start").contains { "\($0)".contains("PasswordNeverExpires") })
+    }
+
+    /// The end of an install waits for the VM's lock, and by then the VM can be another one of the same name.
+    @Test(.timeLimit(.minutes(1)))
+    func theEndOfAnInstallLeavesALaterVMOfTheNameAlone() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
+        @Sendable func create() throws {
+            try home.create(VMConfig(
+                name: "w", directory: home.directory(of: "w"), firmwareCode: home.path + "/code.fd", tpm: false,
+                install: .init(drives: [], started: Date()), uuid: UUID().uuidString))
+        }
+        try create()
+        let machine = FixtureMachine(config: try home.loadConfig("w")), engine = FixtureEngine(running: { _ in machine })
+        let vm = VMRuntime(name: "w", host: .init(
+            home: home, engine: { _ in engine }, guestServiceDirectory: home.path, clock: SystemClock(), desiredState: { _ in .init() }))
+        let install = WindowsInstallRun(vm: vm, home: home, timing: fast, clock: SystemClock(), check: { _ in .pending }) { _, _ in }
+        try await vm.exclusive {
+            await install.follow(try #require(try await vm.reattach()))
+            await machine.stop(timeout: .zero)
+            try await Task.sleep(for: .milliseconds(200))  // the watch sees the end, and waits for the lock
+            #expect(try home.loadConfig("w").install?.failure == nil)
+            try FileManager.default.removeItem(atPath: home.directory(of: "w"))
+            try create()
+        }
+        await install.ended()
+        #expect(try home.loadConfig("w").install?.failure == nil)
     }
 }

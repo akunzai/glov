@@ -20,7 +20,8 @@ struct GuestServiceFixture {
     /// With `running`, the VM's Mac process is `pid` (none by default) and its system disk `disk`.
     init(
         agentControl: Bool = true, agent: Bool = true, allowlist: [String]? = nil, waitForGuestService: Bool = true, guestServiceDirectory: String? = nil, running: Bool = false,
-        pid: Int32? = nil, disk: String? = nil, installTiming: InstallTiming = .windows, engines: [VMConfig.Engine: any VMEngine]? = nil
+        pid: Int32? = nil, disk: String? = nil, installTiming: InstallTiming = .windows, engines: [VMConfig.Engine: any VMEngine]? = nil,
+        installCheck: @escaping WindowsInstallRun.Check = WindowsInstallRun.setupMarkers
     ) async throws {
         home = GlovHome(path: try shortTempDir())
         try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
@@ -32,7 +33,7 @@ struct GuestServiceFixture {
         for work in CompletedGuestWork.allCases { CompletedGuestWork.markDone(work, in: config.directory) }
         fake = try FakeGuestService(socketPath: config.guestSocketPath)
         dispatcher = Dispatcher(
-            home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services", engines: engines)
+            home: home, installTiming: installTiming, guestServiceDirectory: guestServiceDirectory ?? home.path + "/guest-services", engines: engines, installCheck: installCheck)
         server = try DaemonServer(home: home, dispatcher: dispatcher)
         server.start()
         if running { await dispatcher.attachMachineForTesting(FixtureMachine(config: config, processID: pid)) }
@@ -83,9 +84,11 @@ struct FixtureEngine: VMEngine {
     var runsInDaemon = false
     var reboot = RebootStrategy.guest
     var start: @Sendable (VMConfig) async throws -> any Machine = { FixtureMachine(config: $0) }
+    /// The machine that kept running while no daemon did (`Dispatcher.attachRunning`).
+    var running: @Sendable (VMConfig) -> (any Machine)? = { _ in nil }
 
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch { Launch(machine: try await start(config), attached: false) }
-    func reattach(_ config: VMConfig) async throws -> (any Machine)? { nil }
+    func reattach(_ config: VMConfig) async throws -> (any Machine)? { running(config) }
     var guestOS: String { "windows" }
     func refusal(_ feature: EngineFeature, vm name: String) -> (any Error)? { nil }
     func guestChannel(_ config: VMConfig, machine: (any Machine)?) -> GuestChannel? {

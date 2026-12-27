@@ -31,7 +31,7 @@ struct VMDisplay {
     /// Why `fit` cannot resize the guest's screen now, as the error to answer with; nil when it can.
     private func fitRefusal() async -> (any Error)? {
         if let refusal = engine.refusal(.display, vm: name) { return refusal }
-        guard saved.install == nil else { return ProvisionError("VM \(name) has an unfinished Windows install") }
+        if let refusal = WindowsInstall.unfinished(saved) { return refusal }
         let shows = if let running, await running.isRunning { running.config.displayDevices } else { [VMConfig.Display]?.none }
         guard let shows else { return RPCError(code: RPCError.failed, message: "VM \(name) is not running") }
         if shows == [.virtioGPU] { return nil }
@@ -51,7 +51,7 @@ struct VMDisplay {
             throw ProvisionError("display must be \(VMConfig.Display.allCases.map(\.rawValue).joined(separator: " or ")), not \(raw)")
         }
         if let refusal = engine.refusal(.display, vm: name) { throw refusal }
-        guard saved.install == nil else { throw ProvisionError("VM \(name) has an unfinished Windows install") }
+        try WindowsInstall.requireFinished(saved)
         let isRunning = if let running { await running.isRunning } else { false }
         if display == .virtioGPU, saved.effectiveDisplay != .virtioGPU {
             try requireControl()
