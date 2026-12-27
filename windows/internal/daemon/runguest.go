@@ -15,7 +15,7 @@ import (
 // runGuest runs argv as root in r's guest and sends its output to out, line
 // by line; it returns the exit code. Ending ctx kills the command.
 func (d *Daemon) runGuest(ctx context.Context, r store.Record, argv []string, out func(string)) (int, error) {
-	job, err := d.VMs.ExecStart(ctx, r.ID, vmrun.ExecParams{Argv: argv, As: "system"})
+	job, err := d.VMs.ExecStart(ctx, r.ID, vmrun.ExecParams{Argv: argv, As: "system", Maintenance: true})
 	if err != nil {
 		return 0, guestErr(r, err)
 	}

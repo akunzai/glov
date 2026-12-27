@@ -104,6 +104,7 @@ type Daemon struct {
 	displays display.Displays // the VMs' screens, see onDisplay
 
 	peers peerRelay // what isolated VMs do on others
+	work  guestWork // what runs in the VMs' guests
 
 	// PruneImages removes the cached base images inUse rejects, except the
 	// newest of each distro; nil prunes nothing. busy means a Prepare holds

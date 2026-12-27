@@ -28,6 +28,7 @@ type syncKey struct{ vm, share string }
 // of the glov that runs it.
 type syncState struct {
 	conn    *syncConn
+	done    func() // ends its guestWork
 	id      string // the VM's ID
 	label   string
 	root    string // the share's guest path
@@ -100,7 +101,11 @@ func (d *Daemon) syncBegin(conn *syncConn, caller string, p api.ShareSyncBeginPa
 	if d.syncs == nil {
 		d.syncs = map[syncKey]*syncState{}
 	}
-	d.syncs[k] = &syncState{conn: conn, id: r.ID, label: label, root: s.GuestPath(), stage: "starting", started: time.Now()}
+	done, err := d.work.start(r.Name, "share sync "+label, nil)
+	if err != nil {
+		return api.ShareSyncBegun{}, err
+	}
+	d.syncs[k] = &syncState{conn: conn, done: done, id: r.ID, label: label, root: s.GuestPath(), stage: "starting", started: time.Now()}
 	return api.ShareSyncBegun{VM: r.Name, Share: api.NewShareInfo(s)}, nil
 }
 
@@ -328,6 +333,7 @@ func (d *Daemon) endSyncs(conn *syncConn, cancel bool, match func(syncKey) bool)
 		d.syncMu.Lock()
 		if d.syncs[k] == st {
 			delete(d.syncs, k)
+			st.done()
 		}
 		d.syncMu.Unlock()
 	}

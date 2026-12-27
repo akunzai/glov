@@ -80,7 +80,7 @@ func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool 
 	if err := c.Call(ctx, "exec.start", p, &res); err != nil {
 		return "", false, err
 	}
-	return j.started(res.PID, run, spool), res.Leased, nil
+	return j.started(res.PID, run, p.Maintenance, spool), res.Leased, nil
 }
 
 // ExecEnd ends a job of ExecSpool if it still runs, and forgets it. While the

@@ -96,8 +96,10 @@ func TestGuestCheckAndUpdate(t *testing.T) {
 	if installed != newGuest {
 		t.Errorf("installed %q", installed)
 	}
-	if f.ExecRunning(devID) != 0 {
-		t.Error("the jobs the update cut off still run")
+	for _, p := range f.execs {
+		if !p.Maintenance {
+			t.Errorf("%q counts as a user's job", p.Argv)
+		}
 	}
 	if err := call(api.MethodVMStatus, api.VMParams{VM: "dev"}, &vm); err != nil || vm.GuestService.Update.State != api.UpdateUpToDate {
 		t.Fatalf("vm.status after the update = %+v, %v", vm.GuestService.Update, err)

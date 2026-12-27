@@ -22,6 +22,8 @@ type ExecParams struct {
 	As   string            `json:"as,omitempty"`
 	// Lease ends the command with the connection to the Guest Service.
 	Lease string `json:"lease,omitempty"`
+	// Maintenance: glovd runs it for itself, so ExecRunning leaves it out.
+	Maintenance bool `json:"-"`
 }
 
 // Usage is what a running VM holds on the host.

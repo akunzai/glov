@@ -78,6 +78,7 @@ func (d *Daemon) syncGitSignIns(owner, name string) error {
 	if !ok {
 		return nil
 	}
+	defer d.work.hold(name, "git sign-ins being set")()
 	ctx, cancel := context.WithTimeout(context.Background(), gitSyncTimeout)
 	defer cancel()
 	changed, err := d.applyGitSignIns(ctx, r, entries)

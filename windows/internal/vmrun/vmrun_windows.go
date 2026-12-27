@@ -385,7 +385,8 @@ func (m *Manager) GuestEnds(id string) int {
 	return r.session.ends()
 }
 
-// ExecRunning counts the VM's exec jobs that have not exited.
+// ExecRunning counts the VM's exec jobs that have not exited, without glovd's
+// own (Maintenance) and those of ExecSpool.
 func (m *Manager) ExecRunning(id string) int {
 	m.mu.Lock()
 	j := m.jobs[id]
@@ -394,18 +395,6 @@ func (m *Manager) ExecRunning(id string) int {
 		return 0
 	}
 	return j.running()
-}
-
-// ExecLost marks the VM's running exec jobs lost, once the Guest Service
-// that ran them was replaced on the same boot and so will never report
-// their exit.
-func (m *Manager) ExecLost(id string) {
-	m.mu.Lock()
-	j := m.jobs[id]
-	m.mu.Unlock()
-	if j != nil {
-		j.stopped()
-	}
 }
 
 // Stop powers the VM off: through the guest, waiting up to StopTimeout, then

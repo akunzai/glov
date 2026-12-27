@@ -39,7 +39,7 @@ func TestJobsAreLostWithTheirGuestServiceOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := j.started(1, run, nil)
+	id := j.started(1, run, false, nil)
 	s.end()
 	connect("one")
 	if r, _ := j.read(id, 0, 1); r.Lost {

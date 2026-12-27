@@ -228,6 +228,7 @@ func (d *Daemon) syncHarnessMode(owner, name string, force bool) error {
 		subscribed = slices.Clone(r.Egress.Subscriptions)
 	}
 	slices.Sort(subscribed)
+	defer d.work.hold(name, "harness sign-ins being set")()
 	ctx, cancel := context.WithTimeout(context.Background(), modeSyncTimeout)
 	defer cancel()
 	changed, err := d.applyHarnessMode(ctx, r, profiles, subscribed, force)

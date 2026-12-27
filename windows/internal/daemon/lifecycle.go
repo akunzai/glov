@@ -49,10 +49,9 @@ type Runner interface {
 	DialSSH(ctx context.Context, id string) (io.ReadWriteCloser, error)
 	// DialDisplay connects to the RDP server of a Windows VM's display.
 	DialDisplay(ctx context.Context, id string) (net.Conn, error)
-	// ExecRunning counts the VM's exec jobs that have not exited.
+	// ExecRunning counts the VM's exec jobs that have not exited, without
+	// glovd's own (Maintenance) and those of ExecSpool.
 	ExecRunning(id string) int
-	// ExecLost marks the VM's running exec jobs lost.
-	ExecLost(id string)
 	// Usage measures the running VM on the host.
 	Usage(id string) (vmrun.Usage, error)
 }

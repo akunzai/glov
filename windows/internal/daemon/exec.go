@@ -55,6 +55,11 @@ func (d *Daemon) execStart(ctx context.Context, caller string, p api.ExecParams)
 	if err != nil {
 		return api.JobStarted{}, err
 	}
+	done, err := d.work.start(r.Name, "an exec start", nil)
+	if err != nil {
+		return api.JobStarted{}, err
+	}
+	defer done()
 	id, err := d.VMs.ExecStart(ctx, r.ID, vmrun.ExecParams{Argv: p.Argv, Cwd: p.Cwd, Env: p.Env, As: p.As})
 	if err != nil {
 		return api.JobStarted{}, guestErr(r, err)

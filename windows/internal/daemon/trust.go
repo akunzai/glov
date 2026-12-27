@@ -177,6 +177,8 @@ func (d *Daemon) syncTrust(owner, name string) error {
 	if err != nil || !r.Isolated || r.ID == "" || !d.VMs.Running(r.ID) {
 		return nil
 	}
+	// Cut off between the certificates and the store, it would not be redone.
+	defer d.work.hold(name, "trusted certificates being set")()
 	var list []egress.Trust
 	if r.Egress != nil {
 		list = r.Egress.Trust

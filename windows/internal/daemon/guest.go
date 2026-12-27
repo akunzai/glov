@@ -171,29 +171,6 @@ func (d *Daemon) guestSHA(ctx context.Context, r store.Record, path string) (str
 	return strings.ToLower(sum), nil
 }
 
-// busy lists the work a Guest Service restart would cut off.
-func (d *Daemon) busy(r store.Record) []string {
-	var busy []string
-	if n := d.VMs.ExecRunning(r.ID); n > 0 {
-		busy = append(busy, count(n, "exec job"))
-	}
-	d.syncMu.Lock()
-	for k, st := range d.syncs {
-		if k.vm == r.Name {
-			busy = append(busy, "share sync "+st.label)
-		}
-	}
-	d.syncMu.Unlock()
-	return append(busy, d.peers.busy(r.Name)...)
-}
-
-func count(n int, what string) string {
-	if n == 1 {
-		return "1 " + what
-	}
-	return fmt.Sprintf("%d %ss", n, what)
-}
-
 // guestUpdate installs glovd's Guest Service on the running VM, as on
 // macOS: stage it (in tmpfs on Linux), check it, let it install itself detached (which
 // restarts the service and so ends this connection), then wait for a new
@@ -229,9 +206,9 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if have == want {
 		return api.GuestUpdated{From: from, To: from}, nil
 	}
-	// Before looking for work: nothing may start on it after that.
-	defer d.peers.refuseWork(r.Name)()
-	if busy := d.busy(r); len(busy) > 0 && !p.Force {
+	busy, done := d.work.update(r.Name, func() int { return d.VMs.ExecRunning(r.ID) })
+	defer done()
+	if len(busy) > 0 && !p.Force {
 		return api.GuestUpdated{}, proto.Errorf(proto.CodeInvalidParams,
 			"VM %s is busy (%s), which restarting the Guest Service cuts off: wait for it, or glov vm guest update %s --force",
 			r.Name, strings.Join(busy, ", "), r.Name)
@@ -240,7 +217,7 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if err := d.stageGuest(ctx, r, bin, want); err != nil {
 		return api.GuestUpdated{}, err
 	}
-	d.peers.endCommands(r.Name)
+	d.work.cutOff(r.Name)
 	for _, argv := range launchInstall(r) {
 		var out []string
 		code, err := d.runGuest(ctx, r, argv, func(line string) { out = append(out, line) })
@@ -257,8 +234,6 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if err != nil {
 		return api.GuestUpdated{}, err
 	}
-	// The jobs --force cut off went with the old Guest Service.
-	d.VMs.ExecLost(r.ID)
 	defer d.cleanStage(ctx, r)
 	if have, err = d.guestSHA(ctx, r, installedGuest(r)); err != nil {
 		return api.GuestUpdated{}, err
