@@ -176,7 +176,7 @@ func (d *Daemon) egressMode(caller string, p api.EgressModeParams) (api.Egress, 
 	if err != nil {
 		return api.Egress{}, err
 	}
-	return res, d.resyncSecrets(caller, []string{res.VM})
+	return res, d.secretsFollow(caller, []string{res.VM})
 }
 
 // refused is err, an egress.EditRefusal as the caller gets it: a plain

@@ -139,7 +139,7 @@ func TestOpeningAVMThatHoldsTmpfsSecretsNeedsTheOwnersSayAndWithholdsTheRest(t *
 		t.Fatal(err)
 	}
 	runner.running["id-box"] = true
-	if err := d.syncSecrets(me, "box"); err != nil {
+	if err := d.applySetting(me, "box", tmpfsSecrets); err != nil {
 		t.Fatal(err)
 	}
 	if sent, _ := json.Marshal(runner.secrets[len(runner.secrets)-1]); string(sent) != `{"owner":"glov","secrets":[]}` {
@@ -240,7 +240,7 @@ func TestTrustedCertificatesAreCheckedStoredAndSyncedToARunningGuest(t *testing.
 	}
 	runner.execOut = func([]string) (string, int) { return "update-ca-certificates: not found\n", 127 }
 	_, err = call(api.MethodTrustRemove, api.TrustParams{VM: "box", Name: "corp"})
-	if err == nil || !strings.HasPrefix(err.Error(), "rpc error 1: saved, but cannot update the trust store: exit code 127: update-ca-certificates: not found") ||
+	if err == nil || !strings.HasPrefix(err.Error(), "rpc error 1: saved, but box: cannot update the trust store: exit code 127: update-ca-certificates: not found") ||
 		!strings.HasSuffix(err.Error(), "; the next Guest Service session retries") {
 		t.Errorf("remove with a failing guest: %v", err)
 	}

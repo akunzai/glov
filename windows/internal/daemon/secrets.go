@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -68,7 +66,7 @@ func (d *Daemon) secretSet(caller string, p api.SecretParams, source bool) (api.
 		return api.Secret{}, err
 	}
 	slog.Info("secret stored", "name", def.Name, "source", def.Source, "hosts", def.Hosts)
-	return summary(def), d.resyncSecrets(caller, d.holders(caller, def.Name))
+	return summary(def), d.secretsFollow(caller, d.holders(caller, def.Name))
 }
 
 func (d *Daemon) secretRefresh(caller string, p api.SecretParams) (api.Secret, error) {
@@ -86,7 +84,7 @@ func (d *Daemon) secretRefresh(caller string, p api.SecretParams) (api.Secret, e
 		return api.Secret{}, err
 	}
 	slog.Info("secret refreshed", "name", def.Name)
-	return summary(def), d.resyncSecrets(caller, d.holders(caller, def.Name))
+	return summary(def), d.secretsFollow(caller, d.holders(caller, def.Name))
 }
 
 func (d *Daemon) secretList() (api.Secrets, error) {
@@ -129,7 +127,7 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 			return err
 		}
 	}
-	return d.resyncSecrets(caller, holders)
+	return d.secretsFollow(caller, holders)
 }
 
 func (d *Daemon) secretGrant(caller string, p api.SecretGrantParams, grant bool) (api.SecretGrants, error) {
@@ -167,7 +165,7 @@ func (d *Daemon) secretGrant(caller string, p api.SecretGrantParams, grant bool)
 	if err != nil {
 		return api.SecretGrants{}, err
 	}
-	if err := d.resyncSecrets(caller, []string{e.VM}); err != nil {
+	if err := d.secretsFollow(caller, []string{e.VM}); err != nil {
 		return api.SecretGrants{}, err
 	}
 	return d.secretGrants(caller, api.SecretGrantParams{VM: e.VM})
@@ -304,27 +302,16 @@ func (d *Daemon) tmpfsOf(caller, name string) ([]string, error) {
 	return tmpfsDeclared(r), nil
 }
 
-// syncTimeout bounds one secrets.sync.
-const syncTimeout = 30 * time.Second
-
 // guestSecret is one secrets.sync entry; Data is base64 on the wire.
 type guestSecret struct {
 	Name string `json:"name"`
 	Data []byte `json:"data"`
 }
 
-// syncSecrets makes the running VM's /run/glov/secrets hold exactly its
-// granted tmpfs secrets. A VM whose harnesses declare none is left alone.
-// One sync per VM at a time, so an older list never lands after a newer
-// one. Its error names secrets, never a value.
-func (d *Daemon) syncSecrets(owner, name string) error {
-	m, _ := d.secretSyncs.LoadOrStore(name, &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	defer m.(*sync.Mutex).Unlock()
-	r, err := d.Store.Load(owner, name)
-	if err != nil || !r.Isolated || r.ID == "" || !d.VMs.Running(r.ID) {
-		return nil
-	}
+// applyTmpfsSecrets makes the guest's /run/glov/secrets hold exactly r's
+// granted tmpfs secrets. A VM whose harnesses declare none is left alone. Its
+// error names secrets, never a value.
+func (d *Daemon) applyTmpfsSecrets(ctx context.Context, r store.Record) error {
 	declared := tmpfsDeclared(r)
 	if len(declared) == 0 || d.Secrets == nil {
 		return nil
@@ -336,7 +323,7 @@ func (d *Daemon) syncSecrets(owner, name string) error {
 		deliver, withheld := r.Egress.TmpfsSecrets(declared)
 		for _, n := range withheld {
 			if slices.Contains(defined, n) {
-				slog.Warn("tmpfs secret withheld: the VM is open and the owner did not allow it (--allow-plain-secrets)", "vm", name, "secret", n)
+				slog.Warn("tmpfs secret withheld: the VM is open and the owner did not allow it (--allow-plain-secrets)", "vm", r.Name, "secret", n)
 			}
 		}
 		for _, n := range deliver {
@@ -345,40 +332,20 @@ func (d *Daemon) syncSecrets(owner, name string) error {
 			}
 			v, err := d.Secrets.Value(n)
 			if err != nil {
-				slog.Warn("tmpfs secret left out", "vm", name, "err", err)
+				slog.Warn("tmpfs secret left out", "vm", r.Name, "err", err)
 				continue
 			}
 			list = append(list, guestSecret{Name: n, Data: []byte(v)})
 			names = append(names, n)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	defer cancel()
 	params := struct {
 		Owner   string        `json:"owner"`
 		Secrets []guestSecret `json:"secrets"`
 	}{provision.User, list}
 	if err := d.VMs.GuestCall(ctx, r.ID, "secrets.sync", params, nil); err != nil {
-		slog.Warn("cannot deliver tmpfs secrets", "vm", name, "secrets", names, "err", err)
-		return fmt.Errorf("cannot deliver tmpfs secrets (%s): %v", strings.Join(names, ", "), tooOld(r, "tmpfs secrets", err))
+		return fmt.Errorf("cannot deliver tmpfs secrets (%s): %w", strings.Join(names, ", "), tooOld(r, "tmpfs secrets", err))
 	}
-	slog.Info("tmpfs secrets synced", "vm", name, "secrets", names)
-	return nil
-}
-
-// resyncSecrets syncs each running VM in names, reporting what failed.
-func (d *Daemon) resyncSecrets(owner string, names []string) error {
-	var problems []string
-	for _, n := range names {
-		if err := d.syncSecrets(owner, n); err != nil {
-			problems = append(problems, n+": "+err.Error())
-		}
-		if err := d.syncGitSignIns(owner, n); err != nil {
-			problems = append(problems, n+": "+err.Error())
-		}
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("saved, but %s; the next Guest Service session retries, or stop the VM to clear its tmpfs", strings.Join(problems, "; "))
-	}
+	slog.Info("tmpfs secrets synced", "vm", r.Name, "secrets", names)
 	return nil
 }

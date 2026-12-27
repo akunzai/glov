@@ -96,10 +96,7 @@ type Daemon struct {
 	tlsMu sync.Mutex
 	tls   *egress.TLS
 
-	secretSyncs sync.Map // VM name -> *sync.Mutex, see syncSecrets
-	trustSyncs  sync.Map // VM name -> *sync.Mutex, see syncTrust
-	gitSyncs    sync.Map // VM name -> *sync.Mutex, see syncGitSignIns
-	modeSyncs   sync.Map // VM name -> *sync.Mutex, see syncHarnessMode
+	settings sync.Map // VM name -> *sync.Mutex, see lockSettings
 
 	displays display.Displays // the VMs' screens, see onDisplay
 

@@ -130,8 +130,6 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 		return err
 	}
 	d.dropPeersOf(r)
-	d.secretSyncs.Delete(r.Name)
-	d.trustSyncs.Delete(r.Name)
 	slog.Info("VM deleted", "vm", r.Name)
 	return nil
 }
