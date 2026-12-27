@@ -106,6 +106,8 @@ import Testing
         #expect(store.values.withLock { $0["box.codex.refresh"]?.hosts } == ["auth.openai.com"])
         let first = try #require(upstream.heads.list.withLock { $0.first })
         #expect(first.hasSuffix("Content-Length: 37\r\nConnection: close\r\n\r\ngrant_type=authorization_code&code=c1") && !first.contains("gzip"), "\(first)")
+        // A connection is logged after the guest got its answer: wait, or the next one's line can come first.
+        await eventually { lines.withLock { $0.count } == 1 }
 
         // Refresh: the real refresh token goes up in the body, and the rotated one replaces it here.
         let refresh = try await SecretSubstitutionTests().exchange(
@@ -114,18 +116,21 @@ import Testing
         #expect(refresh.contains(#""refresh_token":"glov-secret:box.codex.refresh""#) && !refresh.contains("REAL"), "\(refresh)")
         #expect(upstream.heads.list.withLock { $0.last }?.contains(#""refresh_token":"R1REAL""#) == true)
         #expect(store.values.withLock { $0["box.codex.refresh"]?.value } == "R2REAL")
+        await eventually { lines.withLock { $0.count } == 2 }
 
         // A refusal passes through untouched; a token that cannot be kept never reaches the guest.
         let refused = try await SecretSubstitutionTests().exchange(proxy, host: "auth.openai.com", post("code=bad", type: "application/x-www-form-urlencoded"), trust: ca)
         #expect(refused.hasPrefix("HTTP/1.1 401") && refused.hasSuffix("nope"))
+        await eventually { lines.withLock { $0.count } == 3 }
         let echoed = try await SecretSubstitutionTests().exchange(
             proxy, host: "auth.openai.com", post("echo=1&refresh_token=glov-secret%3Abox.codex.refresh", type: "application/x-www-form-urlencoded"), trust: ca)
         #expect(echoed.hasPrefix("HTTP/1.1 400") && echoed.hasSuffix("refresh_token=glov-secret:box.codex.refresh") && !echoed.contains("REAL"), "\(echoed)")
+        await eventually { lines.withLock { $0.count } == 4 }
         failing.withLock { $0 = true }
         let unkept = try await SecretSubstitutionTests().exchange(proxy, host: "auth.openai.com", post("code=c4", type: "application/x-www-form-urlencoded"), trust: ca)
         #expect(unkept.hasPrefix("HTTP/1.1 502") && !unkept.contains("REAL"), "\(unkept)")
 
-        for _ in 0..<100 where lines.withLock({ $0.count }) < 5 { try await Task.sleep(for: .milliseconds(20)) }
+        await eventually { lines.withLock { $0.count } == 5 }
         let log = lines.withLock { $0 }
         #expect(log.first?.contains("POST /oauth/token 200") == true && log.first?.hasSuffix("secrets=box.codex.access,box.codex.refresh") == true, "\(log)")
         #expect(log.last?.hasSuffix("(token not kept)") == true, "\(log)")

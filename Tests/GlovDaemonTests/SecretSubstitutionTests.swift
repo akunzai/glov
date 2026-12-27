@@ -186,17 +186,20 @@ import Testing
         #expect(ok.hasPrefix("HTTP/1.1 200 OK") && ok.hasSuffix("ok"))
         let seen = upstream.heads.list.withLock { $0 }
         #expect(seen == ["GET /user HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer tok-REAL\r\nConnection: close\r\n\r\n"])
+        // A connection is logged after the guest got its answer: wait, or the next one's line can come first.
+        await eventually { lines.withLock { $0.count } == 1 }
 
         let denied = try await exchange(proxy, "GET / HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer glov-secret:npm\r\n\r\n", trust: ca)
         #expect(denied.hasPrefix("HTTP/1.1 403 Forbidden") && denied.contains("glov secret grant box npm"))
         #expect(upstream.heads.list.withLock { $0.count } == 1)
+        await eventually { lines.withLock { $0.count } == 2 }
 
         // A guest that does not trust the egress CA gets no request through.
         await #expect(throws: (any Error).self) {
             _ = try await exchange(proxy, "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n", trust: upstream.ca)
         }
 
-        for _ in 0..<100 where lines.withLock({ $0.count }) < 3 { try await Task.sleep(for: .milliseconds(20)) }
+        await eventually { lines.withLock { $0.count } == 3 }
         let log = lines.withLock { $0 }
         #expect(log.count == 3)
         #expect(log.first?.hasPrefix("egress allow api.example.com:443 GET /user 200 in=") == true && log.first?.hasSuffix(" secrets=gh") == true, "\(log)")
