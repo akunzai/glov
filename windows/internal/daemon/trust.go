@@ -11,8 +11,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -23,9 +21,6 @@ import (
 // trustDirectory is where the guest keeps glov vm trust certificates;
 // update-ca-certificates reads subdirectories too.
 const trustDirectory = "/usr/local/share/ca-certificates/glov-trust"
-
-// trustTimeout bounds one trust sync in the guest.
-const trustTimeout = 60 * time.Second
 
 // isTrustName reports whether name may name a certificate: it becomes the
 // guest file <name>.crt.
@@ -141,8 +136,8 @@ func (d *Daemon) trustEdit(caller string, p api.TrustParams, add bool) (api.Trus
 	if err != nil {
 		return api.Trust{}, err
 	}
-	if err := d.syncTrust(caller, e.VM); err != nil {
-		return api.Trust{}, fmt.Errorf("saved, but %v; the next Guest Service session retries", err)
+	if err := d.guestsFollow(caller, "saved", []string{e.VM}, trustedCerts); err != nil {
+		return api.Trust{}, err
 	}
 	return d.trustList(caller, api.TrustParams{VM: e.VM})
 }
@@ -166,40 +161,27 @@ echo changed
 	return b.String()
 }
 
-// syncTrust makes the running VM's trust store hold exactly its trusted
-// certificates, one sync per VM at a time; a stopped VM is left for its
-// next Guest Service session.
-func (d *Daemon) syncTrust(owner, name string) error {
-	m, _ := d.trustSyncs.LoadOrStore(name, &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	defer m.(*sync.Mutex).Unlock()
-	r, err := d.Store.Load(owner, name)
-	if err != nil || !r.Isolated || r.ID == "" || !d.VMs.Running(r.ID) {
-		return nil
-	}
-	// Cut off between the certificates and the store, it would not be redone.
-	defer d.work.hold(name, "trusted certificates being set")()
+// applyTrust makes the guest's trust store hold exactly r's trusted
+// certificates.
+func (d *Daemon) applyTrust(ctx context.Context, r store.Record) error {
 	var list []egress.Trust
 	if r.Egress != nil {
 		list = r.Egress.Trust
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), trustTimeout)
-	defer cancel()
 	var out []string
 	code, err := d.runGuest(ctx, r, []string{"sh", "-c", trustScript(list)}, func(line string) { out = append(out, line) })
 	if err == nil && code != 0 {
 		err = fmt.Errorf("exit code %d: %s", code, strings.Join(out[max(0, len(out)-3):], "; "))
 	}
 	if err != nil {
-		slog.Warn("cannot update the trust store", "vm", name, "err", err)
-		return fmt.Errorf("cannot update the trust store: %v", err)
+		return fmt.Errorf("cannot update the trust store: %w", err)
 	}
 	if slices.Contains(out, "changed") {
 		names := []string{}
 		for _, t := range list {
 			names = append(names, t.Name)
 		}
-		slog.Info("trusted certificates synced", "vm", name, "certificates", names)
+		slog.Info("trusted certificates synced", "vm", r.Name, "certificates", names)
 	}
 	return nil
 }

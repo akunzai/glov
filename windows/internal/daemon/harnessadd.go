@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -49,6 +50,7 @@ func (d *Daemon) harnessAdd(caller string, p api.HarnessAddParams) (api.HarnessA
 	if err != nil {
 		return api.HarnessAdded{}, err
 	}
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 	prof, err := harness.Named(p.Harness)
 	if err != nil {
@@ -72,6 +74,8 @@ func (d *Daemon) harnessAdd(caller string, p api.HarnessAddParams) (api.HarnessA
 	if _, gs := d.VMs.Info(r.ID); gs == nil || gs.State != "ready" {
 		return res, fmt.Errorf("the Guest Service of VM %s is not ready: glov vm wait %s guest-ready", r.Name, r.Name)
 	}
+	unlockSettings := sync.OnceFunc(d.lockSettings(r.Name))
+	defer unlockSettings()
 	profiles, err := harness.Resolve(append(slices.Clone(r.Harnesses), prof.Name))
 	if err != nil {
 		return res, err
@@ -171,8 +175,10 @@ func (d *Daemon) harnessAdd(caller string, p api.HarnessAddParams) (api.HarnessA
 		}
 	}
 	slog.Info("harness added", "vm", r.Name, "harness", prof.Name, "allowed", res.Allowed)
-	// Secrets already granted reach the new harness's tmpfs files now.
-	owner, name := r.Owner, r.Name
-	go d.syncSecrets(owner, name)
+	// Secrets already granted reach the new harness's tmpfs files now. Its
+	// turn may take long to come, which nobody else need wait for.
+	unlockSettings()
+	unlock()
+	d.applySetting(r.Owner, r.Name, tmpfsSecrets) // one that fails is logged and retried: the harness is added
 	return res, nil
 }

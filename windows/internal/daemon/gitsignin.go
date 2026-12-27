@@ -7,16 +7,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/akunzai/glov/windows/internal/gitsignin"
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/store"
 )
-
-// gitSyncTimeout bounds one git sign-in sync.
-const gitSyncTimeout = 30 * time.Second
 
 // putScript writes each "path mode base64" triple of its arguments where
 // the file differs, relative to the directory it runs in; a base64 of "-"
@@ -62,36 +57,24 @@ func (d *Daemon) gitSignIns(r store.Record) ([]gitsignin.Entry, bool) {
 	return out, true
 }
 
-// syncGitSignIns sets git, gh and glab in the running VM's guest up for its
-// granted git secrets (gitsignin), writing only files that differ; one sync
-// per VM at a time, and a stopped VM is left for its next Guest Service
-// session. The guest user's files are written as that user.
-func (d *Daemon) syncGitSignIns(owner, name string) error {
-	m, _ := d.gitSyncs.LoadOrStore(name, &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	defer m.(*sync.Mutex).Unlock()
-	r, err := d.Store.Load(owner, name)
-	if err != nil || !r.Isolated || r.ID == "" || !d.VMs.Running(r.ID) {
-		return nil
-	}
+// applyGitSignIns sets git, gh and glab in the guest up for r's granted git
+// secrets (gitsignin), writing only files that differ. The guest user's files
+// are written as that user.
+func (d *Daemon) applyGitSignIns(ctx context.Context, r store.Record) error {
 	entries, ok := d.gitSignIns(r)
 	if !ok {
 		return nil
 	}
-	defer d.work.hold(name, "git sign-ins being set")()
-	ctx, cancel := context.WithTimeout(context.Background(), gitSyncTimeout)
-	defer cancel()
-	changed, err := d.applyGitSignIns(ctx, r, entries)
+	changed, err := d.writeGitSignIns(ctx, r, entries)
 	if err != nil {
-		slog.Warn("cannot set up git sign-ins", "vm", name, "err", err)
-		return fmt.Errorf("cannot set up git sign-ins: %v", err)
+		return fmt.Errorf("cannot set up git sign-ins: %w", err)
 	}
 	names := []string{}
 	for _, e := range entries {
 		names = append(names, e.Name)
 	}
 	slices.Sort(names)
-	slog.Info("git sign-ins synced", "vm", name, "secrets", names, "changed", changed)
+	slog.Info("git sign-ins synced", "vm", r.Name, "secrets", names, "changed", changed)
 	return nil
 }
 
@@ -114,10 +97,10 @@ func (d *Daemon) readGuestFile(ctx context.Context, r store.Record, path string)
 	return string(data), nil
 }
 
-// applyGitSignIns reads the guest's /etc/gitconfig, then writes what
+// writeGitSignIns reads the guest's /etc/gitconfig, then writes what
 // differs: the system files as root, the guest user's as that user. It
 // reports whether any file changed.
-func (d *Daemon) applyGitSignIns(ctx context.Context, r store.Record, entries []gitsignin.Entry) (bool, error) {
+func (d *Daemon) writeGitSignIns(ctx context.Context, r store.Record, entries []gitsignin.Entry) (bool, error) {
 	run := func(what string, argv []string) (bool, error) {
 		var out []string
 		code, err := d.runGuest(ctx, r, argv, func(line string) { out = append(out, line) })

@@ -102,11 +102,8 @@ func TestSettingsBeingAppliedAreWorkAnUpdateWouldCutOff(t *testing.T) {
 	if err := d.Store.Save(r); err != nil {
 		t.Fatal(err)
 	}
-	for want, sync := range map[string]func() error{
-		"trusted certificates being set": func() error { return d.syncTrust(testOwner, "box") },
-		"git sign-ins being set":         func() error { return d.syncGitSignIns(testOwner, "box") },
-		"harness sign-ins being set":     func() error { return d.syncHarnessMode(testOwner, "box", true) },
-	} {
+	for _, setting := range []*guestSetting{harnessSignIn, gitSignIns, trustedCerts} {
+		want := setting.name + " being set"
 		var during []string
 		runner.mu.Lock()
 		runner.execOut = func([]string) (string, int) {
@@ -116,7 +113,7 @@ func TestSettingsBeingAppliedAreWorkAnUpdateWouldCutOff(t *testing.T) {
 			return "", 0
 		}
 		runner.mu.Unlock()
-		sync() // whether it succeeds against this guest does not matter
+		d.applySetting(testOwner, "box", setting) // whether it succeeds against this guest does not matter
 		if !slices.Equal(during, []string{want}) {
 			t.Errorf("busy meanwhile = %q, want %q", during, want)
 		}

@@ -99,7 +99,7 @@ func TestCodexSignsInInTheGuestAndOutAgainLeavingTheOwnersSettings(t *testing.T)
 	// No marker means API mode, so a session's own check leaves the guest
 	// alone.
 	before := g.get("/etc/environment")
-	if err := d.syncHarnessMode(testOwner, "box", false); err != nil || g.get("/etc/environment") != before {
+	if err := d.applySetting(testOwner, "box", harnessMode); err != nil || g.get("/etc/environment") != before {
 		t.Fatalf("session check: %v", err)
 	}
 	if _, ok := g.files[harness.MarkerPath]; ok {
@@ -162,12 +162,33 @@ func TestAPastedClaudeTokenIsStoredUnderTheVMAndTheGuestGetsItsPlaceholder(t *te
 	// its next session.
 	g.set(harness.MarkerPath, "")
 	g.set("/etc/environment", "PATH=/usr/bin\n")
-	if err := d.syncHarnessMode(testOwner, "box", false); err != nil {
+	if err := d.applySetting(testOwner, "box", harnessMode); err != nil {
 		t.Fatal(err)
 	}
 	if g.get(harness.MarkerPath) != "claude\n" || !strings.Contains(g.get("/etc/environment"), "CLAUDE_CODE_OAUTH_TOKEN=glov-secret:box.claude.token") {
 		t.Errorf("after the session: marker %q, env %q", g.get(harness.MarkerPath), g.get("/etc/environment"))
 	}
+	// A new sign-in writes the harness's mode again, whatever the marker says.
+	g.set("/etc/environment", "PATH=/usr/bin\n")
+	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude", Value: "sk-ant-oat-VALUE"}); err != nil {
+		t.Fatal(err)
+	}
+	if env := g.get("/etc/environment"); !strings.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=") {
+		t.Errorf("signed in again: env %q", env)
+	}
+	// What failed was not in tmpfs, so stopping the VM would not help.
+	runner := d.VMs.(*fakeRunner)
+	runner.execOut = func(argv []string) (string, int) {
+		if slices.Contains(argv, putScript) {
+			return "read-only file system", 1
+		}
+		return g.exec(argv)
+	}
+	g.set("/etc/environment", "PATH=/usr/bin\n")
+	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude", Value: "sk-ant-oat-VALUE"}); err == nil || !strings.HasSuffix(err.Error(), "the next Guest Service session retries") {
+		t.Errorf("signed in to a guest that takes no files: %v", err)
+	}
+	runner.execOut = g.exec
 	// Logout removes the token.
 	if _, err := d.secretLogout(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude"}); err != nil {
 		t.Fatal(err)

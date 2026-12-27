@@ -8,8 +8,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -18,9 +16,6 @@ import (
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/store"
 )
-
-// modeSyncTimeout bounds one switch of a guest's harness sign-ins.
-const modeSyncTimeout = 60 * time.Second
 
 // tokenEndpoints are the token endpoints of VM vm's subscribed harnesses,
 // with the secrets their answers are kept as.
@@ -126,11 +121,8 @@ func (d *Daemon) secretLogin(caller string, p api.SecretLoginParams) (api.Secret
 		return api.SecretLogin{}, err
 	}
 	slog.Info("subscription signed in", "vm", r.Name, "harness", prof.Name)
-	if err := d.resyncSecrets(caller, []string{r.Name}); err != nil {
+	if err := d.guestsFollow(caller, "signed in on the host", []string{r.Name}, tmpfsSecrets, harnessSignIn, gitSignIns); err != nil {
 		return api.SecretLogin{}, err
-	}
-	if err := d.syncHarnessMode(r.Owner, r.Name, true); err != nil {
-		return api.SecretLogin{}, fmt.Errorf("signed in on the host, but %v; the next Guest Service session retries", err)
 	}
 	defined, err := d.definedNames()
 	if err != nil {
@@ -197,26 +189,23 @@ func (d *Daemon) secretLogout(caller string, p api.SecretLoginParams) (api.Secre
 		}
 	}
 	slog.Info("subscription signed out", "vm", r.Name, "harness", prof.Name)
-	if err := d.resyncSecrets(caller, []string{r.Name}); err != nil {
+	if err := d.guestsFollow(caller, "signed out on the host", []string{r.Name}, tmpfsSecrets, harnessSignIn, gitSignIns); err != nil {
 		return api.SecretLogin{}, err
-	}
-	if err := d.syncHarnessMode(r.Owner, r.Name, true); err != nil {
-		return api.SecretLogin{}, fmt.Errorf("signed out on the host, but %v; the next Guest Service session retries", err)
 	}
 	return api.SecretLogin{VM: r.Name, Harness: prof.Name, Missing: []string{}}, nil
 }
 
-// syncHarnessMode points each harness in the running VM's guest at the
-// subscription or at the API key, as vm.json says: the keys of
-// /etc/environment and the settings both modes set, then the marker.
-// Without force it does nothing when the marker already says so. One at a
-// time per VM; a stopped VM or one without harnesses is left alone.
-func (d *Daemon) syncHarnessMode(owner, name string, force bool) error {
-	m, _ := d.modeSyncs.LoadOrStore(name, &sync.Mutex{})
-	m.(*sync.Mutex).Lock()
-	defer m.(*sync.Mutex).Unlock()
-	r, err := d.Store.Load(owner, name)
-	if err != nil || !r.Isolated || r.ID == "" || len(r.Harnesses) == 0 || !d.VMs.Running(r.ID) {
+// applyHarnessMode points each harness in the guest at the subscription or at
+// the API key, as r says: the keys of /etc/environment and the settings both
+// modes set, then the marker. Without force it does nothing when the marker
+// already says so. A VM without harnesses is left alone.
+func (d *Daemon) applyHarnessMode(ctx context.Context, r store.Record, force bool) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("cannot switch the harness sign-in: %w", err)
+		}
+	}()
+	if len(r.Harnesses) == 0 {
 		return nil
 	}
 	profiles, err := harness.Resolve(r.Harnesses)
@@ -228,38 +217,16 @@ func (d *Daemon) syncHarnessMode(owner, name string, force bool) error {
 		subscribed = slices.Clone(r.Egress.Subscriptions)
 	}
 	slices.Sort(subscribed)
-	defer d.work.hold(name, "harness sign-ins being set")()
-	ctx, cancel := context.WithTimeout(context.Background(), modeSyncTimeout)
-	defer cancel()
-	changed, err := d.applyHarnessMode(ctx, r, profiles, subscribed, force)
-	if err != nil {
-		err = fmt.Errorf("cannot switch the harness sign-in: %v", err)
-		slog.Warn(err.Error(), "vm", name)
-		return err
-	}
-	if changed {
-		on := strings.Join(subscribed, ", ")
-		if on == "" {
-			on = "none"
-		}
-		slog.Info("harnesses on subscriptions now "+on, "vm", name)
-	}
-	return nil
-}
-
-// applyHarnessMode does syncHarnessMode's work and reports whether it
-// switched the guest.
-func (d *Daemon) applyHarnessMode(ctx context.Context, r store.Record, profiles []harness.Profile, subscribed []string, force bool) (bool, error) {
 	marker, err := d.readGuestFile(ctx, r, harness.MarkerPath)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !force && slices.Equal(harness.ParseMarker(marker), subscribed) {
-		return false, nil
+		return nil
 	}
 	env, err := d.readGuestFile(ctx, r, "/etc/environment")
 	if err != nil {
-		return false, err
+		return err
 	}
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	run := func(what string, argv []string) error {
@@ -282,11 +249,11 @@ func (d *Daemon) applyHarnessMode(ctx context.Context, r store.Record, profiles 
 	for _, p := range paths {
 		text, err := d.readGuestFile(ctx, r, path.Join("/home", provision.User, p))
 		if err != nil {
-			return false, err
+			return err
 		}
 		edited, ok := harness.Apply(edits, text, p)
 		if !ok {
-			return false, fmt.Errorf("~/%s is not valid JSON; fix or remove it, then glov secret login again", p)
+			return fmt.Errorf("~/%s is not valid JSON; fix or remove it, then glov secret login again", p)
 		}
 		if edited != text {
 			user = append(user, p, "600", b64(edited))
@@ -294,7 +261,7 @@ func (d *Daemon) applyHarnessMode(ctx context.Context, r store.Record, profiles 
 	}
 	if len(user) > 8 {
 		if err := run("writing the harness settings", user); err != nil {
-			return false, err
+			return err
 		}
 	}
 	system := []string{"sh", "-c", putScript, "sh"}
@@ -304,7 +271,12 @@ func (d *Daemon) applyHarnessMode(ctx context.Context, r store.Record, profiles 
 	// The marker last, so a switch cut short is done again.
 	system = append(system, harness.MarkerPath, "644", b64(harness.Marker(subscribed)))
 	if err := run("writing the harness environment", system); err != nil {
-		return false, err
+		return err
 	}
-	return true, nil
+	on := strings.Join(subscribed, ", ")
+	if on == "" {
+		on = "none"
+	}
+	slog.Info("harnesses on subscriptions now "+on, "vm", r.Name)
+	return nil
 }

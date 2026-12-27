@@ -77,10 +77,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 		s.Peers = func(l net.Listener) { d.servePeers(owner, name, l) }
 		s.OnReady = func() {
 			d.liveReady(name)
-			d.syncSecrets(owner, name)
-			d.syncTrust(owner, name)
-			d.syncGitSignIns(owner, name)
-			d.syncHarnessMode(owner, name, false)
+			d.guestReady(owner, name)
 		}
 	}
 	if r.Install != nil && r.Install.Media != "" {
