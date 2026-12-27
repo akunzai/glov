@@ -4,11 +4,10 @@ import (
 	"compress/gzip"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"github.com/Microsoft/go-winio/vhd"
 )
@@ -47,22 +46,28 @@ func opens(t *testing.T, path string) {
 	syscall.CloseHandle(h)
 }
 
-// virtualSize reads a disk's virtual size as diskpart reports it.
-func virtualSize(t *testing.T, path string) string {
+var procGetVirtualDiskInformation = virtdisk.NewProc("GetVirtualDiskInformation")
+
+// virtualSize reads a disk's virtual size in bytes. It asks virtdisk, as
+// diskpart answers in the language of Windows and needs elevation.
+func virtualSize(t *testing.T, path string) uint64 {
 	t.Helper()
-	script := filepath.Join(t.TempDir(), "dp.txt")
-	os.WriteFile(script, []byte("select vdisk file=\""+path+"\"\r\ndetail vdisk\r\n"), 0o600)
-	out, err := exec.Command("diskpart", "/s", script).CombinedOutput()
+	h, err := vhd.OpenVirtualDisk(path, vhd.VirtualDiskAccessNone, vhd.OpenVirtualDiskFlagNone)
 	if err != nil {
-		t.Skipf("diskpart: %v", err)
+		t.Fatalf("open %s: %v", path, err)
 	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if k, v, ok := strings.Cut(l, "Virtual size:"); ok && strings.TrimSpace(k) == "" {
-			return strings.TrimSpace(v)
-		}
+	defer syscall.CloseHandle(h)
+	// GET_VIRTUAL_DISK_INFO with its Size member.
+	info := struct {
+		version               uint32
+		virtual, physical     uint64
+		blockSize, sectorSize uint32
+	}{version: 1} // GET_VIRTUAL_DISK_INFO_SIZE
+	size := uint32(unsafe.Sizeof(info))
+	if r, _, _ := procGetVirtualDiskInformation.Call(uintptr(h), uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&info)), 0); r != 0 {
+		t.Fatalf("size of %s: %v", path, syscall.Errno(r))
 	}
-	t.Fatalf("no virtual size for %s:\n%s", path, out)
-	return ""
+	return info.virtual
 }
 
 func TestConvertAndDifferencing(t *testing.T) {
@@ -82,8 +87,8 @@ func TestConvertAndDifferencing(t *testing.T) {
 		t.Fatal(err)
 	}
 	opens(t, child)
-	if base, child := virtualSize(t, base), virtualSize(t, child); base != "64 MB" || child != "1024 MB" {
-		t.Fatalf("virtual sizes: base %s, child %s; want 64 MB and 1024 MB", base, child)
+	if base, child := virtualSize(t, base), virtualSize(t, child); base != 64<<20 || child != 1<<30 {
+		t.Fatalf("virtual sizes: base %d, child %d; want 64 MiB and 1 GiB", base, child)
 	}
 	if err := Differencing(child, base, 1<<30); err == nil {
 		t.Fatal("Differencing overwrote an existing disk")
@@ -96,8 +101,8 @@ func TestNewIsEmptyAndTakesNoSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	opens(t, disk)
-	if size := virtualSize(t, disk); size != "64 GB" {
-		t.Errorf("virtual size %s", size)
+	if size := virtualSize(t, disk); size != 64<<30 {
+		t.Errorf("virtual size %d", size)
 	}
 	if fi, err := os.Stat(disk); err != nil || fi.Size() > 64<<20 {
 		t.Errorf("file size %v, %v", fi.Size(), err)
