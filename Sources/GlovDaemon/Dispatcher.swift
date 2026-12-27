@@ -37,6 +37,8 @@ public actor Dispatcher {
     private let clock: any GlovClock
     /// The VM engines, by the engine a VM's config names.
     private let engines: [VMConfig.Engine: any VMEngine]
+    /// What isolated VMs do on the VMs their owner allowed them (`glov peer`).
+    nonisolated let peers: PeerRelay
 
     public init(home: GlovHome, installTiming: InstallTiming = .windows, guestServiceDirectory: String = GuestServiceDistribution.directory) {
         self.init(
@@ -50,11 +52,19 @@ public actor Dispatcher {
     ) {
         let secrets = secrets ?? SecretBroker(home: home, values: MemoryValues())
         self.clock = clock
-        self.engines = engines ?? [.qemu: QEMUEngine(home: home, clock: clock), .vz: VZEngine(home: home, secrets: secrets, clock: clock)]
+        let peers = PeerRelay(home: home)
+        self.peers = peers
+        self.engines = engines ?? [.qemu: QEMUEngine(home: home, clock: clock), .vz: VZEngine(home: home, secrets: secrets, peers: peers, clock: clock)]
         self.secrets = secrets
         self.guestServiceDirectory = guestServiceDirectory
         self.home = home
         self.installTiming = installTiming
+        peers.connect(
+            target: { [weak self] name in
+                guard let self else { throw CancellationError() }
+                return try await self.peerTarget(name)
+            },
+            state: { [weak self] name in await self?.info(name).state ?? "unknown" })
     }
 
     /// Reattaches to every VM whose qemu survived a daemon restart. Returns the names attached.
@@ -203,6 +213,21 @@ public actor Dispatcher {
             }
             try await guestFollows([(name, before, after)])
             return try JSONValue(encoding: Self.egressResult(name, after))
+        case Method.peerList:
+            let vm = try params.decode(Params.Peer.self).vm
+            return try JSONValue(encoding: await peerGrants(of: vm.map { try resolve($0) }))
+        case Method.peerAllow:
+            let p = try params.decode(Params.Peer.self)
+            return try JSONValue(encoding: try await allowPeer(p))
+        case Method.peerRemove:
+            let p = try params.decode(Params.Peer.self)
+            return try JSONValue(encoding: try await removePeer(p))
+        case Method.peerLog:
+            let p = try params.decode(Params.PeerLogRead.self)
+            let path = try home.loadConfig(resolve(p.vm)).peerLogPath
+            let limit = min(max(p.limit ?? Params.EgressLogRead.defaultLimit, 1), Params.EgressLogRead.maxLimit)
+            let page = await Blocking.run { RecordLog<PeerRecord>.read(path: path, cursor: p.cursor, limit: limit) }
+            return try JSONValue(encoding: Results.PeerLogPage(records: page.records, cursor: page.cursor))
         case Method.trustList:
             let name = try resolve(params.decode(Params.Trust.self).vm)
             return try JSONValue(encoding: Self.trustResult(name, try isolatedConfig(name)))
@@ -1294,6 +1319,65 @@ public actor Dispatcher {
 
     /// The egress CA and its TLS contexts, made when the first isolated VM starts and shared by all of them.
     /// The VM's config, refusing one that is not isolated: only those have an egress policy.
+    // MARK: peers (glov peer)
+
+    /// The Guest Service of a VM an isolated VM may use. Nothing here starts a VM: the errors go to the isolated VM, and
+    /// name the command its owner runs on the Mac.
+    private func peerTarget(_ name: String) async throws -> VMGuestService {
+        func refuse(_ message: String) -> RPCError { RPCError(code: RPCError.failed, message: message) }
+        guard await machineIfRunning(name) != nil else { throw refuse("VM \(name) is not running: its owner can start it, on the host, with: glov vm start \(name)") }
+        let (_, guest) = try agent(name)
+        guard try home.loadConfig(name).install == nil else { throw refuse("VM \(name) is still installing Windows") }
+        guard await guest.isReady else { throw refuse("VM \(name) is not ready yet (on the host: glov vm wait \(name) guest-ready); try again in a minute") }
+        return guest
+    }
+
+    private func peerGrants(of vm: String?) async -> Results.Peers {
+        var grants: [Results.Peers.Grant] = []
+        for name in home.vmNames() where vm == nil || vm == name {
+            for peer in (try? home.loadConfig(name))?.peers ?? [] {
+                let there = (try? home.loadConfig(peer.vm)).map { $0.uuid == peer.uuid } ?? false
+                grants.append(.init(vm: name, peer: peer.vm, state: there ? await info(peer.vm).state : "gone"))
+            }
+        }
+        return .init(grants: grants)
+    }
+
+    private func allowPeer(_ p: Params.Peer) async throws -> Results.Peers {
+        guard let vm = p.vm, let peer = p.peer else { throw RPCError(code: RPCError.invalidParams, message: "name the isolated VM and the Windows VM") }
+        let name = try resolve(vm), other = try resolve(peer)
+        func refuse(_ message: String) -> RPCError { RPCError(code: RPCError.failed, message: message) }
+        guard try home.loadConfig(name).isolated else { throw refuse("VM \(name) is not an isolated Linux VM (glov vm create --engine vz --isolated, or glov claude), the only kind that can use another VM") }
+        let target = try home.loadConfig(other)
+        guard target.engine == .qemu else { throw refuse("VM \(other) is not a Windows VM, the only kind another VM can use") }
+        guard HostTree.windowsName(name) else { throw refuse("Windows cannot hold a folder named \(name), which is where the VM's projects would go") }
+        try await exclusive(name) {
+            _ = try self.updateConfig(name) { config in
+                config.peers = (config.peers ?? []).filter { $0.vm != other } + [.init(vm: other, uuid: target.uuid)]
+            }
+        }
+        return await peerGrants(of: name)
+    }
+
+    /// Also takes the name of a VM that is gone, whose grant was left behind.
+    private func removePeer(_ p: Params.Peer) async throws -> Results.Peers {
+        guard let vm = p.vm, let peer = p.peer else { throw RPCError(code: RPCError.invalidParams, message: "name the isolated VM and the Windows VM") }
+        let name = try resolve(vm)
+        let granted = try home.loadConfig(name).peers?.map(\.vm) ?? []
+        let matches = granted.contains(peer) ? [peer] : granted.filter { !peer.isEmpty && $0.hasPrefix(peer) }
+        guard matches.count == 1, let other = matches.first else {
+            throw RPCError(code: RPCError.failed, message: "VM \(name) has no grant for \(peer)" + (granted.isEmpty ? "" : " (it has: \(granted.joined(separator: ", ")))"))
+        }
+        try await exclusive(name) {
+            _ = try self.updateConfig(name) { config in
+                config.peers?.removeAll { $0.vm == other }
+                if config.peers?.isEmpty == true { config.peers = nil }
+            }
+        }
+        await peers.end(from: name, to: other)
+        return await peerGrants(of: name)
+    }
+
     private func isolatedConfig(_ name: String) throws -> VMConfig {
         let config = try home.loadConfig(name)
         guard config.isolated else {

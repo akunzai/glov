@@ -111,6 +111,11 @@ public enum Method {
     public static let egressLog = "egress.log"
     public static let egressMCP = "egress.mcp"
     public static let egressMode = "egress.mode"
+    /// `glov peer`: which Windows VMs an isolated VM may use. CLI only: `glov mcp` relays none of them.
+    public static let peerList = "peer.list"
+    public static let peerAllow = "peer.allow"
+    public static let peerRemove = "peer.remove"
+    public static let peerLog = "peer.log"
     public static let trustList = "trust.list"
     public static let trustAdd = "trust.add"
     public static let trustRemove = "trust.remove"
@@ -233,6 +238,21 @@ public enum Params {
         public init(vm: String, denied: Bool? = nil, cursor: String? = nil, limit: Int? = nil) {
             self.vm = vm; self.denied = denied; self.cursor = cursor; self.limit = limit
         }
+    }
+
+    /// `peer.allow` and `peer.remove {vm, peer}`: the isolated VM and the Windows VM it may use. `peer.list {vm?}`.
+    public struct Peer: Codable, Sendable {
+        public var vm: String?
+        public var peer: String?
+        public init(vm: String? = nil, peer: String? = nil) { self.vm = vm; self.peer = peer }
+    }
+
+    /// `peer.log`, as `egress.log`.
+    public struct PeerLogRead: Codable, Sendable {
+        public var vm: String
+        public var cursor: String?
+        public var limit: Int?
+        public init(vm: String, cursor: String? = nil, limit: Int? = nil) { self.vm = vm; self.cursor = cursor; self.limit = limit }
     }
 
     /// `vm.stats`: one VM, or every running one when nil.
@@ -626,6 +646,24 @@ public enum Results {
         public var records: [EgressRecord]
         public var cursor: String
         public init(records: [EgressRecord], cursor: String) { self.records = records; self.cursor = cursor }
+    }
+
+    public struct Peers: Codable, Sendable, Equatable {
+        public struct Grant: Codable, Sendable, Equatable {
+            public var vm: String
+            public var peer: String
+            /// `running`, `stopped` (or another VM state), or `gone`: that VM was deleted, and the grant allows nothing.
+            public var state: String
+            public init(vm: String, peer: String, state: String) { self.vm = vm; self.peer = peer; self.state = state }
+        }
+        public var grants: [Grant]
+        public init(grants: [Grant]) { self.grants = grants }
+    }
+
+    public struct PeerLogPage: Codable, Sendable, Equatable {
+        public var records: [PeerRecord]
+        public var cursor: String
+        public init(records: [PeerRecord], cursor: String) { self.records = records; self.cursor = cursor }
     }
 
     public struct DaemonInfo: Codable, Sendable {

@@ -11,6 +11,7 @@ import (
 	"github.com/akunzai/glov/guest/internal/egress"
 	"github.com/akunzai/glov/guest/internal/guestservice"
 	"github.com/akunzai/glov/guest/internal/hostclock"
+	"github.com/akunzai/glov/guest/internal/peer"
 	"github.com/akunzai/glov/guest/internal/sshrelay"
 	"github.com/akunzai/glov/guest/internal/transport"
 )
@@ -87,4 +88,11 @@ func serveSSHRelay(ctx context.Context) {
 		case <-time.After(retryEvery):
 		}
 	}
+}
+
+// runPeer is glov-peer, which any guest user runs: it talks to glovd by itself,
+// not through the Guest Service, so root reads and writes nothing for it.
+func runPeer(args []string) int {
+	dial := func() (io.ReadWriteCloser, error) { return transport.DialVsockHost(peer.HostPort) }
+	return peer.Main(peer.Getwd(), args, dial, os.Stdout, os.Stderr)
 }

@@ -6,8 +6,10 @@ import Virtualization
 public enum VZConfiguration {
     /// The vsock port the Linux Guest Service listens on (docs/guest-protocol.md).
     public static let guestServicePort: UInt32 = 4022
-    /// The vsock port an isolated guest connects to for the egress proxy, the only host port it can reach.
+    /// The vsock port an isolated guest connects to for the egress proxy. It and `peerPort` are the only host ports it can reach.
     public static let egressPort: UInt32 = 4024
+    /// The vsock port an isolated guest connects to for the VMs its owner allowed it (`glov peer`).
+    public static let peerPort: UInt32 = 4026
     /// The Guest Service's vsock port that relays the host's connections to the guest's sshd (`glov ssh`).
     public static let sshPort: UInt32 = 4025
     /// The virtio-gpu scanout, and the size of the view `VZScreen` captures and drives it through.
@@ -87,7 +89,7 @@ public enum VZConfiguration {
 
         c.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         c.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-        // An isolated guest's only way out is the egress proxy's vsock port.
+        // An isolated guest's only ways out are the vsock ports of the egress proxy and its peers.
         if config.guestService || config.isolated { c.socketDevices = [VZVirtioSocketDeviceConfiguration()] }
 
         c.directorySharingDevices = try fileSystemDevices(for: config.shares)
@@ -137,14 +139,18 @@ public actor VZMachine: Machine {
     private var holdsActivity = false
     /// Isolated VMs: takes each guest connection to `VZConfiguration.egressPort` (a blocking descriptor it owns).
     private let egress: (@Sendable (Int32) -> Void)?
+    /// Isolated VMs: takes each guest connection to `VZConfiguration.peerPort`, likewise.
+    private let peer: (@Sendable (Int32) -> Void)?
     private var egressListener: GuestListener?
+    private var peerListener: GuestListener?
 
     public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    public init(config: VMConfig, activity: ActivityAssertion = .shared, egress: (@Sendable (Int32) -> Void)? = nil) {
+    public init(config: VMConfig, activity: ActivityAssertion = .shared, egress: (@Sendable (Int32) -> Void)? = nil, peer: (@Sendable (Int32) -> Void)? = nil) {
         self.config = config
         self.activity = activity
         self.egress = egress
+        self.peer = peer
         queue = DispatchSerialQueue(label: "org.glov.vz.\(config.name)")
     }
 
@@ -198,11 +204,16 @@ public actor VZMachine: Machine {
             guestStopped()
             throw GlovError.startFailed("\((error as NSError).localizedDescription) (console: \(config.consoleLogPath))")
         }
-        if config.isolated, let egress, let device = vm.socketDevices.first as? VZVirtioSocketDevice {
-            // The only port with a listener: VZ refuses the guest's connections to every other host port.
-            let listener = GuestListener(accept: egress)
-            device.setSocketListener(listener.listener, forPort: VZConfiguration.egressPort)
-            egressListener = listener
+        if config.isolated, let device = vm.socketDevices.first as? VZVirtioSocketDevice {
+            // The only ports with a listener: VZ refuses the guest's connections to every other host port.
+            func listen(_ port: UInt32, _ accept: (@Sendable (Int32) -> Void)?) -> GuestListener? {
+                guard let accept else { return nil }
+                let listener = GuestListener(accept: accept)
+                device.setSocketListener(listener.listener, forPort: port)
+                return listener
+            }
+            egressListener = listen(VZConfiguration.egressPort, egress)
+            peerListener = listen(VZConfiguration.peerPort, peer)
         }
         // VZVirtualMachineView accepts a VM bound to another queue (macOS 27 spells this VZVirtualMachineViewAdaptor).
         let machine = UncheckedSendable(vm)

@@ -19,7 +19,17 @@ final class Job {
     private var endsWithNewline = true
     var code: Int?
     var lost = false
-    var maintenance = false
+    enum Kind {
+        case user
+        /// The daemon's own work: not in `busyWork`, and its log goes when it ends.
+        case maintenance
+        /// An isolated VM's command (`PeerRelay`), whose log goes when `endPeerJob` says it was read.
+        case peer
+    }
+    var kind = Kind.user
+    /// A peer's command wrote more than `VMGuestService.maxPeerOutput`, so it was stopped and the rest dropped.
+    var overflowed = false
+    private var discarded = false
 
     init(id: String, pid: Int, logPath: String) throws {
         self.id = id
@@ -34,7 +44,7 @@ final class Job {
     var ringStart: Int { total - ring.count }
 
     func append(_ data: Data) {
-        guard !data.isEmpty, !finished else { return }
+        guard !data.isEmpty, !finished, !discarded else { return }
         try? log?.write(contentsOf: data)
         ring += data
         if ring.count > Self.ringCapacity { ring.removeFirst(ring.count - Self.ringCapacity) }
@@ -46,6 +56,13 @@ final class Job {
     func close() {
         try? log?.close()
         log = nil
+    }
+
+    /// Drops what it wrote and all it still writes: a Guest Service taken over by the guest may never report its exit.
+    func discard() {
+        close()
+        discarded = true
+        ring = []
     }
 
     /// The last `lines` lines, at most `maxBytes`, with CRLF turned into LF.
@@ -100,6 +117,11 @@ public actor VMGuestService {
     var syncWatch: (interval: Duration, stall: Duration, clock: any GlovClock)
     /// Timeout for a single `file.read` chunk request (`readChunk`); shortened in tests.
     var fileReadTimeout: Duration = .seconds(30)
+    /// The most output an isolated VM's command may write, all of it kept on the Mac until the VM has read it.
+    var maxPeerOutput = 512 << 20
+    /// What isolated VMs do here now besides their commands (`beginPeerWork`), as `busyWork` names it.
+    private var peerWork: [UUID: String] = [:]
+    private var stopped = false
     /// Set when the guest was restored from a snapshot: its clock is from the past, so the next session starts with `time.sync`.
     private var syncTimeOnSession = false
     /// VZ shares: how each was mounted since the session began (`mountShares`).
@@ -147,8 +169,8 @@ public actor VMGuestService {
         nextJob = numbers.last.map { $0 + 1 } ?? 1
         for n in numbers.dropLast(Self.maxFinishedJobs) { try? FileManager.default.removeItem(atPath: config.jobsDirectory + "/j\(n).log") }
         finishedOrder = numbers.suffix(Self.maxFinishedJobs).map { "j\($0)" }
-        // A maintenance job's log is removed when it ends; one left by a daemon that stopped first is of no use.
-        for name in existing where name.hasPrefix("maintenance-") { try? FileManager.default.removeItem(atPath: config.jobsDirectory + "/" + name) }
+        // A maintenance or peer job's log is removed when it ends; one left by a daemon that stopped first is of no use.
+        for name in existing where name.hasPrefix("maintenance-") || name.hasPrefix("peer-") { try? FileManager.default.removeItem(atPath: config.jobsDirectory + "/" + name) }
         let serviceRef = ServiceRef()
         reconciler = GuestReconciler(
             vmName: config.name,
@@ -182,6 +204,7 @@ public actor VMGuestService {
         await reconciler.stop()
         await channel.stop()
         pump?.cancel()
+        stopped = true
         for job in jobs.values { job.close() }
     }
 
@@ -381,8 +404,9 @@ public actor VMGuestService {
     /// Everything managed running in the guest, in the words `status().busy`, an update and a reboot all use. Maintenance
     /// execs (the Guest Service update's own) are left out.
     var busyWork: [BusyWork] {
-        running.values.filter { !$0.maintenance }.map(\.id).sorted().map { .init(kind: .job, label: "job \($0)") }
+        running.values.filter { $0.kind != .maintenance }.map(\.id).sorted().map { .init(kind: .job, label: "job \($0)") }
             + (startsInFlight > 0 ? [.init(kind: .execStart, label: "an exec start")] : [])
+            + peerWork.values.sorted().map { .init(kind: .shareSync, label: $0) }
             + syncing.keys.sorted().map { .init(kind: .shareSync, label: "share sync \($0)") }
             + shareMounts.filter { $0.state == "mounting" }.map { .init(kind: .shareMount, label: "share mount \($0.name)") }
             + (isUpdating ? [.init(kind: .update, label: "a Guest Service update")] : [])
@@ -517,7 +541,7 @@ public actor VMGuestService {
         case .session:
             break
         case .output(let pid, _, let data):
-            if let job = running[pid] { job.append(data) } else if startsInFlight > 0 { orphans[pid, default: []].append(event) }
+            if let job = running[pid] { append(data, to: job) } else if startsInFlight > 0 { orphans[pid, default: []].append(event) }
         case .exit(let pid, let code):
             if let job = running[pid] {
                 job.code = code
@@ -529,10 +553,22 @@ public actor VMGuestService {
         }
     }
 
+    private func append(_ data: Data, to job: Job) {
+        if job.kind == .peer, jobs[job.id] != nil, job.total + data.count > maxPeerOutput {
+            if !job.overflowed {
+                job.overflowed = true
+                Task { try? await client.execKill(pid: job.pid) }
+            }
+            return
+        }
+        job.append(data)
+    }
+
     private func finish(_ job: Job, lost: Bool) {
         if lost { job.lost = true }
         job.close()
-        if job.maintenance {
+        if job.kind == .peer { return }
+        if job.kind == .maintenance {
             jobs[job.id] = nil
             try? FileManager.default.removeItem(atPath: job.logPath)
             return
@@ -547,8 +583,8 @@ public actor VMGuestService {
 
     // MARK: exec
 
-    private func startJob(_ p: Params.Exec, maintenance: Bool = false) async throws -> Job {
-        guard !isUpdating || maintenance else { throw GuestServiceUpdateError("Guest Service update in progress; retry after it finishes") }
+    private func startJob(_ p: Params.Exec, kind: Job.Kind = .user) async throws -> Job {
+        guard !isUpdating || kind == .maintenance else { throw GuestServiceUpdateError("Guest Service update in progress; retry after it finishes") }
         guard !p.argv.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "argv must not be empty") }
         let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: p.env, as: p.as)
 
@@ -557,10 +593,14 @@ public actor VMGuestService {
         let pid = try await client.execStart(start)
 
         try FileManager.default.createDirectory(atPath: config.jobsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let id = maintenance ? "maintenance-" + UUID().uuidString : "j\(nextJob)"
+        let id = switch kind {
+        case .user: "j\(nextJob)"
+        case .maintenance: "maintenance-" + UUID().uuidString
+        case .peer: "peer-" + UUID().uuidString
+        }
         let job = try Job(id: id, pid: pid, logPath: config.jobsDirectory + "/" + id + ".log")
-        job.maintenance = maintenance
-        if !maintenance { nextJob += 1 }
+        job.kind = kind
+        if kind == .user { nextJob += 1 }
         jobs[job.id] = job
         running[pid] = job
         for event in orphans.removeValue(forKey: pid) ?? [] { handleJobEvent(event) }
@@ -577,7 +617,7 @@ public actor VMGuestService {
     func execStart(_ p: Params.Exec) async throws -> Results.JobStarted { .init(jobId: try await startJob(p).id) }
 
     func execRun(_ p: Params.Exec, maintenance: Bool = false) async throws -> Results.ExecRun {
-        let job = try await startJob(p, maintenance: maintenance)
+        let job = try await startJob(p, kind: maintenance ? .maintenance : .user)
         let cap: Double = maintenance ? 300 : 50
         let deadline = ContinuousClock.now + .seconds(min(max(p.timeout ?? 30, 0), cap))
         // shortcut: polling every 25 ms, fine for a 50 s wait; use continuations if many runs wait at once.
@@ -585,6 +625,43 @@ public actor VMGuestService {
         return .init(
             jobId: job.id, exited: job.code != nil, code: job.code, lost: job.lost, tail: job.tail(), lineCount: job.lineCount, logPath: job.logPath)
     }
+
+    // MARK: an isolated VM's work (PeerRelay)
+
+    /// Names a sync or copy among the VM's busy work until `endPeerWork`; refused during a Guest Service update.
+    func beginPeerWork(_ label: String) throws -> UUID {
+        guard !isUpdating else { throw GuestServiceUpdateError("VM \(config.name)'s Guest Service is being updated; try again when that is done") }
+        let id = UUID()
+        peerWork[id] = label
+        return id
+    }
+
+    func endPeerWork(_ id: UUID) { peerWork[id] = nil }
+
+    /// Starts a command as the signed-in user; the caller follows its log and ends it with `endPeerJob`.
+    func startPeerJob(argv: [String], cwd: String) async throws -> (id: String, logPath: String) {
+        let job = try await startJob(.init(vm: config.name, argv: argv, cwd: cwd, as: "user"), kind: .peer)
+        return (job.id, job.logPath)
+    }
+
+    struct PeerJobState { var total: Int; var code: Int?; var lost: Bool; var overflowed: Bool }
+
+    func peerJobState(_ id: String) -> PeerJobState {
+        guard let job = jobs[id] else { return .init(total: 0, code: nil, lost: true, overflowed: false) }
+        return .init(total: job.total, code: job.code, lost: job.lost || stopped, overflowed: job.overflowed)
+    }
+
+    /// Stops the command if it still runs, and removes its log.
+    func endPeerJob(_ id: String) async {
+        guard let job = jobs[id] else { return }
+        if !job.finished { try? await client.execKill(pid: job.pid) }
+        jobs[id] = nil
+        job.discard()
+        // Still in `running` until its exit arrives: busyWork names what may not have ended.
+        try? FileManager.default.removeItem(atPath: job.logPath)
+    }
+
+    func setMaxPeerOutputForTesting(_ bytes: Int) { maxPeerOutput = bytes }
 
     private func job(_ id: String) throws -> Job {
         guard let job = jobs[id] else {

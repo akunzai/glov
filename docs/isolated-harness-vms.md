@@ -10,7 +10,8 @@ in the guest:
 - The real model-API key stays in the Mac's Keychain as a secret. The guest holds a placeholder, and the proxy puts the
   key in its place on the way to the provider.
 - The guest cannot call `glovd`'s control or MCP methods, so even root in the guest cannot widen its allowlist,
-  or change its shares or snapshots.
+  or change its shares or snapshots. The one thing it can ask `glovd` for is work on a Windows VM you allowed it with
+  `glov peer allow` ([peer-vms.md](peer-vms.md)): a sync, a command or a copy, nothing else, and nothing without a grant.
 - The project is a dedicated clone, never your working repo, so the guest cannot plant git hooks or config where the
   Mac runs git. Results come back as a `git bundle` that you fetch and review.
 

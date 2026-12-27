@@ -8,6 +8,8 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"syscall"
+
+	"github.com/akunzai/glov/guest/internal/peer"
 )
 
 const (
@@ -75,6 +77,7 @@ func newInstaller() (*installer, error) {
 }
 
 func (in *installer) bin() string  { return filepath.Join(in.binDir, serviceName) }
+func (in *installer) peer() string { return filepath.Join(in.binDir, peer.Command) }
 func (in *installer) unit() string { return filepath.Join(in.unitDir, serviceName+".service") }
 
 // rootOnly fails unless path is owned by root and not writable by anyone else:
@@ -107,6 +110,9 @@ func (in *installer) install() error {
 	if err := in.rootOnly(in.bin()); err != nil {
 		return err
 	}
+	if err := in.linkPeer(); err != nil {
+		return err
+	}
 	if err := os.WriteFile(in.unit(), []byte(unit(in.bin())), 0o644); err != nil {
 		return err
 	}
@@ -123,6 +129,14 @@ func (in *installer) install() error {
 	}
 	fmt.Println("service", serviceName, "installed and started")
 	return nil
+}
+
+// linkPeer puts glov-peer on every user's PATH: the same binary by another name.
+func (in *installer) linkPeer() error {
+	if err := os.Remove(in.peer()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Symlink(serviceName, in.peer())
 }
 
 func (in *installer) copySelf() error {
@@ -167,7 +181,7 @@ func (in *installer) uninstall() error {
 	if err := in.ctl("disable", "--now", serviceName+".service"); err != nil {
 		return err
 	}
-	for _, p := range []string{in.unit(), in.bin()} {
+	for _, p := range []string{in.unit(), in.peer(), in.bin()} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

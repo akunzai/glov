@@ -184,6 +184,8 @@ setting `id` to the share name and `root` to its guest path, `/mnt/<drive>/<path
   - `hash` is hex SHA-256: the recorded one when the file's stat key is unchanged, else (and for every file with
     `verify: true`) the Guest Service hashes the file. `hashed` counts the files it hashed. A directory has `dir: true` and no
     hash; a file it could not read has an empty `hash` and `error`. A file's `mtime` is its last write time in Unix nanoseconds.
+  - `recorded: true` reads no file: one with an unchanged stat key has its recorded hash, any other an empty one. An
+    older Guest Service ignores it and hashes.
   - `modified: true` marks a file whose content differs from what the manifest recorded, or that has no record although
     the manifest exists: a change made in the guest since the last sync. `fresh: true` means there was no manifest.
   - Entries come in pages of about 128 KiB: offset 0 walks (and hashes); a call with `offset` = the entries received
@@ -267,7 +269,7 @@ guest side and reads files from it. `id`, `root` and `exclude` mean what they do
   watch limit `fs.inotify.max_user_watches` was reached): the host lists the whole root. `error` says why the watch
   is incomplete or ended; when `root` itself is deleted or moved, the watch ends with an overflow and an error.
 - `sync.unwatch {id}` stops it; a share not watched is no failure.
-- `sync.read {id, root, path, offset}` returns `{data, size, key, eof?}`: at most 512 KiB of a regular file below
+- `sync.read {id, root, path, offset}` (Windows guests answer it too, for [Peer VMs](#peer-vms)) returns `{data, size, key, eof?}`: at most 512 KiB of a regular file below
   `root`, reached as a walk reaches it (never through a link; a FIFO or device is refused without blocking). `key` is
   the file's stat key when the chunk was read; the host reads the file again from offset 0 when it changes between
   chunks.
@@ -368,7 +370,7 @@ An isolated VM (`isolated: true` in vm.json; `glov vm create --engine vz --isola
 guest, root included, is assumed hostile.
 
 - **Direction**: the guest initiates. `glovd` registers a `VZVirtioSocketDevice` listener for vsock port 4024
-  only, and only on isolated VMs; VZ refuses guest connections to every other host port. Ports 4022 and 4025 stay
+  and for port 4026 ([Peer VMs](#peer-vms)) only, and only on isolated VMs; VZ refuses guest connections to every other host port. Ports 4022 and 4025 stay
   host-initiated, as above. Port 4024 speaks nothing but HTTP proxy requests: no JSON-RPC, no `glovd` control or
   MCP method. On Windows, `glovd` instead binds `winio.ListenHvsock` on the VM's ID and `VsockServiceID(4024)`
   after creating the compute system and before starting it; the guest's `AF_VSOCK` connect to CID 2 reaches it with
@@ -407,6 +409,39 @@ guest, root included, is assumed hostile.
 - **Limits**: a plain-HTTP request's `Host` header, if any, must name the target (else `400`), so an allowed address
   cannot front for another site; inside a CONNECT tunnel the host sees no names, so TLS SNI and the inner `Host` can
   name any site the allowed server answers for. At most 256 connections per VM are served at once.
+
+## Peer VMs
+
+`glov-peer` lets an isolated Linux VM on a Mac use a Windows VM its owner allowed (`glov peer allow`, [peer-vms.md](peer-vms.md)).
+The calling guest, root included, is assumed hostile.
+
+- **Transport**: the guest connects to vsock CID 2 port 4026, which `glovd` listens on for isolated VMs only, granted or
+  not. Any guest process may connect; `glov-peer` is a link to the Guest Service's binary that runs as the user who calls
+  it, so the Guest Service (root) reads and writes no project file. Frames and errors are as in [Framing](#framing) and
+  [Errors](#errors). One connection carries one operation and one request at a time; the first request, within 10 s,
+  chooses it.
+- **Identity**: the calling VM is the one whose listener took the connection. Nothing the guest sends about itself is read.
+- **Operations**:
+  - `peer.list {}` returns `{peers: [{vm, state}]}`: the caller's own grants.
+  - `peer.sync {vm, project}` returns `{path}`; the connection then takes `sync.manifest {offset}` and
+    `sync.apply {ops, commit}`, answered as in [Share sync](#share-sync). `commit: true` ends the sync; a connection that
+    ends without it has its half-written files removed.
+  - `peer.copy {vm, project}` returns the same; the connection then takes `sync.manifest {subdir, offset}` and `sync.read {path, offset}`.
+  - `peer.exec {vm, project, cwd, argv}` returns `{}` once the command started, then `glovd` sends `exec.output {data}`
+    (stdout and stderr as they come) and last `exec.exit {code}`, or `{error}` when the command was stopped or lost. The
+    guest closing the connection stops the command.
+  - Any other method is -32601. There is none for starting or stopping VMs, snapshots, screenshots, input, or grants.
+- **What `glovd` decides**: it sets `id` and `root` (`C:\glov-peer\<caller>\<project>`), `recorded: true`, for a sync the
+  exclusion of `.git`, and for a command `as: "user"`. `project` is 1 to 64 characters of `A-Za-z0-9._-` that Windows
+  accepts as a name. Paths follow the rules of [Share sync](#share-sync), checked by `glovd` and again by the Windows Guest Service, which
+  reaches files through no link or junction. The Linux side compares, and asks git what `.gitignore` excludes.
+- **Grants**: `peers` in the caller's vm.json, `{vm, uuid}`, read when an operation starts, at each request of a sync or copy, and every second of a command, as is the Windows VM's `agentControl`; the `uuid` keeps a later VM of
+  the same name out. Removing one ends the operations running through it before `glov peer remove` returns. Without
+  a grant the answer names the command for the owner, in the same words whether or not such a VM exists.
+- **Limits**: 32 connections and 8 commands per calling VM, 1 MiB per frame, 16 GiB per sync or copy, 512 MiB of output
+  per command (kept on the Mac until sent, then deleted), 10 minutes between two requests.
+- **Logs**: one JSON line per operation in the caller's `<vm>/peer.log` (`glov peer log`), refusals included, at most 20
+  of those per minute.
 
 ## Naming compatibility
 

@@ -50,6 +50,9 @@ func TestInstallCopiesBinaryWritesUnitAndEnables(t *testing.T) {
 	if fi, _ := os.Stat(f.in.bin()); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("mode = %v", fi.Mode().Perm())
 	}
+	if to, err := os.Readlink(f.in.peer()); err != nil || to != "glov-guest" {
+		t.Fatalf("glov-peer links to %q, %v", to, err)
+	}
 	u, _ := os.ReadFile(f.in.unit())
 	for _, want := range []string{"Type=exec", "ExecStart=" + f.in.bin() + "\n", "Restart=always", "RestartSec=2", "User=root", "WantedBy=multi-user.target"} {
 		if !strings.Contains(string(u), want) {
@@ -109,8 +112,8 @@ func TestUninstallRemovesEverything(t *testing.T) {
 	if err := f.in.uninstall(); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{f.in.bin(), f.in.unit()} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
+	for _, p := range []string{f.in.bin(), f.in.peer(), f.in.unit()} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
 			t.Errorf("%s still exists", p)
 		}
 	}

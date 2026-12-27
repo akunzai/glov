@@ -143,7 +143,11 @@ type ManifestParams struct {
 	Subdir  string `json:"subdir"`
 	Exclude []Rule `json:"exclude"`
 	Verify  bool   `json:"verify"`
-	Offset  int    `json:"offset"`
+	// Recorded reads no file: one whose stat key has no record is listed
+	// with an empty hash. A peer sync asks so, since a project's ignored
+	// build output lies in the same folder and is never compared.
+	Recorded bool `json:"recorded,omitzero"`
+	Offset   int  `json:"offset"`
 	// Paths, if set, lists just these entries (at most maxPaths, none
 	// descended into) in place of a walk: what a live share's host asks
 	// after sync.changed.
@@ -216,7 +220,7 @@ func (m *Manager) manifest(p ManifestParams) (ManifestResult, error) {
 		s.progress.begin("manifest")
 		defer s.progress.end()
 		m.load(s, p.ID, p.Root)
-		if hashed, err = s.list(p.Subdir, rules, p.Verify); err != nil {
+		if hashed, err = s.list(p.Subdir, rules, p.Verify, p.Recorded); err != nil {
 			if errors.Is(err, errCancelled) {
 				return ManifestResult{}, proto.Errorf(proto.CodeOS, "the listing of share %s was cancelled", p.ID)
 			}
@@ -240,8 +244,8 @@ func (m *Manager) manifest(p ManifestParams) (ManifestResult, error) {
 }
 
 // list walks root/scope into s.walk and replaces the records below scope with
-// what it found. It returns how many files it hashed.
-func (s *session) list(scope string, rules Rules, verify bool) (int, error) {
+// what it found. It returns how many files it hashed: none with recorded.
+func (s *session) list(scope string, rules Rules, verify, recorded bool) (int, error) {
 	prev := s.records
 	next := make(map[string]record, len(prev))
 	for k, r := range prev {
@@ -287,6 +291,9 @@ func (s *session) list(scope string, rules Rules, verify bool) (int, error) {
 			r, known := prev[path]
 			if known && r.Key == de.key && !verify {
 				e.Hash = r.Hash
+			} else if recorded {
+				s.walk = append(s.walk, e)
+				continue
 			} else {
 				hashed++
 				h, err := s.hashFile(dir, path)

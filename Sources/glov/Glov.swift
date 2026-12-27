@@ -12,7 +12,7 @@ struct Glov: AsyncParsableCommand {
         commandName: cliName,
         abstract: "Control glov VMs through glovd.",
         version: GlovVersion.string,
-        subcommands: [VMCommand.self, SnapshotCommand.self, ShareCommand.self, EgressCommand.self, SecretCommand.self, DaemonCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, MCPCommand.self, Guide.self, VersionCommand.self, SSHRelayCommand.self, RelayCommand.self])
+        subcommands: [VMCommand.self, SnapshotCommand.self, ShareCommand.self, EgressCommand.self, PeerCommand.self, SecretCommand.self, DaemonCommand.self, AgentCommand.self, Exec.self, Copy.self, SSH.self, View.self, MCPCommand.self, Guide.self, VersionCommand.self, SSHRelayCommand.self, RelayCommand.self])
 }
 
 /// The daemon of the root named by $GLOV_HOME (default ~/Library/Application Support/glov).

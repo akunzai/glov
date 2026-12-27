@@ -117,6 +117,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
         }
     }
 
+    /// A Windows VM this isolated VM may sync to, run commands on and copy from (`glov peer allow`).
+    public struct Peer: Codable, Sendable, Equatable {
+        public var vm: String
+        /// That VM's `uuid` when it was allowed, so a later VM of the same name is not. Nil for a VM made before it had one.
+        public var uuid: String?
+        public init(vm: String, uuid: String?) { self.vm = vm; self.uuid = uuid }
+    }
+
     /// A Windows install that `glov vm create` prepared and the daemon runs on the VM's first start: it types the
     /// installer's boot line, waits for the Guest Service, then detaches `drives` and clears this.
     public struct Install: Codable, Sendable, Equatable {
@@ -215,6 +223,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
     /// VZ, isolated: the project of a `glov <harness>` VM. Nil for other VMs, and for project VMs made before git mode,
     /// which share the project live (`projectSync(path:)`).
     public var project: Project?
+    /// VZ, isolated: the Windows VMs it may use through `glov-peer`. Only the CLI adds them. Nil when none.
+    public var peers: [Peer]?
 
     /// How `path`'s project reaches this VM: the recorded mode, or live for a VM made before modes that shares `path`
     /// as `ProjectAgent.shareName`; nil when the VM is not that project's.
@@ -251,7 +261,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
         portForwards: [PortForward] = [], extraDrives: [Drive] = [], guestService: Bool = true, agentControl: Bool = true, hostPathAllowlist: [String]? = nil,
         macAddress: String? = nil, install: Install? = nil, shares: [Share] = [], isolated: Bool = false, egress: Egress? = nil,
         harnesses: [String]? = nil, balloon: Bool = false, balloonAuto: Bool = false, balloonTarget: UInt64? = nil,
-        project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil, display: Display? = nil
+        project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil, display: Display? = nil,
+        peers: [Peer]? = nil
     ) {
         self.name = name
         self.directory = directory
@@ -283,6 +294,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         self.diskSerial = diskSerial
         self.dns = dns
         self.display = display
+        self.peers = peers
     }
 
     /// Keys added after the first release are optional, so older `vm.json` files still load.
@@ -312,7 +324,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
             uuid: try c.decodeIfPresent(String.self, forKey: .uuid),
             diskSerial: try c.decodeIfPresent(String.self, forKey: .diskSerial),
             dns: try c.decodeIfPresent([String].self, forKey: .dns),
-            display: try c.decodeIfPresent(Display.self, forKey: .display))
+            display: try c.decodeIfPresent(Display.self, forKey: .display),
+            peers: try c.decodeIfPresent([Peer].self, forKey: .peers))
     }
 
     /// Canonical numeric IPv4 or IPv6 address (brackets stripped), or nil for anything else.
@@ -379,6 +392,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var previousConsoleLogPath: String { path("console.previous.log") }
     /// Isolated VMs: the egress proxy's records (`EgressLog`).
     public var egressLogPath: String { path("egress.log") }
+    /// Isolated VMs: what they did on their peers (`PeerRecord`).
+    public var peerLogPath: String { path("peer.log") }
     /// Private keys and the like; never printed.
     public var secretsDirectory: String { path("secrets") }
 
