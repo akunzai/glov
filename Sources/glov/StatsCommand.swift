@@ -60,10 +60,8 @@ struct StatsCommand: AsyncParsableCommand {
             rows.append(row)
             notes[vm.name] = (vm.macProblem.map { ["mac: " + printable($0)] } ?? []) + (vm.guestProblem.map { ["guest: unavailable (" + printable($0) + ")"] } ?? [])
         }
-        let widths = header.indices.map { i in rows.map { $0[i].count }.max() ?? 0 }
-        for row in rows {
-            out += row.enumerated().map { i, cell in i == row.count - 1 ? cell : cell.padding(toLength: widths[i], withPad: " ", startingAt: 0) }
-                .joined(separator: "  ") + "\n"
+        for (row, line) in zip(rows, TextTable.lines(rows)) {
+            out += line + "\n"
             for note in notes[row[0]] ?? [] { out += "  " + note + "\n" }
         }
         return out

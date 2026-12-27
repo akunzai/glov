@@ -106,20 +106,8 @@ func renderStats(w io.Writer, s api.Stats) {
 		notes[len(rows)] = n
 		rows = append(rows, row)
 	}
-	widths := make([]int, len(header))
-	for _, r := range rows {
-		for i, cell := range r {
-			widths[i] = max(widths[i], len(cell))
-		}
-	}
-	for i, r := range rows {
-		for j, cell := range r {
-			if j == len(r)-1 {
-				fmt.Fprintln(w, cell)
-			} else {
-				fmt.Fprintf(w, "%-*s  ", widths[j], cell)
-			}
-		}
+	for i, line := range tableLines(rows) {
+		fmt.Fprintln(w, line)
 		for _, n := range notes[i] {
 			fmt.Fprintln(w, "  "+n)
 		}
