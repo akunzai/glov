@@ -97,6 +97,37 @@ import Testing
         #expect(script.contains("diff -r -q") && script.contains("update-ca-certificates --fresh"))
     }
 
+    /// `update-ca-certificates` that fails stands for a script cut off before it.
+    @Test func aCutOffGuestScriptIsMadeUpForByTheNext() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let store = dir + "/store", runs = dir + "/runs", broken = dir + "/broken"
+        try "#!/bin/sh\n[ ! -e \(broken) ] || exit 1\n(ls \(store) 2>/dev/null; echo .) | tr '\\n' ' ' >> \(runs)\n"
+            .write(toFile: dir + "/update-ca-certificates", atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir + "/update-ca-certificates")
+        func run(_ names: [String], cutOff: Bool = false) async throws {
+            if cutOff { FileManager.default.createFile(atPath: broken, contents: nil) } else { try? FileManager.default.removeItem(atPath: broken) }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.environment = ["PATH": dir + ":/usr/bin:/bin"]
+            p.arguments = [
+                "-c",
+                GuestReconciler.trustScript(names.map { .init(name: $0, certificate: "PEM\n") })
+                    .replacingOccurrences(of: GuestReconciler.trustDirectory, with: store)
+                    .replacingOccurrences(of: GuestReconciler.trustPending, with: dir + "/etc/pending"),
+            ]
+            try await runToExit(p)
+            #expect((p.terminationStatus == 0) == !cutOff)
+        }
+        try await run(["a"], cutOff: true)
+        try await run(["a"])
+        try await run(["a"])
+        try await run([], cutOff: true)
+        try await run([])
+        try await run([])
+        #expect(try String(contentsOfFile: runs, encoding: .utf8) == "a.crt . . ", "once with the certificate, once without")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func liveAndSessionTrustReconcilesCertificatesOnRunningAndReconnectedLinuxGuests() async throws {
         let home = GlovHome(path: try shortTempDir())
