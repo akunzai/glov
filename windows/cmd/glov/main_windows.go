@@ -132,7 +132,7 @@ func run(cmd command) error {
 	// glovd. Other commands answer at once.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if !longCommands[cmd.name] && !(cmd.name == "egress log" && cmd.watch) {
+	if !longCommands[cmd.name] && !((cmd.name == "egress log" || cmd.name == "peer log") && cmd.watch) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -198,6 +198,8 @@ func run(cmd command) error {
 		return runSSH(ctx, c, cmd.vm, cmd.sshExtra)
 	case "egress list", "egress allow", "egress remove", "egress mcp", "egress log":
 		return runEgress(ctx, c, cmd)
+	case "peer list", "peer allow", "peer remove", "peer log":
+		return runPeer(ctx, c, cmd)
 	case "secret set", "secret source", "secret refresh", "secret list", "secret remove", "secret grant", "secret revoke", "secret grants", "secret repos":
 		return runSecret(ctx, c, cmd)
 	case "secret login", "secret logout":
@@ -389,6 +391,8 @@ const createWaitTimeout = 900
 
 // longCommands run without glov's 30 s limit.
 var longCommands = map[string]bool{"agent": true, "vm land": true, "vm create": true, "vm console": true, "vm stop": true, "vm reboot": true, "vm wait": true, "exec": true, "cp": true, "ssh": true, "share sync": true, "share status": true,
+	// allow asks first; remove waits for the commands it stops.
+	"peer allow": true, "peer remove": true,
 	"guest update": true, "stats": true, "snapshot delete": true, "harness install": true, "harness add": true,
 	// A browser or device-code sign-in in the guest takes as long as the user does.
 	"secret login": true, "secret logout": true}

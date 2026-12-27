@@ -105,6 +105,12 @@ const (
 	// MethodEgressMode opens the VM to any public host, through the proxy,
 	// or restricts it to its allowlist again. glov mcp relays no tool for it.
 	MethodEgressMode = "egress.mode"
+	// Peer methods keep which isolated VM may use which Windows VM, and read
+	// what it did there. No MCP tool.
+	MethodPeerList   = "peer.list"
+	MethodPeerAllow  = "peer.allow"
+	MethodPeerRemove = "peer.remove"
+	MethodPeerLog    = "peer.log"
 	// Trust methods keep the CA certificates an isolated VM trusts, in its
 	// system store and in its proxy's upstream checks. No MCP tool.
 	MethodTrustList   = "trust.list"
@@ -1140,8 +1146,39 @@ type EgressLogParams struct {
 	Limit  int    `json:"limit,omitzero"`
 }
 
-// DefaultEgressLogLimit and MaxEgressLogLimit bound egress.log without a
-// cursor.
+// PeerParams are peer.list's (VM, or "" for every VM's), peer.allow's and
+// peer.remove's (both).
+type PeerParams struct {
+	VM   string `json:"vm,omitempty"`
+	Peer string `json:"peer,omitempty"`
+}
+
+// PeerGone is the State of a grant for a VM that was deleted, which allows
+// nothing.
+const PeerGone = "gone"
+
+// PeerGrant lets the isolated VM use the Windows VM Peer.
+type PeerGrant struct {
+	VM   string `json:"vm"`
+	Peer string `json:"peer"`
+	// State is the peer's (VMInfo.State), or PeerGone.
+	State string `json:"state"`
+}
+
+// Peers is what the peer methods but peer.log answer.
+type Peers struct {
+	Grants []PeerGrant `json:"grants"`
+}
+
+// PeerLogParams are peer.log's, as EgressLogParams.
+type PeerLogParams struct {
+	VM     string `json:"vm"`
+	Cursor string `json:"cursor,omitempty"`
+	Limit  int    `json:"limit,omitzero"`
+}
+
+// DefaultEgressLogLimit and MaxEgressLogLimit bound egress.log and peer.log
+// without a cursor.
 const (
 	DefaultEgressLogLimit = 100
 	MaxEgressLogLimit     = 10000

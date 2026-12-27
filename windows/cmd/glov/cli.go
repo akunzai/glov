@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -67,8 +68,10 @@ type command struct {
 	// json is stats' --json; topic is guide's.
 	json  bool
 	topic string
+	// peer is the Windows VM of glov peer allow and remove.
+	peer string
 	// hosts, denied, lines and on are glov egress's (watch is log's
-	// --follow).
+	// --follow; glov peer log has it and lines too).
 	hosts  []string
 	denied bool
 	lines  int
@@ -419,6 +422,9 @@ func parseLocal(args []string) (command, error) {
 	if args[0] == "egress" {
 		return parseEgress(args[1:])
 	}
+	if args[0] == "peer" {
+		return parsePeer(args[1:])
+	}
 	if args[0] == "secret" {
 		return parseSecret(args[1:])
 	}
@@ -596,6 +602,65 @@ func parseShare(args []string) (command, error) {
 	return cmd, nil
 }
 
+func parsePeer(args []string) (command, error) {
+	if len(args) == 0 {
+		return command{}, usageError("usage: glov peer list|allow|remove|log ...")
+	}
+	verb := map[string]string{"list": "list", "ls": "list", "allow": "allow", "add": "allow", "remove": "remove", "rm": "remove", "log": "log"}[args[0]]
+	cmd := command{name: "peer " + verb}
+	rest := args[1:]
+	set := map[string]func(string) error{}
+	switch verb {
+	case "allow":
+		var yes, y bool
+		rest, yes = flag(rest, "yes")
+		rest, y = flag(rest, "y")
+		cmd.yes = yes || y
+	case "log":
+		rest = logOptions(&cmd, rest, set)
+	}
+	pos, err := options(rest, set)
+	if err != nil {
+		return command{}, usageError(err.Error())
+	}
+	if len(pos) > 0 {
+		cmd.vm = pos[0]
+	}
+	if len(pos) > 1 {
+		cmd.peer = pos[1]
+	}
+	use := map[string]string{"list": "list [<vm>]", "allow": "allow <vm> <windows vm> [--yes]", "remove": "remove <vm> <windows vm>", "log": "log <vm> [--follow] [--lines N]"}[verb]
+	switch n := len(pos); {
+	case slices.Contains(pos, ""):
+	case verb == "list" && n < 2, verb == "log" && n == 1, (verb == "allow" || verb == "remove") && n == 2:
+		return cmd, nil
+	}
+	return command{}, usageError("usage: glov peer " + cmp.Or(use, "list|allow|remove|log ..."))
+}
+
+// logOptions takes a log command's --follow out of args, and puts its --lines
+// in set.
+func logOptions(cmd *command, args []string, set map[string]func(string) error) []string {
+	var follow, f bool
+	args, follow = flag(args, "follow")
+	args, f = flag(args, "f")
+	cmd.watch = follow || f
+	set["lines"] = func(v string) error {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > api.MaxEgressLogLimit {
+			return fmt.Errorf("--lines %s: want 1 to %d", v, api.MaxEgressLogLimit)
+		}
+		cmd.lines = n
+		return nil
+	}
+	for i, a := range args {
+		if a == "-n" {
+			args[i] = "--lines"
+		}
+	}
+	return args
+}
+
 func parseEgress(args []string) (command, error) {
 	const use = "usage: glov egress list|allow|remove|log|mcp <vm> ..."
 	if len(args) == 0 {
@@ -609,19 +674,8 @@ func parseEgress(args []string) (command, error) {
 		rest, cmd.private = flag(rest, "private")
 	}
 	if verb == "log" {
-		var follow, f bool
 		rest, cmd.denied = flag(rest, "denied")
-		rest, follow = flag(rest, "follow")
-		rest, f = flag(rest, "f")
-		cmd.watch = follow || f
-		set["lines"] = func(v string) error {
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 1 || n > api.MaxEgressLogLimit {
-				return fmt.Errorf("--lines %s: want 1 to %d", v, api.MaxEgressLogLimit)
-			}
-			cmd.lines = n
-			return nil
-		}
+		rest = logOptions(&cmd, rest, set)
 	}
 	pos, err := options(rest, set)
 	if err != nil {

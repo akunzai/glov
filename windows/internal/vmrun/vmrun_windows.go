@@ -182,26 +182,23 @@ func (m *Manager) Start(spec Spec) error {
 		closeConsole()
 		return fmt.Errorf("create the VM: %w", err)
 	}
-	// The egress listener can be bound only once the system exists, and
-	// must be before the guest boots.
-	var egressLn net.Listener
-	if spec.Egress != nil {
-		if egressLn, err = listenEgress(id); err != nil {
-			sys.Terminate()
-			closeConsole()
-			return fmt.Errorf("egress proxy: %w", err)
-		}
+	// The guest's ports can be bound only once the system exists, and must be
+	// before the guest boots.
+	ports, err := listenPorts(spec, id)
+	if err != nil {
+		closePorts(ports)
+		sys.Terminate()
+		closeConsole()
+		return err
 	}
 	if err := m.host.Start(ctx, spec.ID); err != nil {
-		if egressLn != nil {
-			egressLn.Close()
-		}
+		closePorts(ports)
 		sys.Terminate()
 		closeConsole()
 		return fmt.Errorf("start the VM: %w", err)
 	}
 	started = true
-	m.track(spec, id, sys, egressLn)
+	m.track(spec, id, sys, ports)
 	// The pipe's name stays taken while its listener is open, and the next
 	// start needs it: a worker that never connected must not hold it.
 	r := m.vms[spec.ID]
@@ -220,28 +217,50 @@ func revokeMedia(spec Spec) {
 	}
 }
 
-// listenEgress binds the VM's egress port. Only the VM can connect to it:
-// the listener names the VM's ID.
-func listenEgress(id guid.GUID) (net.Listener, error) {
-	l, err := winio.ListenHvsock(&winio.HvsockAddr{VMID: id, ServiceID: winio.VsockServiceID(egress.Port)})
-	if err != nil {
-		return nil, err // not a nil *HvsockListener in a non-nil interface
+// hostPort is a host port one VM's guest can connect to.
+type hostPort struct {
+	ln    net.Listener
+	serve func(net.Listener)
+}
+
+func closePorts(ports []hostPort) {
+	for _, p := range ports {
+		p.ln.Close()
 	}
-	return l, nil
+}
+
+// listenPorts binds the only host ports the isolated guest of spec's VM can
+// reach, and returns those it could with an error for the others. Only that
+// VM can connect to them: the listeners name its ID.
+func listenPorts(spec Spec, id guid.GUID) ([]hostPort, error) {
+	var ports []hostPort
+	var errs []error
+	listen := func(what string, port uint32, serve func(net.Listener)) {
+		l, err := winio.ListenHvsock(&winio.HvsockAddr{VMID: id, ServiceID: winio.VsockServiceID(port)})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+			return
+		}
+		ports = append(ports, hostPort{l, serve})
+	}
+	if spec.Egress != nil {
+		listen("egress proxy", egress.Port, spec.Egress.Serve)
+	}
+	if spec.Peers != nil {
+		listen("peer VMs", PeerPort, spec.Peers)
+	}
+	return ports, errors.Join(errs...)
 }
 
 // adopt tracks spec's running system sys; m.mu is held. A Windows VM has
-// no egress proxy, nor has a Linux VM made before every one was isolated,
-// which keeps running without one until it stops.
+// no host ports, nor has a Linux VM made before every one was isolated,
+// which keeps running without them until it stops.
 func (m *Manager) adopt(spec Spec, id guid.GUID, sys brokerVM) {
-	var l net.Listener
-	if spec.Egress != nil {
-		var err error
-		if l, err = listenEgress(id); err != nil {
-			slog.Warn("VM found running without its egress proxy", "vm", spec.Name, "err", err)
-		}
+	ports, err := listenPorts(spec, id)
+	if err != nil {
+		slog.Warn("VM found running without some of its host ports", "vm", spec.Name, "err", err)
 	}
-	m.track(spec, id, sys, l)
+	m.track(spec, id, sys, ports)
 }
 
 // Adopt tracks spec's VM if it is running, as after glovd restarts.
@@ -272,9 +291,9 @@ func (m *Manager) Adopt(spec Spec) {
 	slog.Info("VM found running", "vm", spec.Name)
 }
 
-// track starts watching a running system with the egress listener egressLn
-// (nil for none), which it closes once the VM stops; m.mu is held.
-func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, egressLn net.Listener) {
+// track starts watching a running system and serving ports, which it closes
+// once the VM stops; m.mu is held.
+func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, ports []hostPort) {
 	ctx, cancel := context.WithCancel(context.Background())
 	j, ok := m.jobs[spec.ID]
 	if !ok {
@@ -285,8 +304,8 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, egressLn net.List
 	r.session.onNotify = spec.OnNotify
 	m.vms[spec.ID] = r
 	go r.session.run(ctx, id)
-	if egressLn != nil {
-		go spec.Egress.Serve(egressLn)
+	for _, p := range ports {
+		go p.serve(p.ln)
 	}
 	go func() {
 		t := time.NewTicker(pollInterval)
@@ -316,9 +335,7 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, egressLn net.List
 		m.mu.Lock()
 		delete(m.vms, spec.ID)
 		m.mu.Unlock()
-		if egressLn != nil {
-			egressLn.Close()
-		}
+		closePorts(ports)
 		revokeMedia(spec)
 		j.stopped()
 		close(r.stopped)

@@ -28,6 +28,7 @@ var helpGroups = []helpGroup{
 	{"snapshot", "Take, revert and delete disk-only snapshots of a stopped VM"},
 	{"share", "Share host folders with a VM and sync them into it"},
 	{"egress", "Show and change the hosts an isolated VM may reach"},
+	{"peer", "Let an isolated VM build and test in a Windows VM"},
 	{"secret", "Store secrets on this PC and grant them to isolated VMs"},
 	{"host", "Install, upgrade or remove glovd and glov-broker"},
 	{"vm guest", "Check and update a VM's Guest Service"},

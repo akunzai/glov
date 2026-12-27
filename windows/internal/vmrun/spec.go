@@ -2,6 +2,7 @@ package vmrun
 
 import (
 	"encoding/json/jsontext"
+	"net"
 
 	"github.com/akunzai/glov/windows/internal/egress"
 )
@@ -9,6 +10,10 @@ import (
 // ConsoleLog is the serial console's log in the VM's directory, written
 // anew on every start by glovd.
 const ConsoleLog = "console.log"
+
+// PeerPort is the host's hv_sock (vsock) port an isolated guest's glov-peer
+// connects to (docs/guest-protocol.md "Peer VMs").
+const PeerPort = 4026
 
 // Spec is what starting a VM takes.
 type Spec struct {
@@ -38,6 +43,10 @@ type Spec struct {
 	// refuses a Linux VM without one (a record from before every VM was
 	// isolated). A Windows VM has none: glov-broker gives it an adapter.
 	Egress *egress.Proxy
+	// Peers serves an isolated guest's connections to hv_sock port PeerPort
+	// until the listener closes: what it asks of the Windows VMs its owner
+	// allowed it (glov peer). Set along with Egress.
+	Peers func(net.Listener)
 	// OnReady, if set, runs in its own goroutine each time a connection to
 	// the Guest Service becomes ready (a boot, or a reconnect), as macOS
 	// delivers a harness's tmpfs secrets.

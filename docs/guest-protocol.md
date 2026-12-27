@@ -372,8 +372,8 @@ guest, root included, is assumed hostile.
 - **Direction**: the guest initiates. `glovd` registers a `VZVirtioSocketDevice` listener for vsock port 4024
   and for port 4026 ([Peer VMs](#peer-vms)) only, and only on isolated VMs; VZ refuses guest connections to every other host port. Ports 4022 and 4025 stay
   host-initiated, as above. Port 4024 speaks nothing but HTTP proxy requests: no JSON-RPC, no `glovd` control or
-  MCP method. On Windows, `glovd` instead binds `winio.ListenHvsock` on the VM's ID and `VsockServiceID(4024)`
-  after creating the compute system and before starting it; the guest's `AF_VSOCK` connect to CID 2 reaches it with
+  MCP method. On Windows, `glovd` instead binds `winio.ListenHvsock` on the VM's ID and `VsockServiceID(4024)`, and 4026 the same way,
+  after creating the compute system and before starting it; the guest's `AF_VSOCK` connect to CID 2 reaches them with
   no `GuestCommunicationServices` registration. The Windows proxy (`windows/internal/egress`) mirrors the rules below.
 - **Guest side**: first boot (cloud-init) writes the root-owned marker `/etc/glov/egress-proxy` containing
   `glov-egress-v1` and a trailing newline. With the marker (it and its ancestors root-owned, not symlinks and not
@@ -412,7 +412,7 @@ guest, root included, is assumed hostile.
 
 ## Peer VMs
 
-`glov-peer` lets an isolated Linux VM on a Mac use a Windows VM its owner allowed (`glov peer allow`, [peer-vms.md](peer-vms.md)).
+`glov-peer` lets an isolated Linux VM use a Windows VM its owner allowed (`glov peer allow`, [peer-vms.md](peer-vms.md)).
 The calling guest, root included, is assumed hostile.
 
 - **Transport**: the guest connects to vsock CID 2 port 4026, which `glovd` listens on for isolated VMs only, granted or
@@ -435,11 +435,11 @@ The calling guest, root included, is assumed hostile.
   exclusion of `.git`, and for a command `as: "user"`. `project` is 1 to 64 characters of `A-Za-z0-9._-` that Windows
   accepts as a name. Paths follow the rules of [Share sync](#share-sync), checked by `glovd` and again by the Windows Guest Service, which
   reaches files through no link or junction. The Linux side compares, and asks git what `.gitignore` excludes.
-- **Grants**: `peers` in the caller's vm.json, `{vm, uuid}`, read when an operation starts, at each request of a sync or copy, and every second of a command, as is the Windows VM's `agentControl`; the `uuid` keeps a later VM of
+- **Grants**: `peers` in the caller's vm.json, `{vm, uuid}`, read when an operation starts, at each request of a sync or copy, and every second of a command, as is the Windows VM's `agentControl` on a Mac; the `uuid` keeps a later VM of
   the same name out. Removing one ends the operations running through it before `glov peer remove` returns. Without
   a grant the answer names the command for the owner, in the same words whether or not such a VM exists.
 - **Limits**: 32 connections and 8 commands per calling VM, 1 MiB per frame, 16 GiB per sync or copy, 512 MiB of output
-  per command (kept on the Mac until sent, then deleted), 10 minutes between two requests.
+  per command (kept on the host until sent, then deleted), 10 minutes between two requests.
 - **Logs**: one JSON line per operation in the caller's `<vm>/peer.log` (`glov peer log`), refusals included, at most 20
   of those per minute.
 

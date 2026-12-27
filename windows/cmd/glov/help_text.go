@@ -245,6 +245,31 @@ target, bytes in and out, reason), the last 100 or N;
 		{"egress mcp <vm> on|off", `Let MCP clients change the allowlist (on), or not
 (off, the default); glov mcp has no tool for this`},
 	}},
+	{path: "peer list", summary: "Print which isolated VM may use which Windows VM", forms: []helpForm{
+		{"peer list [<vm>]", `Print which isolated VM may use which Windows VM
+(alias: ls), or only <vm>'s`},
+	}},
+	{path: "peer allow", summary: "Let one isolated VM use one Windows VM", forms: []helpForm{
+		{"peer allow <vm> <windows vm> [--yes]", `Let one isolated VM use one Windows VM (alias: add),
+until you remove it or delete either VM: in <vm>,
+glov-peer sync, exec and cp then work on
+C:\glov-peer\<vm>\<project>, as the user signed in
+there. Prints what it opens and asks first; without a
+terminal it needs --yes (-y). glov mcp has no tool
+for this`},
+	}},
+	{path: "peer remove", summary: "Take the permission back at once", forms: []helpForm{
+		{"peer remove <vm> <windows vm>", `Take the permission back at once (alias: rm), stopping
+the commands that run through it; what was synced
+stays in C:\glov-peer on the Windows VM`},
+	}},
+	{path: "peer log", summary: "Print what an isolated VM did on other VMs", forms: []helpForm{
+		{"peer log <vm> [--follow] [--lines N]", `Print what an isolated VM did, or was refused, on
+other VMs (UTC time, VMs, action, project, exit code,
+bytes, duration, command, never its output), the last
+100 or N (-n); --follow (-f) keeps printing until
+Ctrl+C. A command line may hold a secret`},
+	}},
 	{path: "vm harness install", summary: "Install the VM's harnesses", forms: []helpForm{
 		{"vm harness install <vm> [--harness NAME]... [--with docker]... [--no-host-config]", `Install the VM's harnesses (or only the --harness
 ones) as the guest user, with the hosts they install
