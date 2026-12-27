@@ -21,6 +21,11 @@ func daemonClient() -> DaemonClient {
     return DaemonClient(socketPath: GlovHome.resolve().socketPath)
 }
 
+/// The names `glov secret list` knows, nil when the daemon could not say.
+func definedSecrets() async -> Set<String>? {
+    (try? await daemonClient().call(Method.secretList, Params.Secret(), as: Results.Secrets.self)).map { Set($0.secrets.map(\.name)) }
+}
+
 /// Runs `body`, printing errors as one readable line instead of ArgumentParser's default.
 func report(_ body: () async throws -> Void) async throws {
     do { try await body() } catch let e as ExitCode { throw e } catch {
@@ -451,7 +456,7 @@ struct VMCommand: AsyncParsableCommand {
                 }
                 let profiles = try harnesses()
                 if profiles.contains(where: { !$0.secrets.isEmpty }) {
-                    let defined = (try? await daemonClient().call(Method.secretList, Params.Secret(), as: Results.Secrets.self)).map { Set($0.secrets.map(\.name)) }
+                    let defined = await definedSecrets()
                     for p in profiles { for line in p.secretNeeds(vm: name, defined: defined) { print(line) } }
                 }
                 print("ssh key: \(LinuxProvisioner.privateKeyPath(config.directory)) (user \(CloudInitSeed.user)); boot log: \(config.consoleLogPath)")

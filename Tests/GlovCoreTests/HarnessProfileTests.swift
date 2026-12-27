@@ -109,6 +109,11 @@ import Testing
         #expect(needs[0] == "harness t: secret k (a placeholder in K, sent to h.example) is defined, not granted: glov secret grant box k")
         #expect(needs[1] == "harness t: secret j (a placeholder in ~/.t/s.json at auth.token, sent to h.example) is not defined or granted: glov secret set j --host h.example, then glov secret grant box j")
         #expect(needs[3].hasPrefix("harness t: secret c (the value in /run/glov/secrets/c, linked from ~/.t/cred.json, sent to h.example)"))
+        let held = p.secretNeeds(vm: "box", granted: ["k", "j"], defined: ["k"])
+        #expect(held[0] == "harness t: secret k (a placeholder in K, sent to h.example) is granted")
+        #expect(held[1].hasSuffix(" is granted, not defined: glov secret set j --host h.example"))
+        #expect(held[2].contains(" is not defined or granted: "))
+        #expect(p.secretNeeds(vm: "box", granted: ["k"], defined: nil)[0].hasSuffix(" is granted"))
         #expect(p.secretNeeds(vm: "box", defined: nil)[0].hasSuffix("is not granted: glov secret grant box k (define it first if glov secret list lacks it: glov secret set k --host h.example)"))
     }
 

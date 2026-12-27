@@ -85,12 +85,20 @@ func TestSecretsGoWhereTheirDeliverySays(t *testing.T) {
 	if env := p.GuestEnvironment(); env["H_TOKEN_FILE"] != "/run/glov/secrets/env" {
 		t.Errorf("environment %v", env)
 	}
-	needs := p.SecretNeeds("box", []string{"api"})
+	needs := p.SecretNeeds("box", nil, []string{"api"})
 	if len(needs) != 4 || needs[0] != "harness h: secret api (a placeholder in ~/.h/config.json at auth.key, sent to api.example.com) is defined, not granted: glov secret grant box api" ||
 		needs[2] != "harness h: secret raw (the value in /run/glov/secrets/raw, linked from ~/.h/token, sent to auth.example.com) is not defined or granted: glov secret set raw --host auth.example.com, then glov secret grant box raw" {
 		t.Errorf("needs %q", needs)
 	}
-	if n := p.SecretNeeds("box", nil); !strings.HasSuffix(n[0], "is not granted: glov secret grant box api (define it first if glov secret list lacks it: glov secret set api --host api.example.com)") {
+	held := p.SecretNeeds("box", []string{"api", "new"}, []string{"api"})
+	if !strings.HasSuffix(held[0], " is granted") || !strings.HasSuffix(held[1], " is granted, not defined: glov secret set new --host api.example.com") ||
+		!strings.Contains(held[2], " is not defined or granted: ") {
+		t.Errorf("needs with grants %q", held)
+	}
+	if n := p.SecretNeeds("box", []string{"api"}, nil); !strings.HasSuffix(n[0], " is granted") {
+		t.Errorf("a granted secret without a list %q", n[0])
+	}
+	if n := p.SecretNeeds("box", nil, nil); !strings.HasSuffix(n[0], "is not granted: glov secret grant box api (define it first if glov secret list lacks it: glov secret set api --host api.example.com)") {
 		t.Errorf("needs without a list %q", n[0])
 	}
 }

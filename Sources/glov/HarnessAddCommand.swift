@@ -66,7 +66,8 @@ extension HarnessCommand {
                 }
                 _ = try home.update(name) { $0.harnesses = names }
                 say("\(name): added \(profile.name)\(runtime.isEmpty ? "" : ", allowed \(runtime.joined(separator: ", "))")")
-                for line in profile.secretNeeds(vm: name, defined: nil) { say(line) }
+                let granted = Set((try? home.loadConfig(name))?.egress?.secrets ?? [])
+                for line in profile.secretNeeds(vm: name, granted: granted, defined: await definedSecrets()) { say(line) }
                 if let egress = config.egress, egress.open == true {
                     let withheld = profile.secrets.filter { $0.delivery == .tmpfs }.map(\.name)
                         .filter { (egress.secrets ?? []).contains($0) && !(egress.plainSecrets ?? []).contains($0) }

@@ -228,18 +228,20 @@ public struct HarnessProfile: Codable, Sendable, Equatable {
         return problems
     }
 
-    /// What `glov vm create` says about each secret of a new VM, none of them granted yet. `defined` holds the names
-    /// `glov secret list` knows, nil when the daemon could not say.
-    public func secretNeeds(vm: String, defined: Set<String>?) -> [String] {
+    /// What `glov vm create` and `glov vm harness add` say about each secret. `granted` holds the names the VM may use
+    /// already, `defined` those `glov secret list` knows, nil when the daemon could not say.
+    public func secretNeeds(vm: String, granted: Set<String> = [], defined: Set<String>?) -> [String] {
         secrets.map { s in
             let target = s.env.map { "\($0)" } ?? "~/\(s.file ?? "")" + (s.json.map { " at " + $0.joined(separator: ".") } ?? "")
             let how = s.delivery == .tmpfs ? "the value in \(s.tmpfsPath), linked from \(target)" : "a placeholder in \(target)"
             let set = "glov secret set \(s.name) --host \(s.hosts.joined(separator: " --host "))"
             let grant = "glov secret grant \(vm) \(s.name)"
-            let todo = switch defined?.contains(s.name) {
-            case true?: "defined, not granted: \(grant)"
-            case false?: "not defined or granted: \(set), then \(grant)"
-            case nil: "not granted: \(grant) (define it first if glov secret list lacks it: \(set))"
+            let todo = switch (granted.contains(s.name), defined?.contains(s.name)) {
+            case (true, false?): "granted, not defined: \(set)"
+            case (true, _): "granted"
+            case (false, true?): "defined, not granted: \(grant)"
+            case (false, false?): "not defined or granted: \(set), then \(grant)"
+            case (false, nil): "not granted: \(grant) (define it first if glov secret list lacks it: \(set))"
             }
             return "harness \(name): secret \(s.name) (\(how), sent to \(s.hosts.joined(separator: ", "))) is \(todo)"
         }

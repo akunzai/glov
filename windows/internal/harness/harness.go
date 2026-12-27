@@ -267,10 +267,10 @@ func (p Profile) SecretLinks() []SecretLink {
 	return out
 }
 
-// SecretNeeds is what glov vm create says about each secret of a new VM,
-// none of them granted yet; defined holds the names glov secret list
-// knows, nil when glovd could not say.
-func (p Profile) SecretNeeds(vm string, defined []string) []string {
+// SecretNeeds is what glov vm create and glov vm harness add say about each
+// secret; granted holds the names the VM may use already, defined those glov
+// secret list knows, nil when glovd could not say.
+func (p Profile) SecretNeeds(vm string, granted, defined []string) []string {
 	var out []string
 	for _, s := range p.Secrets {
 		where := s.Env
@@ -287,7 +287,11 @@ func (p Profile) SecretNeeds(vm string, defined []string) []string {
 		set := "glov secret set " + s.Name + " --host " + strings.Join(s.Hosts, " --host ")
 		grant := "glov secret grant " + vm + " " + s.Name
 		var todo string
-		switch {
+		switch held := slices.Contains(granted, s.Name); {
+		case held && defined != nil && !slices.Contains(defined, s.Name):
+			todo = "granted, not defined: " + set
+		case held:
+			todo = "granted"
 		case defined == nil:
 			todo = "not granted: " + grant + " (define it first if glov secret list lacks it: " + set + ")"
 		case slices.Contains(defined, s.Name):
