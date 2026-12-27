@@ -205,6 +205,7 @@ struct VZEngine: VMEngine {
     /// Serves what isolated VMs do on the VMs they were allowed.
     var peers: PeerRelay?
     var clock: any GlovClock = .system
+    var screenLocked: @Sendable () -> Bool = { HostScreen.isLocked() }
     /// The egress proxy's certificate authority, loaded (or made) at the first start of an isolated VM.
     let tls = EgressTLSSource()
     var runsInDaemon: Bool { true }
@@ -276,6 +277,8 @@ struct VZEngine: VMEngine {
         let found = try VZSnapshots.find(config, snapshot)
         let vm = await running(machine)
         if vm != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
+        // Its restore fails with "permission denied" then, after the running machine was given up.
+        if found.live, screenLocked() { throw SnapshotError.screenLocked(snapshot) }
         if let egress = VZSnapshots.savedEgress(config, snapshot) { try restoreEgress(egress) }
         if let vm {
             // VZ restores only into a stopped machine. The same actor is restarted, so the Guest Service channel's

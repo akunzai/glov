@@ -119,6 +119,34 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         #expect([qemu.guestOS, vz.guestOS] == ["windows", "linux"])
     }
 
+    @Test func aLiveSnapshotOfAVZVMIsRefusedWhileTheMacIsLocked() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let config = VMConfig(name: "u", directory: home.directory(of: "u"), engine: .vz, disk: home.directory(of: "u") + "/disk.img", firmwareCode: "", tpm: false)
+        for (name, live) in [("live", true), ("disk", false)] {
+            let dir = VZSnapshots.directory(config, name)
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(SnapshotInfo(name: name, created: "2026-01-01T00:00:00Z", vmStateSize: live ? 1 : 0, live: live))
+                .write(to: URL(fileURLWithPath: dir + "/snapshot.json"))
+        }
+        let egress = try JSONEncoder().encode(VMConfig.Egress(allow: []))
+        try egress.write(to: URL(fileURLWithPath: VZSnapshots.directory(config, "live") + "/" + VZSnapshots.egressFile))
+        var vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        vz.screenLocked = { true }
+        let restored = Box("")
+        func revert(_ snapshot: String) async throws -> SnapshotRevert {
+            try await vz.revertSnapshot(snapshot, of: config, running: nil) { _ in restored.value = "egress" }
+        }
+        await #expect(throws: SnapshotError.screenLocked("live")) { try await revert("live") }
+        #expect(restored.value.isEmpty, "a refused revert leaves the policy alone")
+        // A disk-only one needs no saved state: it gets as far as its missing disk.
+        let error = await #expect(throws: (any Error).self) { try await revert("disk") }
+        #expect(error as? SnapshotError != .screenLocked("disk"))
+        vz.screenLocked = { false }
+        let outcome = try await revert("live")
+        #expect(outcome == .start(keepGuestService: false) && restored.value == "egress")
+    }
+
     @Test func aVZVMWithoutAVsockMachineGetsNoGuestServiceChannel() {
         let config = VMConfig(name: "u", directory: "/nonexistent/u", engine: .vz, firmwareCode: "", tpm: false)
         let home = GlovHome(path: "/nonexistent")
