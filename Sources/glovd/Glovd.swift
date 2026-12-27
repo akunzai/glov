@@ -15,6 +15,12 @@ struct Glovd: AsyncParsableCommand {
     func run() async throws {
         // SO_NOSIGPIPE cannot be set on an accepted socket whose client already left; a reply to it must not kill the daemon.
         signal(SIGPIPE, SIG_IGN)
+        // launchd gives 256 descriptors, which one guest's proxy connections could use up, for every client and VM.
+        var files = rlimit()
+        if getrlimit(RLIMIT_NOFILE, &files) == 0, files.rlim_cur < 10240 {
+            files.rlim_cur = min(files.rlim_max, 10240)  // OPEN_MAX, the most setrlimit takes
+            if setrlimit(RLIMIT_NOFILE, &files) != 0 { DaemonLog.write("cannot raise the limit on open files: \(String(cString: strerror(errno)))") }
+        }
         setvbuf(stdout, nil, _IOLBF, 0)  // the log file launchd gives us would otherwise buffer
         LogRotation.rotateIfNeeded()
         let home = GlovHome.resolve(explicit: home)
