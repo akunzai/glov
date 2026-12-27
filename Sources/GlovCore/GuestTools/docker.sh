@@ -30,11 +30,13 @@ WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
 
-if ! command -v dockerd >/dev/null || ! command -v docker >/dev/null || ! command -v socat >/dev/null || ! docker buildx version >/dev/null 2>&1; then
+if ! command -v dockerd >/dev/null || ! command -v docker >/dev/null || ! command -v socat >/dev/null || ! docker buildx version >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
     sudo apt-get -q -o DPkg::Lock::Timeout=300 update
     packages="docker.io docker-buildx iptables socat"
     # Debian has the client in a package of its own.
     [ -z "$(apt-cache madison docker-cli)" ] || packages="$packages docker-cli"
+    # Compose v2 is docker-compose-v2 in Ubuntu and docker-compose in Debian.
+    if [ -n "$(apt-cache madison docker-compose-v2)" ]; then packages="$packages docker-compose-v2"; else packages="$packages docker-compose"; fi
     # shellcheck disable=SC2086 # a list of package names
     sudo DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends $packages
 fi
@@ -54,3 +56,4 @@ EOF
 
 sudo usermod -aG docker "$(id -un)"
 sudo docker version --format 'Docker {{.Server.Version}}'
+docker compose version

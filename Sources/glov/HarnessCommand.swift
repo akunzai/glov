@@ -19,7 +19,7 @@ struct HarnessCommand: AsyncParsableCommand {
                 only killing it outright (SIGKILL) leaves the install hosts, which glov egress list shows. Then take the template snapshot (glov snapshot create <vm> ready) and \
                 start each task from it (glov snapshot revert <vm> ready), which also restores the allowlist of the snapshot.
 
-                After the harnesses it installs gh, glab and mise, where they are missing. --with docker adds Docker, which \
+                After the harnesses it installs gh, glab and mise, where they are missing. --with docker adds Docker with Compose, which \
                 pulls images and runs containers through the VM's egress proxy; allow the registries you use, such as \
                 registry-1.docker.io, auth.docker.io and production.cloudfront.docker.com for Docker Hub.
 

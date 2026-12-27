@@ -569,7 +569,9 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
   it exists) turns off `github.gh_cli_tokens`: mise would send gh's token with its own downloads, and the proxy refuses
   a signed-in request to a repository the VM was not given. What mise installs still needs its hosts allowed.
 
-`--with docker` adds Docker (about 330 MB of disk, and 175 MB of memory while idle):
+`--with docker` adds Docker Engine, its client, Buildx and Compose (`docker compose`) from the distribution: about 470 MB
+of disk on Ubuntu and 370 MB on Debian, and up to 175 MB of memory while idle. A VM that got Docker without Compose gets
+it by running this again:
 
 ```sh
 glov vm harness install <vm> --with docker     # also on a VM that is set up already

@@ -250,9 +250,9 @@ target, bytes in and out, reason), the last 100 or N;
 ones) as the guest user, with the hosts they install
 from allowed for the install only; the allowlist ends
 as it was, Ctrl+C included. It also installs gh, glab
-and mise where missing, and with --with docker Docker,
-which reaches only the hosts the VM allows (allow the
-image registries you use). Then it copies your
+and mise where missing, and with --with docker Docker
+and Compose, which reach only the hosts the VM allows
+(allow the image registries you use). Then it copies your
 harness config from your user profile into the guest
 (instructions, rules, skills, agents and commands;
 never settings, hooks or credentials; one way, links
