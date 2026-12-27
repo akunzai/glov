@@ -33,7 +33,7 @@ import Testing
                     .replacingOccurrences(of: "approval_policy = \"on-request\"", with: "approval_policy = \"never\"").utf8),
             ]
             dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()), engines: [.vz: FixtureEngine()])
-            await dispatcher.startGuestService(config)
+            await dispatcher.startGuestServiceForTesting(config)
             for _ in 0..<400 where await dispatcher.guestServiceForTesting("box")?.isReady != true { try await Task.sleep(for: .milliseconds(25)) }
         }
 

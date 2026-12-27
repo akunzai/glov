@@ -36,7 +36,7 @@ struct GuestServiceFixture {
         server = try DaemonServer(home: home, dispatcher: dispatcher)
         server.start()
         if running { await dispatcher.attachMachineForTesting(FixtureMachine(config: config, processID: pid)) }
-        await dispatcher.startGuestService(config)
+        await dispatcher.startGuestServiceForTesting(config)
         if waitForGuestService && agent {
             _ = try await DaemonClient(socketPath: home.socketPath).call(Method.vmWait, Params.Wait(vm: "win", state: "guest-ready", timeout: 10), as: Results.VMInfo.self)
         }

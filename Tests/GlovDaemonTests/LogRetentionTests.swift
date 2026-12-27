@@ -48,7 +48,7 @@ import Testing
         func logs() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: jobs)) }
 
         // A new daemon (here: a new Guest Service for the VM) finds them.
-        await f.dispatcher.startGuestService(f.config)
+        await f.dispatcher.startGuestServiceForTesting(f.config)
         _ = try await f.client.call(Method.vmWait, Params.Wait(vm: "win11", state: "guest-ready", timeout: 10), as: Results.VMInfo.self)
         #expect(try logs() == Set((6...(limit + 5)).map { "j\($0).log" }), "the newest \(limit) are kept, a stray maintenance log goes")
 

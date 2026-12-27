@@ -207,6 +207,7 @@ public actor VMGuestService {
         await channel.stop()
         pump?.cancel()
         stopped = true
+        loseRunningJobs()
         for job in jobs.values { job.close() }
     }
 

@@ -26,7 +26,7 @@ import Testing
             return [.exit(0)]
         }
         let dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()), engines: [.vz: FixtureEngine()])
-        await dispatcher.startGuestService(config)
+        await dispatcher.startGuestServiceForTesting(config)
         defer { Task { await dispatcher.stopGuestServiceForTesting("box") } }
         let agent = try #require(await dispatcher.guestServiceForTesting("box"))
         let initialGen = await agent.waitForReconciliation()

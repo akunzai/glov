@@ -2,41 +2,22 @@ import Foundation
 import GlovCore
 import GlovDaemonAPI
 
-/// A FIFO mutex for async code: snapshot operations, start and stop of one VM never overlap.
-actor AsyncMutex {
-    private var locked = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func lock() async {
-        if !locked { locked = true; return }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func unlock() {
-        if waiters.isEmpty { locked = false } else { waiters.removeFirst().resume() }
-    }
-}
-
 /// Owns the VMs (QEMU `VirtualMachine` and in-process `VZMachine` actors) and answers JSON-RPC requests.
 /// A client going away never touches a VM.
 public actor Dispatcher {
     private let instanceID = UUID().uuidString
     private let home: GlovHome
     private let guestServiceDirectory: String
-    private var machines: [String: any Machine] = [:]
-    private var consoles: [String: Console] = [:]
-    private var agents: [String: VMGuestService] = [:]
-    private var locks: [String: AsyncMutex] = [:]
+    /// The VMs asked for since the daemon started, running or not.
+    private var runtimes: [String: VMRuntime] = [:]
     private var installs: [String: Task<Void, Never>] = [:]
-    /// QEMU VMs' balloon targets (`BalloonController`), from start to stop.
-    private var balloons: [String: BalloonController] = [:]
     private let installTiming: InstallTiming
     /// The owner's named secrets (`glov secret`) and their values, for the egress proxy.
     let secrets: SecretBroker
     /// Times Guest Service channels, share syncs, Guest Service updates and Windows installs.
     private let clock: any GlovClock
     /// The VM engines, by the engine a VM's config names.
-    private let engines: [VMConfig.Engine: any VMEngine]
+    private nonisolated let engines: [VMConfig.Engine: any VMEngine]
     /// What isolated VMs do on the VMs their owner allowed them (`glov peer`).
     nonisolated let peers: PeerRelay
 
@@ -72,15 +53,9 @@ public actor Dispatcher {
         var attached: [String] = []
         for name in home.vmNames() {
             do {
-                let config = try home.loadConfig(name)
-                if let vm = try await engine(config).reattach(config) {
-                    machines[name] = vm
+                if let started = try await runtime(name).reattach() {
                     attached.append(name)
-                    await startGuestService(config)
-                    await startBalloon(vm, config, resuming: true)
-                    // The Mac may have slept while no daemon watched for the wake: set the clock once the Guest Service answers.
-                    await agents[name]?.expectTimeSync()
-                    if config.install?.started != nil && config.install?.failure == nil { watchInstall(name, typeBoot: false) }
+                    resumeInstall(started)
                 }
             } catch { DaemonLog.write("cannot reattach \(name): \(error)") }
         }
@@ -103,22 +78,20 @@ public actor Dispatcher {
     /// viogpudo's files for `vm.display`, from the media cache.
     private var displayDriverFiles: @Sendable () throws -> [String: Data] = { try WindowsMedia().displayDriver() }
     func setHarnessProfilesForTesting(_ profiles: [HarnessProfile]) { harnessProfiles = profiles }
-    func attachMachineForTesting(_ machine: any Machine) { machines[machine.config.name] = machine }
+    func attachMachineForTesting(_ machine: any Machine) async { await runtime(machine.config.name).attachForTesting(machine) }
     func setDisplayDriverForTesting(_ files: @escaping @Sendable () throws -> [String: Data]) { displayDriverFiles = files }
 
-    func guestServiceForTesting(_ name: String) -> VMGuestService? { agents[name] }
+    func guestServiceForTesting(_ name: String) async -> VMGuestService? { await guestService(name) }
 
     /// Whether any VM runs now, however it was started or stopped.
     public func anyVMRunning() async -> Bool {
-        for vm in machines.values {
-            if await vm.isRunning { return true }
-        }
+        for vm in runtimes.values where await vm.running() != nil { return true }
         return false
     }
 
     /// Every guest's clock may have stood still while the Mac slept.
     public func hostWoke() async {
-        for agent in agents.values { await agent.hostWoke() }
+        for vm in runtimes.values { await vm.guestService()?.hostWoke() }
     }
 
     private func call(_ method: String, _ params: JSONValue) async throws -> JSONValue {
@@ -162,7 +135,7 @@ public actor Dispatcher {
         case Method.vmDisplay:
             let p = try params.decode(Params.Display.self)
             let name = try resolve(p.vm)
-            return try await exclusive(name) { try JSONValue(encoding: try await self.display(self.home.loadConfig(name)).configure(p.display, guest: self.agents[name]) { try self.requireControl(name) }) }
+            return try await exclusive(name) { try JSONValue(encoding: try await self.display(self.home.loadConfig(name)).configure(p.display, guest: self.guestService(name)) { try self.requireControl(name) }) }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
             let name = try resolve(p.vm)
@@ -362,10 +335,9 @@ public actor Dispatcher {
             let p = try params.decode(Params.Stop.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                guard let vm = await self.machines[name], await vm.isRunning else { throw GlovError.notRunning }
+                let vm = await self.runtime(name)
+                _ = try await vm.requireRunning()
                 await vm.stop(timeout: p.force == true ? .zero : .seconds(60))
-                await self.dropConsole(name)
-                await self.stopGuestService(name)
                 return try JSONValue(encoding: await self.info(name))
             }
         case Method.vmReboot:
@@ -403,7 +375,7 @@ public actor Dispatcher {
             let deadline = ContinuousClock.now + .seconds(p.timeout ?? 60)
             if p.state == "guest-ready" {
                 // Looked up each time: a VM created isolated restarts at the end of its install, with a new one.
-                var (name, agent) = try agent(p.vm, control: false)
+                var (name, agent) = try await agent(p.vm, control: false)
                 // During a Windows install the Guest Service answers before setup.ps1 is done: ready means the install finished.
                 func installing() throws -> Bool {
                     guard let install = (try? home.loadConfig(name))?.install else { return isolating.contains(name) }
@@ -414,7 +386,7 @@ public actor Dispatcher {
                 }
                 while true {
                     let pending = try installing()
-                    if !pending { agent = try self.agent(name, control: false).1 }
+                    if !pending { agent = try await self.agent(name, control: false).1 }
                     if !pending, await agent.isReady { break }
                     if ContinuousClock.now >= deadline, pending {
                         throw RPCError(
@@ -449,41 +421,41 @@ public actor Dispatcher {
                 frameWidth: shot.frame.width, frameHeight: shot.frame.height))
         case Method.screenFit:
             let p = try params.decode(Params.ScreenFit.self)
-            let (name, agent) = try agent(p.vm)
-            return try JSONValue(encoding: try await display(home.loadConfig(name)).fit(width: p.width, height: p.height, guest: agent))
+            let (name, agent) = try await agent(p.vm)
+            return try await JSONValue(encoding: display(home.loadConfig(name)).fit(width: p.width, height: p.height, guest: agent))
         case Method.execRun:
             let p = try params.decode(Params.Exec.self)
-            return try JSONValue(encoding: await agent(p.vm).1.execRun(p))
+            return try JSONValue(encoding: try await agent(p.vm).1.execRun(p))
         case Method.execStart:
             let p = try params.decode(Params.Exec.self)
-            return try JSONValue(encoding: await agent(p.vm).1.execStart(p))
+            return try JSONValue(encoding: try await agent(p.vm).1.execStart(p))
         case Method.execRead:
             let p = try params.decode(Params.ExecRead.self)
-            return try JSONValue(encoding: await agent(p.vm).1.execRead(p))
+            return try JSONValue(encoding: try await agent(p.vm, reading: true).1.execRead(p))
         case Method.execKill:
             let p = try params.decode(Params.ExecKill.self)
             try await agent(p.vm).1.execKill(p)
             return try ok()
         case Method.fileRead:
             let p = try params.decode(Params.FileRead.self)
-            return try JSONValue(encoding: await agent(p.vm).1.fileRead(p))
+            return try JSONValue(encoding: try await agent(p.vm).1.fileRead(p))
         case Method.fileWrite:
             let p = try params.decode(Params.FileWrite.self)
-            return try JSONValue(encoding: await agent(p.vm).1.fileWrite(p))
+            return try JSONValue(encoding: try await agent(p.vm).1.fileWrite(p))
         case Method.copyToVM:
             let p = try params.decode(Params.CopyToVM.self)
-            let (name, agent) = try agent(p.vm)
+            let (name, agent) = try await agent(p.vm)
             return try JSONValue(encoding: await agent.copyToVM(p, current: try home.loadConfig(name)))
         case Method.copyFromVM:
             let p = try params.decode(Params.CopyFromVM.self)
-            let (name, agent) = try agent(p.vm)
+            let (name, agent) = try await agent(p.vm)
             return try JSONValue(encoding: await agent.copyFromVM(p, current: try home.loadConfig(name)))
         case Method.shareSync:
             let p = try params.decode(Params.ShareSync.self)
             return try JSONValue(encoding: await shareSync(p))
         case Method.shareStatus:
             let p = try params.decode(Params.ShareStatus.self)
-            let (name, agent) = try agent(p.vm)
+            let (name, agent) = try await agent(p.vm)
             if let share = p.share { _ = try home.loadConfig(name).share(try ShareReference.parse(share).0) }
             return try JSONValue(encoding: Results.ShareStatus(syncs: await agent.shareStatus(p.share.map { try ShareReference.parse($0).0 })))
         case Method.click:
@@ -515,27 +487,28 @@ public actor Dispatcher {
         }
     }
 
-    private func exclusive<T: Sendable>(_ name: String, _ body: @Sendable () async throws -> T) async throws -> T {
-        let mutex = locks[name] ?? AsyncMutex()
-        locks[name] = mutex
-        await mutex.lock()
-        do {
-            let value = try await body()
-            await mutex.unlock()
-            return value
-        } catch {
-            await mutex.unlock()
-            throw error
-        }
+    /// VM `name`'s runtime, which also a stopped VM has.
+    private func runtime(_ name: String) -> VMRuntime {
+        if let runtime = runtimes[name] { return runtime }
+        let runtime = VMRuntime(name: name, host: .init(
+            home: home, engine: { [self] in engine($0) }, guestServiceDirectory: guestServiceDirectory, clock: clock,
+            desiredState: { [self] in desiredState($0) }))
+        runtimes[name] = runtime
+        return runtime
     }
 
-    private func dropConsole(_ name: String) { consoles[name] = nil }
+    private func exclusive<T: Sendable>(_ name: String, _ body: @Sendable () async throws -> T) async throws -> T {
+        try await runtime(name).exclusive(body)
+    }
+
+    /// The channel to `name`'s Guest Service; nil while the VM is stopped or has it disabled.
+    private func guestService(_ name: String) async -> VMGuestService? { await runtimes[name]?.guestService() }
 
     private func configureVM(
         _ name: String, cpus: Int?, memory: String?, diskSize: String?, balloon: Bool? = nil,
         addForwards: [VMConfig.PortForward] = [], removeForwards: [Int] = [], requireChange: Bool
     ) async throws {
-        if let vm = machines[name], await vm.isRunning {
+        if await machineIfRunning(name) != nil {
             throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size, balloon or port forwards")
         }
         // The VM is stopped: the markers `updateConfig` leaves carry a grown disk to the guest's next session.
@@ -578,18 +551,17 @@ public actor Dispatcher {
             _ = try WindowsProvisioner.ensureSSHKey(in: current.directory, vmName: name)
             return try updateConfig(name, requests: [.sshAgain]) { $0.sshPort = port }
         }
-        let runningMachine = machines[name]
-        let isRunning = if let runningMachine { await runningMachine.isRunning } else { false }
-        let restartRequired = isRunning && runningMachine?.config.sshPort != port
+        let running = await machineIfRunning(name)
+        let restartRequired = running.map { $0.config.sshPort != port } ?? false
         let keyPath = WindowsProvisioner.privateKeyPath(current.directory)
         let applied = try await guestFollows([(name, before, after)], requests: [.sshAgain], lead: "saved SSH port \(port)")
         return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: applied, restartRequired: restartRequired)
     }
 
     /// The display of `config`'s VM (`VMDisplay`), as saved and as it runs now.
-    private func display(_ config: VMConfig) -> VMDisplay {
+    private func display(_ config: VMConfig) async -> VMDisplay {
         VMDisplay(
-            home: home, saved: config, running: machines[config.name], engine: engine(config), clock: clock, fitWait: screenFitWait,
+            home: home, saved: config, running: await runtimes[config.name]?.machine, engine: engine(config), clock: clock, fitWait: screenFitWait,
             driverFiles: displayDriverFiles)
     }
 
@@ -624,7 +596,7 @@ public actor Dispatcher {
         if fixed != nil || auto {
             let home = home
             let fixed = fixed
-            await stopBalloon(name)
+            await runtime(name).stopBalloon()
             config = try await Blocking.run {
                 try home.update(name) { c in
                     c.balloonAuto = auto
@@ -641,7 +613,7 @@ public actor Dispatcher {
                     throw ProvisionError(
                         "VM \(name) was started without its balloon device: restart it (glov vm stop \(name), glov vm start \(name))")
                 }
-                await startBalloon(vm, config, resuming: true, actual: actual)
+                await runtime(name).startBalloon(config, resuming: true, actual: actual)
             }
         }
         let mode = config.balloonAuto ? "auto" : "fixed"
@@ -655,7 +627,7 @@ public actor Dispatcher {
         {
             throw ProvisionError("VM \(name) was started without its balloon device: restart it (glov vm stop \(name), glov vm start \(name))")
         }
-        guard let controller = balloons[name] else {
+        guard let controller = await runtime(name).balloon else {
             return Results.Balloon(vm: name, memory: actual, configured: configured, target: config.balloonTarget, mode: mode)
         }
         let target = await controller.currentTarget
@@ -665,43 +637,13 @@ public actor Dispatcher {
             pressure: await controller.lastPressure?.rawValue)
     }
 
-    /// Starts applying a QEMU VM's saved balloon target, and in auto keeps choosing it, until the VM stops.
-    /// `resuming`: the VM was already running, so auto starts from what the guest has rather than all of `-m`.
-    private func startBalloon(_ machine: any Machine, _ config: VMConfig, resuming: Bool = false, actual: UInt64? = nil) async {
-        await stopBalloon(config.name)
-        guard let vm = machine as? VirtualMachine, config.balloon, config.balloonAuto || config.balloonTarget != nil else { return }
-        let name = config.name
-        let controller = BalloonController(
-            config: config, device: QMPBalloon(vm: vm), resuming: resuming, actual: actual, pressure: MacPressureSource.current)
-        balloons[name] = controller
-        await controller.start()
-    }
+    /// Starts (or reattaches to) the VM, and watches the Windows install it is in.
+    private func startVM(_ name: String) async throws { resumeInstall(try await runtime(name).start()) }
 
-    private func stopBalloon(_ name: String) async {
-        if let controller = balloons.removeValue(forKey: name) { await controller.stop() }
-    }
-
-    /// Starts (or reattaches to) the VM; with `loadSnapshot` it boots straight into that live snapshot.
-    /// `keepGuestService` leaves the existing `VMGuestService` in place (its jobs are marked lost and its channel reset) instead of replacing it.
-    private func startVM(_ name: String, loadSnapshot: String? = nil, keepGuestService: Bool = false) async throws {
-        if let vm = machines[name], await vm.isRunning {
-            if let pid = await vm.processID { throw GlovError.alreadyRunning(pid: pid) }
-            throw GlovError.unsupported("VM \(name) is already running")
-        }
-        // Rebuilt from vm.json each time, so edits to the config apply on the next start.
-        let config = try home.loadConfig(name)
-        let launch = try await engine(config).start(config, loadSnapshot: loadSnapshot)
-        machines[name] = launch.machine
-        consoles[name] = nil
-        if keepGuestService, let agent = agents[name] { await agent.guestRestored() } else {
-            await startGuestService(config)
-            if loadSnapshot != nil { await agents[name]?.expectTimeSync() }
-        }
-        // After the Guest Service: starting that stops the VM's balloon controller with its old Guest Service.
-        await startBalloon(launch.machine, config, resuming: launch.attached)
-        // A Windows install is watched from its first boot, or again when its machine is attached mid-install.
-        if let install = config.install, install.failure == nil, !launch.attached || install.started != nil {
-            watchInstall(name, typeBoot: !launch.attached)
+    /// A Windows install is watched from its first boot, or again when its machine is attached mid-install.
+    private func resumeInstall(_ vm: VMRuntime.Started) {
+        if let install = vm.config.install, install.failure == nil, !vm.attached || install.started != nil {
+            watchInstall(vm.config.name, typeBoot: !vm.attached)
         }
     }
 
@@ -715,22 +657,21 @@ public actor Dispatcher {
     private func rebootVM(_ name: String, timeout: Double, force: Bool) async throws -> Results.VMInfo {
         guard timeout.isFinite, timeout > 0 else { throw RPCError(code: RPCError.invalidParams, message: "timeout must be a positive number of seconds") }
         let (previous, watch): (String?, RebootWatch?) = try await exclusive(name) {
-            guard let vm = await self.machines[name], await vm.isRunning else { throw GlovError.notRunning }
+            let runtime = await self.runtime(name)
+            let vm = try await runtime.requireRunning()
             let config = try self.home.loadConfig(name)
             if config.install != nil {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) is still installing Windows: 'glov vm wait \(name) guest-ready' first")
             }
             let manual = "'glov vm stop \(name)' (with --force if it does not stop) and 'glov vm start \(name)'"
-            guard config.guestService, let agent = await self.agents[name] else {
+            guard config.guestService, let agent = await runtime.guestService() else {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, so a reboot cannot tell when the new boot is ready; restart it with \(manual)")
             }
             let status = await agent.status()
             let previous = status.state == "ready" ? status.bootId : nil
-            if await self.engine(vm.config).reboot == .host {
+            if self.engine(vm.config).reboot == .host {
                 try await agent.prepareReboot(force: force)
-                await vm.stop(timeout: .seconds(60))
-                await self.dropConsole(name)
-                await self.stopGuestService(name)
+                await runtime.stop(timeout: .seconds(60))
                 try await self.startVM(name)
                 return (previous, nil)
             }
@@ -747,10 +688,10 @@ public actor Dispatcher {
         }
         let deadline = ContinuousClock.now + .seconds(timeout)
         while true {
-            guard let vm = machines[name], await vm.isRunning else {
+            guard await machineIfRunning(name) != nil else {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) stopped while rebooting; start it with 'glov vm start \(name)'")
             }
-            let status = await agents[name]?.status()
+            let status = await guestService(name)?.status()
             if let status, status.state == "ready", status.bootId != previous {
                 var rebooted = await info(name)
                 rebooted.agent = status
@@ -790,10 +731,7 @@ public actor Dispatcher {
         let outcome = await WindowsInstall.watch(
             started: started, timing: installTiming, typeBoot: typeBoot, clock: clock,
             send: { step in try await self.sendInstallStep(name, step) },
-            isRunning: {
-                guard let vm = await self.machines[name] else { return false }
-                return await vm.isRunning
-            },
+            isRunning: { await self.machineIfRunning(name) != nil },
             poll: { await self.installPoll(name) },
             log: { DaemonLog.write("\(name): \($0)") })
         switch outcome {
@@ -826,13 +764,13 @@ public actor Dispatcher {
     func setInstallPollCheckForTesting(_ check: @escaping @Sendable (String) async -> WindowsInstall.PollResult) { installPollCheck = check }
 
     private func setupLogTail(_ name: String) async -> String? {
-        guard let agent = agents[name], await agent.isReady else { return nil }
+        guard let agent = await guestService(name), await agent.isReady else { return nil }
         return await agent.guestFileTail(WindowsAssets.setupLogPath, maxBytes: 8192)
     }
 
     private func installPoll(_ name: String) async -> WindowsInstall.PollResult {
         if let installPollCheck { return await installPollCheck(name) }
-        guard let agent = agents[name], await agent.isReady else { return .pending }
+        guard let agent = await guestService(name), await agent.isReady else { return .pending }
         if await agent.guestFileExists(WindowsAssets.setupDoneMarker) { return .finished }
         if await agent.guestFileExists(WindowsAssets.setupFailedMarker) {
             let marker = await agent.guestFileTail(WindowsAssets.setupFailedMarker, maxBytes: 4096)
@@ -875,20 +813,20 @@ public actor Dispatcher {
         defer { isolating.remove(name) }
         do {
             try await exclusive(name) {
-                let vm = await self.machineIfRunning(name)
+                let runtime = await self.runtime(name)
+                let vm = await runtime.running()
+                let guest = await runtime.guestService()
                 // Now, so the services of the next boot already start with the proxy's variables.
-                if vm != nil, let problem = await self.agents[name]?.reconcile(.egressProxy) { DaemonLog.write("\(name): \(problem)") }
+                if vm != nil, let problem = await guest?.reconcile(.egressProxy) { DaemonLog.write("\(name): \(problem)") }
                 // setup.ps1 runs inside the first sign-in, and Windows does not finish a shutdown, asked by ACPI or in the
                 // guest, while that goes on: wait for the desktop first.
                 let shutdown = "for ($i = 0; $i -lt 90 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 10; shutdown.exe /s /f /t 0"
-                if vm != nil { _ = try? await self.agents[name]?.execRun(.init(vm: name, argv: ["powershell.exe", "-NoProfile", "-Command", shutdown], timeout: 240), maintenance: true) }
+                if vm != nil { _ = try? await guest?.execRun(.init(vm: name, argv: ["powershell.exe", "-NoProfile", "-Command", shutdown], timeout: 240), maintenance: true) }
                 for _ in 0..<120 {
                     guard await vm?.isRunning == true else { break }
                     try await self.clock.sleep(for: .seconds(1))
                 }
-                await vm?.stop(timeout: .zero)
-                await self.dropConsole(name)
-                await self.stopGuestService(name)
+                await runtime.stop(timeout: .zero)
                 _ = try self.home.update(name) { config in if config.install != nil { config = config.finishingInstall() } }
                 await self.deleteSecretDrives(config)
                 if vm != nil { try await self.startVM(name) }
@@ -904,10 +842,7 @@ public actor Dispatcher {
         guard let config = try? home.loadConfig(name), config.install != nil else { return }
         _ = try? home.update(name) { config in config.install?.failure = reason }
         deleteSecretDrives(config)
-        guard config.isolated, let vm = machines[name] else { return }
-        await vm.stop(timeout: .zero)
-        dropConsole(name)
-        await stopGuestService(name)
+        if config.isolated { await runtime(name).stop(timeout: .zero) }
     }
 
     private func deleteSecretDrives(_ config: VMConfig) {
@@ -921,28 +856,27 @@ public actor Dispatcher {
 
     /// The running QEMU machine of `name`, if any.
     private func runningVM(_ name: String) async -> VirtualMachine? {
-        if let vm = machines[name] as? VirtualMachine, await vm.isRunning { return vm }
-        return nil
+        await machineIfRunning(name) as? VirtualMachine
     }
 
     /// Powers off every VM that runs inside this process (VZ), which would otherwise die with it. QEMU VMs keep running.
     public func stopInProcessVMs(timeout: Duration) async {
         await withTaskGroup(of: Void.self) { group in
-            for vm in machines.values where engine(vm.config).runsInDaemon { group.addTask { await vm.stop(timeout: timeout) } }
+            for runtime in runtimes.values {
+                guard let vm = await runtime.machine, engine(vm.config).runsInDaemon else { continue }
+                group.addTask { await vm.stop(timeout: timeout) }
+            }
         }
     }
 
     /// The engine that runs `config`'s VM.
-    private func engine(_ config: VMConfig) -> any VMEngine {
+    private nonisolated func engine(_ config: VMConfig) -> any VMEngine {
         guard let engine = engines[config.engine] else { preconditionFailure("no VM engine for \(config.engine)") }
         return engine
     }
 
     /// The machine of `name` while it runs.
-    private func machineIfRunning(_ name: String) async -> (any Machine)? {
-        if let vm = machines[name], await vm.isRunning { return vm }
-        return nil
-    }
+    private func machineIfRunning(_ name: String) async -> (any Machine)? { await runtimes[name]?.running() }
 
     private func listSnapshots(_ name: String) async throws -> [SnapshotInfo] {
         let config = try home.loadConfig(name)
@@ -953,7 +887,7 @@ public actor Dispatcher {
         let config = try home.loadConfig(name)
         let running = await machineIfRunning(name)
         // A live snapshot saves the guest's memory, tmpfs included.
-        if running != nil, await agents[name]?.holdsTmpfsSecrets == true {
+        if running != nil, await guestService(name)?.holdsTmpfsSecrets == true {
             throw RPCError(code: RPCError.failed, message: "VM \(name) was given tmpfs secrets since it booted, and a live snapshot would save them: stop it (glov vm stop \(name)) to take a disk-only snapshot")
         }
         try await engine(config).createSnapshot(snapshot, of: config, running: running)
@@ -967,24 +901,13 @@ public actor Dispatcher {
     /// An isolated VM first gets its restored egress (`VMConfig.Egress.restored`), when its engine saved egress
     /// settings with the snapshot; the guest is switched to match at its next Guest Service session.
     private func revertSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
-        let config = try home.loadConfig(name)
-        let running = await machineIfRunning(name)
-        if running != nil { consoles[name] = nil }  // the guest is about to run from the snapshot
         let home = home, profiles = harnessProfiles
-        let outcome = try await engine(config).revertSnapshot(snapshot, of: config, running: running) { saved in
+        let started = try await runtime(name).revert(to: snapshot) { saved in
             _ = try home.update(name) { config in
                 config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
             }
         }
-        switch outcome {
-        case .reverted: break
-        case .resumed:
-            if let agent = agents[name] { await agent.guestRestored() } else {
-                await startGuestService(config)
-                await agents[name]?.expectTimeSync()
-            }
-        case .start(let keepGuestService): try await startVM(name, loadSnapshot: snapshot, keepGuestService: keepGuestService)
-        }
+        if let started { resumeInstall(started) }
     }
 
     private func ok() throws -> JSONValue { try JSONValue(encoding: Results.OK()) }
@@ -996,7 +919,7 @@ public actor Dispatcher {
         let name = try resolve(reference)
         let config = try home.loadConfig(name)
         if let refusal = engine(config).refusal(.sshRelay, vm: name) { throw refusal }
-        guard let vm = machines[name] as? any VsockMachine, await vm.isRunning else {
+        guard let vm = await machineIfRunning(name) as? any VsockMachine else {
             throw RPCError(code: RPCError.failed, message: "VM \(name) is not running; start it with glov vm start \(name)")
         }
         do { return try await vm.connect(port: VZConfiguration.sshPort) } catch GuestServiceError.notConnected {
@@ -1017,9 +940,9 @@ public actor Dispatcher {
     private func runState(_ name: String, config: VMConfig?) async -> Results.VMInfo {
         let install = config?.install
         if isolating.contains(name) { return .init(name: name, state: "installing", engine: config?.engine.rawValue) }
-        if let vm = machines[name], await vm.isRunning {
+        if let vm = await machineIfRunning(name) {
             var agent: Results.GuestServiceStatus?
-            if let running = agents[name] { agent = Self.withMacPressure(await running.status(), mac: MacResources.memory()) } else if config?.guestService == false {
+            if let running = await guestService(name) { agent = Self.withMacPressure(await running.status(), mac: MacResources.memory()) } else if config?.guestService == false {
                 agent = await unavailableGuestService(config: config, state: "disabled", reason: "Guest Service is disabled")
             }
             var info = Results.VMInfo(
@@ -1030,7 +953,6 @@ public actor Dispatcher {
             }
             return info
         }
-        if machines[name] != nil { await stopGuestService(name) }  // the guest went away on its own
         let state = WindowsInstall.state(running: false, install: install)
         return .init(
             name: name, state: state,
@@ -1077,23 +999,18 @@ public actor Dispatcher {
     private func startWarning(_ name: String) async -> String? {
         guard let config = try? home.loadConfig(name), let memory = config.memoryBytes else { return nil }
         var running: [(name: String, memory: UInt64)] = []
-        for (other, vm) in machines.sorted(by: { $0.key < $1.key }) where other != name {
-            if await vm.isRunning { running.append((other, vm.config.memoryBytes ?? 0)) }
-        }
+        for (other, vm) in await runningMachines() where other != name { running.append((other, vm.config.memoryBytes ?? 0)) }
         return MemoryBudget.warning(starting: (name, memory), running: running, mac: MacResources.memory())
     }
 
     /// `vm.stats` of `reference`, or of every running VM.
     private func stats(_ reference: String?) async throws -> Results.Stats {
-        var running: [(String, any Machine)] = []
-        if let reference { running = [try await runningMachine(reference)] } else {
-            for (name, vm) in machines.sorted(by: { $0.key < $1.key }) where await vm.isRunning { running.append((name, vm)) }
-        }
+        let running = if let reference { [try await runningMachine(reference)] } else { await runningMachines() }
         var subjects: [StatsCollector.Subject] = []
         for (name, vm) in running {
             let config = vm.config
             let (pid, problem) = await engine(config).process(of: vm)
-            let agent = agents[name], enabled = config.guestService
+            let agent = await guestService(name), enabled = config.guestService
             var subject = StatsCollector.Subject(config: config, pid: pid, macProblem: problem) {
                 guard let agent else { return (nil, enabled ? "Guest Service is not connected" : "Guest Service is disabled") }
                 return await agent.guestStats()
@@ -1115,11 +1032,17 @@ public actor Dispatcher {
         return .init(state: state, os: os, update: .init(state: "unknown", targetVersion: version, problem: reason))
     }
 
-    /// (Re)starts the channel to the Guest Service of a VM that is running; a no-op when `guestService` is off.
-    func startGuestService(_ config: VMConfig) async {
-        await stopGuestService(config.name)
-        guard config.guestService else { return }
-        guard let channel = engine(config).guestChannel(config, machine: machines[config.name]) else { return }
+    /// Every running VM's machine, by name.
+    private func runningMachines() async -> [(String, any Machine)] {
+        var running: [(String, any Machine)] = []
+        for (name, runtime) in runtimes.sorted(by: { $0.key < $1.key }) {
+            if let vm = await runtime.running() { running.append((name, vm)) }
+        }
+        return running
+    }
+
+    /// What `config`'s guest is to be set to at each Guest Service session, read when it is asked for.
+    private nonisolated func desiredState(_ config: VMConfig) -> GuestReconciler.DesiredState {
         let name = config.name
         let home = home
         var desired = GuestReconciler.DesiredState(
@@ -1142,19 +1065,12 @@ public actor Dispatcher {
             }
         }
         if config.engine == .qemu { desired.egressProxy = { (try? home.loadConfig(name))?.isolated } }
-        let agent = VMGuestService(
-            config: config, channel: channel, guestServiceDirectory: guestServiceDirectory, defaultOS: engine(config).guestOS, clock: clock,
-            desiredState: desired)
-        await agent.start()
-        agents[config.name] = agent
+        return desired
     }
 
-    func stopGuestServiceForTesting(_ name: String) async { await stopGuestService(name) }
-
-    private func stopGuestService(_ name: String) async {
-        await stopBalloon(name)
-        if let agent = agents.removeValue(forKey: name) { await agent.stop() }
-    }
+    /// Tests stand in for the VM: these run the channel to its Guest Service without a machine.
+    func startGuestServiceForTesting(_ config: VMConfig) async { await runtime(config.name).startGuestService(config) }
+    func stopGuestServiceForTesting(_ name: String) async { await runtime(name).stopGuestService() }
 
     /// Changes an isolated VM's egress settings in vm.json through `GlovHome.update`, so no other vm.json writer
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
@@ -1312,7 +1228,7 @@ public actor Dispatcher {
         for (name, before, after) in changes {
             let change = GuestSettingChange.derive(from: before, to: after, requests: requests)
             tmpfs = tmpfs || change.settings.contains(.tmpfsSecrets)
-            guard let agent = agents[name] else {
+            guard let agent = await guestService(name) else {
                 applied = false
                 continue
             }
@@ -1374,7 +1290,7 @@ public actor Dispatcher {
     private func peerTarget(_ name: String) async throws -> VMGuestService {
         func refuse(_ message: String) -> RPCError { RPCError(code: RPCError.failed, message: message) }
         guard await machineIfRunning(name) != nil else { throw refuse("VM \(name) is not running: its owner can start it, on the host, with: glov vm start \(name)") }
-        let (_, guest) = try agent(name)
+        let (_, guest) = try await agent(name)
         guard try home.loadConfig(name).install == nil else { throw refuse("VM \(name) is still installing Windows") }
         guard await guest.isReady else { throw refuse("VM \(name) is not ready yet (on the host: glov vm wait \(name) guest-ready); try again in a minute") }
         return guest
@@ -1451,7 +1367,7 @@ public actor Dispatcher {
         }
         guard config.install == nil else { throw RPCError(code: RPCError.failed, message: "VM \(name) has an unfinished Windows install") }
         guard config.guestService else { throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, which sets Windows up for the egress proxy") }
-        // The process too: one this daemon could not attach to is not in `machines`.
+        // The process too: one this daemon could not attach to has no machine here.
         let attached = await machineIfRunning(name) != nil
         if attached || VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) != nil {
             throw RPCError(code: RPCError.failed, message: "stop VM \(name) first (glov vm stop \(name)): isolation applies when it starts")
@@ -1479,11 +1395,13 @@ public actor Dispatcher {
         }
     }
 
-    /// The Guest Service of a running VM, after the `agentControl` check unless `control` is false.
-    private func agent(_ reference: String, control: Bool = true) throws -> (String, VMGuestService) {
+    /// The Guest Service of a running VM, after the `agentControl` check unless `control` is false. `reading` a job, it
+    /// is also that of a guest that powered itself off.
+    private func agent(_ reference: String, control: Bool = true, reading: Bool = false) async throws -> (String, VMGuestService) {
         let name = try resolve(reference)
         if control { try requireControl(name) }
-        guard let agent = agents[name] else {
+        let agent = reading ? await runtimes[name]?.jobReader() : await guestService(name)
+        guard let agent else {
             let enabled = (try? home.loadConfig(name))?.guestService ?? true
             throw RPCError(
                 code: RPCError.failed,
@@ -1503,7 +1421,7 @@ public actor Dispatcher {
         if config.install != nil {
             throw RPCError(code: RPCError.failed, message: "VM \(name) is still installing Windows: vm_wait guest-ready, then sync")
         }
-        let (_, agent) = try agent(name)  // fails with "not running" when it is not
+        let (_, agent) = try await agent(name)  // fails with "not running" when it is not
         guard await agent.isReady else {
             let status = await agent.status()
             throw RPCError(
@@ -1515,23 +1433,12 @@ public actor Dispatcher {
 
     private func runningMachine(_ reference: String) async throws -> (String, any Machine) {
         let name = try resolve(reference)
-        guard let vm = machines[name], await vm.isRunning else { throw GlovError.notRunning }
-        return (name, vm)
+        return (name, try await runtime(name).requireRunning())
     }
 
-    /// One console per running VM, so it keeps the size of the last screenshot for pointer input.
     private func console(_ reference: String, input: Bool = true) async throws -> Console {
         let name = try resolve(reference)
         if input { try requireControl(name) }
-        let (_, machine) = try await runningMachine(reference)
-        if let c = consoles[name] { return c }
-        let c: Console
-        switch machine {
-        case let vm as VirtualMachine: c = try await vm.console()
-        case let vm as VZMachine: c = try await vm.console()
-        default: throw machine.config.engine.unsupported("screen access")
-        }
-        consoles[name] = c
-        return c
+        return try await runtime(name).console()
     }
 }
