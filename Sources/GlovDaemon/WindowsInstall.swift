@@ -27,7 +27,7 @@ public struct InstallTiming: Sendable {
     public static let windows = InstallTiming(bootDelay: .seconds(30), cdKeyDelay: .milliseconds(1500), timeout: .seconds(3600), poll: .seconds(2))
 }
 
-/// The install `glov vm create` prepared: boot the installer from the UEFI shell, then wait until the Guest Service
+/// The rules of the install `glov vm create` prepared (`WindowsInstallRun` runs it): boot the installer from the UEFI shell, then wait until the Guest Service
 /// answers and the first-logon `setup.ps1` has finished.
 enum WindowsInstall {
     enum Step: Equatable {
@@ -162,6 +162,19 @@ enum WindowsInstall {
         if install.failure != nil { return "install-failed" }
         if running { return "installing" }
         return install.started == nil ? "stopped" : "install-failed"
+    }
+
+    /// The refusal of what a VM cannot do before Windows is installed in it, or nil when it is (or has no install).
+    static func unfinished(_ config: VMConfig) -> RPCError? {
+        guard let install = config.install else { return nil }
+        // Whether it still goes on takes knowing whether the VM runs, which vm status says.
+        let then = install.failure == nil
+            ? "see glov vm status \(config.name)" : "it failed: delete the VM (glov vm delete \(config.name)) and create it again"
+        return RPCError(code: RPCError.failed, message: "VM \(config.name) has an unfinished Windows install: \(then)")
+    }
+
+    static func requireFinished(_ config: VMConfig) throws {
+        if let refusal = unfinished(config) { throw refusal }
     }
 
     /// Why the next start must not boot the installer again, or nil when it may.
