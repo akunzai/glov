@@ -176,3 +176,15 @@ func TestRemovingMatchesCanonicalFormsAndNamesWhatIsMissing(t *testing.T) {
 		t.Errorf("Removing a missing entry: %v", err)
 	}
 }
+
+func TestLackingNamesTheHostsNoEntryCovers(t *testing.T) {
+	p := NewPolicy([]string{"github.com", "*.example.com", "git.test:8443"})
+	got := p.Lacking([]string{"GitHub.com", "api.github.com", "api.github.com.", "a.example.com", "*.example.com", "example.com"})
+	if !slices.Equal(got, []string{"api.github.com", "example.com"}) {
+		t.Errorf("Lacking = %v", got)
+	}
+	got = p.Lacking([]string{"git.test:8443", "git.test", "*.github.com", "not a host"})
+	if !slices.Equal(got, []string{"git.test", "*.github.com"}) {
+		t.Errorf("Lacking = %v", got)
+	}
+}

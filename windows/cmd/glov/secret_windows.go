@@ -112,6 +112,19 @@ func runSecret(ctx context.Context, c caller, cmd command) error {
 			return err
 		}
 		fmt.Print(describeGrants(r))
+		var e api.Egress
+		if err := call(ctx, c, api.MethodEgressList, api.EgressParams{VM: r.VM}, &e); err != nil {
+			return err
+		}
+		granted := slices.DeleteFunc(list, func(s api.Secret) bool { return !slices.Contains(cmd.names, s.Name) })
+		hosts := gitHostsToAllow(granted, e, isConsole(os.Stdin), ask, func(line string) { fmt.Fprintln(os.Stderr, line) })
+		if len(hosts) == 0 {
+			return nil
+		}
+		if err := call(ctx, c, api.MethodEgressAllow, api.EgressParams{VM: r.VM, Hosts: hosts}, nil); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "%s: allowed %s\n", r.VM, strings.Join(hosts, ", "))
 		return nil
 	case "secret revoke":
 		return printGrants(ctx, c, api.MethodSecretRevoke, api.SecretGrantParams{VM: cmd.vm, Names: cmd.names})

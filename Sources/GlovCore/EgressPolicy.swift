@@ -44,6 +44,25 @@ public struct EgressPolicy: Sendable, Equatable {
         }
     }
 
+    /// The valid ones of `hosts` (entries, as a secret's hosts are) that this allowlist does not cover, each once. One
+    /// without a port counts as covered when 443 is allowed.
+    public func lacking(_ hosts: [String]) -> [String] {
+        var out: [String] = []
+        for text in hosts {
+            guard let e = Self.entry(text), let host = Self.canonical(text), !out.contains(host) else { continue }
+            let covered = entries.contains { allowed in
+                guard allowed.ports.contains(e.ports[0]) else { return false }
+                switch (allowed.host, e.host) {
+                case (.suffix(let s), .name(let n)): return n.hasSuffix("." + s)
+                case (.suffix(let s), .suffix(let n)): return n == s || n.hasSuffix("." + s)
+                default: return allowed.host == e.host
+                }
+            }
+            if !covered { out.append(host) }
+        }
+        return out
+    }
+
     /// Whether the proxy may connect to `address` (numeric): a public unicast address that is none of the Mac's own
     /// (`local`, numeric too). Loopback, private, CGNAT, link-local, multicast, unspecified and reserved ranges are not.
     /// `privateNetworks` (a `--private` entry) also admits RFC 1918, CGNAT and unique local addresses; the rest stay out.

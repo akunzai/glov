@@ -412,7 +412,9 @@ Service session and after each grant, revoke or secret change, writing only file
   off), 0600, with the placeholder as the token. Replaced whole; removed once no git secret of the forge is granted.
   gh and glab are not installed by glov.
 - A git secret's hosts name its git hosts: GitHub's `api.github.com` and `uploads.github.com` fold into `github.com`;
-  wildcards, IP addresses and ports other than 443 name none. The VM's allowlist must also allow them.
+  wildcards, IP addresses and ports other than 443 name none. The VM's allowlist must also allow them: `glov secret
+  grant` asks whether to allow the secret's hosts the VM lacks (default no), and without a terminal prints the `glov
+  egress allow` command instead.
 - `glov claude` (and the other project commands) on a new VM offers the repositories of the project's git remotes
   (`.git/config`, read once; one repository per remote, never a `*` pattern) with the stored git secrets bound to
   their hosts. Applying them adds the repositories to `glov secret repos`, grants those secrets and allows their hosts.
