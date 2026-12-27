@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
@@ -31,6 +33,7 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	if err != nil {
 		return api.ShareInfo{}, err
 	}
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 	s, err := share.Check(p.Share, r.Shares, d.protected(r.Name, p.Share))
 	if err != nil {
@@ -51,6 +54,8 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	slog.Info("share added", "vm", r.Name, "share", s.Name, "hostPath", s.HostPath, "mode", s.Mode, "mount", s.Mount)
 	if s.Mount {
 		d.applySetting(caller, r.Name, mountedShares) // shareInfo says how it went
+		unlock()                                      // the guest decides how long the rest takes
+		d.waitMounts(context.Background(), r, s)
 	}
 	return d.shareInfo(r, s), nil
 }

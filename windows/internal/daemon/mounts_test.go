@@ -65,15 +65,24 @@ func TestAMountedShare(t *testing.T) {
 	if _, err := add(share.Share{Name: "copy", HostPath: `C:\copy`}); err != nil || len(f.mounts) != 0 {
 		t.Fatal("a share without --mount", err, f.mounts)
 	}
+	connected := make(chan net.Conn, 1)
+	go func() { // the guest connects a moment after it answered mount.sync
+		for asked := false; !asked; time.Sleep(200 * time.Millisecond) {
+			f.mu.Lock()
+			asked = len(f.mounts) > 0
+			f.mu.Unlock()
+		}
+		connected <- dial("glov-mount 1 1500 notes\n")
+	}()
 	info, err := add(share.Share{Name: "notes", HostPath: `C:\notes`, Mode: share.RO, Mount: true})
-	if err != nil || info.MountState != api.Mounting {
+	if err != nil || info.MountState != api.Mounted {
 		t.Fatalf("share.add = %+v, %v", info, err)
 	}
 	if b, _ := json.Marshal(f.mounts); string(b) != `[{"shares":[{"name":"notes","path":"/mnt/c/notes","readOnly":true}]}]` {
 		t.Errorf("the guest got %s", b)
 	}
 
-	c := dial("glov-mount 1 1500 notes\n")
+	c := <-connected
 	if b := make([]byte, 6); true {
 		if _, err := io.ReadFull(c, b); err != nil {
 			t.Fatal(err)
@@ -120,7 +129,12 @@ func TestAMountedShare(t *testing.T) {
 }
 
 func TestAShareTheGuestCannotMountSaysWhy(t *testing.T) {
-	f, call := lifecycle(t)
+	f, call := lifecycle(t, func(d *Daemon) {
+		d.ServeMount = func(c io.ReadWriteCloser, _ share.Share, _ uint32) error {
+			_, err := io.Copy(io.Discard, c)
+			return err
+		}
+	})
 	if err := call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +146,21 @@ func TestAShareTheGuestCannotMountSaysWhy(t *testing.T) {
 		}
 		return info
 	}
+	// A Guest Service that is still starting is no reason to give up.
+	f.mountFail = errors.New("the Guest Service is not ready yet")
+	dial := mountGuest(t, f)
+	go func() {
+		for asked := false; !asked; time.Sleep(200 * time.Millisecond) {
+			f.mu.Lock()
+			asked = len(f.mounts) > 0
+			f.mu.Unlock()
+		}
+		dial("glov-mount 1 1500 early\n")
+	}()
+	if i := add("early"); i.MountState != api.Mounted {
+		t.Errorf("%+v", i)
+	}
+	f.mountFail = nil
 	f.mountProblems = `{"problems":{"a":"no FUSE"}}`
 	if i := add("a"); i.MountState != api.MountFailed || i.MountProblem != "no FUSE" {
 		t.Errorf("%+v", i)

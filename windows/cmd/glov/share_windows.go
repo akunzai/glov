@@ -54,7 +54,7 @@ func runShare(ctx context.Context, c *rpc.Client, cmd command) error {
 		case api.MountFailed:
 			return fmt.Errorf("share %s added, but not mounted", s.Name)
 		case api.Mounting:
-			fmt.Println("it mounts once the Guest Service answers (glov share status " + cmd.vm + ")")
+			fmt.Println("the guest has not connected yet: glov share status " + cmd.vm + " shows when it has")
 		}
 		if s.Mode == share.Live {
 			var vm api.VMInfo

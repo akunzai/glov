@@ -73,6 +73,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 	if r.Isolated {
 		s.Egress = d.proxy(r)
 		s.Peers = func(l net.Listener) { d.servePeers(owner, name, l) }
+		d.mounts.failed(name, nil) // of an earlier start
 		s.Mounts = func(l net.Listener) { d.serveMounts(owner, name, l) }
 		s.OnReady = func() {
 			d.liveReady(name)
@@ -276,7 +277,7 @@ func (d *Daemon) wait(ctx context.Context, caller string, p api.WaitParams, repo
 			}
 			return api.VMInfo{}, fmt.Errorf("the Guest Service of VM %s did not answer within %s", r.Name, timeout)
 		}
-		d.waitMounts(ctx, r)
+		d.waitMounts(ctx, r, r.Shares...)
 		return d.reload(r), nil
 	}
 	if err := d.waitRunning(ctx, r, timeout); err != nil {

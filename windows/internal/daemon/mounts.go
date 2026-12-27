@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
@@ -188,10 +189,14 @@ func (d *Daemon) applyMounts(ctx context.Context, r store.Record) error {
 		return nil
 	}
 	if err != nil {
+		// Without the guest's own answer the next session settles it.
+		_, answered := errors.AsType[*proto.Error](err)
 		err = tooOld(r, "mounted shares", err)
 		res.Problems = map[string]string{}
 		for _, s := range list {
-			res.Problems[s.Name] = err.Error()
+			if answered {
+				res.Problems[s.Name] = err.Error()
+			}
 		}
 		d.mounts.failed(r.Name, res.Problems)
 		return fmt.Errorf("cannot mount shares: %w", err)
@@ -227,14 +232,14 @@ func (d *Daemon) shareInfo(r store.Record, s share.Share) api.ShareInfo {
 	return info
 }
 
-// waitMounts waits a moment for shares that mount when the Guest Service
-// answers, so that what runs next in the guest finds them.
-func (d *Daemon) waitMounts(ctx context.Context, r store.Record) {
+// waitMounts waits a moment for those of r's shares that the guest is about
+// to mount, so that what runs next in the guest finds them.
+func (d *Daemon) waitMounts(ctx context.Context, r store.Record, shares ...share.Share) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for {
 		waiting := false
-		for _, s := range r.Shares {
+		for _, s := range shares {
 			waiting = waiting || d.shareInfo(r, s).MountState == api.Mounting
 		}
 		if !waiting {
