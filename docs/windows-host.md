@@ -12,6 +12,7 @@ Guest Service protocol, for the features it has:
   for any public host); for coding-agent harnesses, model-API keys kept on the host and a template that
   `glov vm reset` returns each task to.
 - `glov claude`, `codex` and `agy` on a project, which reaches its VM [through git](isolated-harness-vms.md#on-a-windows-host).
+- `glov peer allow` lets an isolated VM [build and test in a Windows VM](peer-vms.md) of yours.
 - `glov snapshot list|create|revert|delete`: named snapshots of a stopped VM's disk, with its egress settings.
 - `glov vm screenshot` of a Windows VM, and the MCP tools that click, type and scroll in it
   ([Screen and input](#screen-and-input)).

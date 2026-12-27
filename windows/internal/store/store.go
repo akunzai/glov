@@ -57,6 +57,9 @@ type Record struct {
 	// Egress is an isolated VM's egress policy, re-read for every
 	// connection; nil allows nothing.
 	Egress *Egress `json:"egress,omitempty"`
+	// Peers are the Windows VMs an isolated VM may use (glov peer), read again
+	// for every use.
+	Peers []Peer `json:"peers,omitempty"`
 	// Harnesses are the harness profiles it was created with, as on macOS.
 	Harnesses []string `json:"harnesses,omitempty"`
 	// Template is set once glov vm harness install froze the VM's disk: glov
@@ -75,6 +78,13 @@ type Record struct {
 	// Project is set on the VM of a project (glov claude): its work lives
 	// on its disk, so it is never frozen or reset.
 	Project *api.Project `json:"project,omitempty"`
+}
+
+// Peer is a grant for another VM: its name and, so that a later VM of that
+// name is not meant, its Record.ID.
+type Peer struct {
+	VM   string `json:"vm"`
+	UUID string `json:"uuid"`
 }
 
 // Install is an unfinished Windows install, which is never resumed.
@@ -203,7 +213,16 @@ func (s Store) Load(owner, name string) (Record, error) {
 }
 
 func (s Store) read(name string) (Record, error) {
-	data, err := os.ReadFile(filepath.Join(s.Dir(name), "vm.json"))
+	path := filepath.Join(s.Dir(name), "vm.json")
+	data, err := os.ReadFile(path)
+	// On Windows a read fails while write renames the file.
+	for range readTries - 1 {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return Record{}, err
 	}
@@ -289,5 +308,9 @@ func (s Store) write(r Record) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// renameTries bounds write's rename attempts, 10 ms apart.
-const renameTries = 100
+// renameTries bounds write's rename attempts, and readTries read's, 10 ms
+// apart.
+const (
+	renameTries = 100
+	readTries   = 10
+)

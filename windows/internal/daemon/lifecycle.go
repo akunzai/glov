@@ -40,6 +40,10 @@ type Runner interface {
 	ExecStart(ctx context.Context, id string, p vmrun.ExecParams) (string, error)
 	ExecRead(id, job string, cursor, max int) (vmrun.Read, error)
 	ExecKill(ctx context.Context, id, job string) error
+	// ExecSpool is ExecStart with all output kept in spool; ExecEnd stops the
+	// job if it still runs, and forgets it.
+	ExecSpool(ctx context.Context, id string, p vmrun.ExecParams, spool vmrun.Spool) (string, error)
+	ExecEnd(ctx context.Context, id, job string) error
 	GuestCall(ctx context.Context, id, method string, params, result any) error
 	// DialSSH connects to the guest's sshd through its SSH relay.
 	DialSSH(ctx context.Context, id string) (io.ReadWriteCloser, error)
@@ -71,6 +75,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 	s.OnNotify = func(method string, params jsontext.Value) { d.guestNotify(name, method, params) }
 	if r.Isolated {
 		s.Egress = d.proxy(r)
+		s.Peers = func(l net.Listener) { d.servePeers(owner, name, l) }
 		s.OnReady = func() {
 			d.liveReady(name)
 			d.syncSecrets(owner, name)
@@ -91,6 +96,7 @@ func (d *Daemon) spec(r store.Record) vmrun.Spec {
 
 // Adopt tracks the owner's VMs that kept running while glovd was down.
 func (d *Daemon) Adopt() {
+	d.cleanPeerOutput()
 	records, err := d.Store.Records()
 	if err != nil {
 		slog.Warn("listing VMs", "err", err)

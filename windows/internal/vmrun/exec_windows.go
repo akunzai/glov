@@ -12,6 +12,7 @@ import (
 	"github.com/Microsoft/go-winio/pkg/guid"
 	"golang.org/x/sys/windows"
 
+	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/broker"
 	"github.com/akunzai/glov/windows/internal/guest"
 	"github.com/akunzai/glov/windows/internal/rpc"
@@ -39,6 +40,23 @@ func (m *Manager) jobsOf(id string) (*jobs, error) {
 
 // ExecStart starts p in the VM's guest and returns the job's ID.
 func (m *Manager) ExecStart(ctx context.Context, id string, p ExecParams) (string, error) {
+	return m.execStart(ctx, id, p, nil)
+}
+
+// ExecSpool is ExecStart with all output kept in spool, which ExecEnd closes;
+// on an error the caller does.
+func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool Spool) (string, error) {
+	// A command that wrote too much is stopped at once, however slowly its
+	// output is read.
+	spool.full = func(job string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		m.ExecKill(ctx, id, job) // ExecEnd tries again
+	}
+	return m.execStart(ctx, id, p, &spool)
+}
+
+func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool *Spool) (string, error) {
 	c, bootID, err := m.guest(id)
 	if err != nil {
 		return "", err
@@ -47,13 +65,41 @@ func (m *Manager) ExecStart(ctx context.Context, id string, p ExecParams) (strin
 	if err != nil {
 		return "", err
 	}
+	defer j.begin()()
 	var res struct {
 		PID int `json:"pid"`
 	}
 	if err := c.Call(ctx, "exec.start", p, &res); err != nil {
 		return "", err
 	}
-	return j.started(res.PID, bootID), nil
+	return j.started(res.PID, bootID, spool), nil
+}
+
+// ExecEnd ends a job of ExecSpool if it still runs, and forgets it. While the
+// Guest Service does not answer it waits for it, until ctx ends.
+func (m *Manager) ExecEnd(ctx context.Context, id, job string) error {
+	j, err := m.jobsOf(id)
+	if err != nil {
+		return err
+	}
+	defer j.end(job)
+	for {
+		if _, err := j.pid(job); err != nil {
+			return nil // it has ended
+		}
+		err := m.ExecKill(ctx, id, job)
+		if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Code == proto.CodeNotFound {
+			j.forget(job)
+			return nil
+		} else if ok || err == nil || errors.Is(err, ErrNotRunning) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(redialWait):
+		}
+	}
 }
 
 // ExecRead returns a job's output from cursor on, at most max bytes.

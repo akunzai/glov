@@ -1,11 +1,11 @@
 # Let an isolated VM use a Windows VM
 
-A coding agent in an isolated Linux VM on a Mac can build and test on a Windows VM of the same Mac, such as a .NET
+A coding agent in an isolated Linux VM can build and test on a Windows VM of the same Mac or Windows PC, such as a .NET
 Framework project: it copies its working tree there, runs commands, sees their output live, and copies results back.
 Nothing is possible until you allow that one pair of VMs.
 
 ```sh
-# on the Mac, by you
+# on the host (the Mac or the Windows PC), by you
 glov peer allow <isolated vm> win-test
 
 # in the isolated VM, by the agent or you, in the project's git repository
@@ -23,7 +23,8 @@ Allow a Windows VM you **keep for tests**, not one you work in. Every program in
 on the Windows VM as its signed-in user, and so reaches, whatever its own egress allowlist says:
 
 - the network of the Windows VM: the internet, and services on your Mac at `10.0.2.2`, those listening on `127.0.0.1`
-  included ([networking.md](networking.md));
+  included ([networking.md](networking.md)); on a Windows PC, the PC's LAN and VPN and the services on it that Windows
+  Firewall lets in ([networking.md](networking.md#windows-vms-on-a-windows-host));
 - everything stored or signed in on the Windows VM.
 
 Commands never run as SYSTEM, but that is no security boundary: glov's own `glov` user is an administrator of the Windows
@@ -54,11 +55,11 @@ What was synced stays in `C:\glov-peer` on the Windows VM. `glov peer list` show
 - `<project>` is the name of the repository's folder; `--project <name>` picks another. One sync or copy of a project runs at a time.
 
 `glov-peer` comes with the Guest Service. In a VM made by an older glov, and to `cp` from an older Windows VM, run
-`glov vm guest update <vm>` on the Mac once.
+`glov vm guest update <vm>` on the host once.
 
 ## The log
 
 `glov peer log <isolated vm>` (`--follow`) prints what was done or refused: time, both VMs, action, project, exit code,
-bytes, duration and the command, never its output. It is kept on the Mac, in `<vm>/peer.log`, where no guest can read
+bytes, duration and the command, never its output. It is kept on the host, in `<vm>/peer.log`, where no guest can read
 it; the oldest actions go once it holds 16 MiB, so a VM that means to
 can push them out by doing much more. A command line may hold a secret, so read it before you share it.

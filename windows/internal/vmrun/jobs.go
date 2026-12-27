@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"time"
 )
@@ -25,6 +27,10 @@ const (
 	pendingPIDs   = 16
 	pendingWindow = 64 << 10
 	pendingTTL    = 10 * time.Second
+	// startingWindow is pendingWindow while an exec.start waits for its
+	// answer: the output right behind that answer may be read before the job
+	// is registered, and must not lose its beginning.
+	startingWindow = 4 << 20
 )
 
 // ErrNoJob is returned for an unknown or already collected job.
@@ -39,6 +45,19 @@ type Read struct {
 	Code    *int
 	Lost    bool
 	Dropped bool
+	// Overflow: a spooled job wrote more than its Spool takes, and the rest
+	// was dropped.
+	Overflow bool
+}
+
+// Spool is a file that keeps all of a job's output, for a reader that must
+// miss nothing and may be slow; the job's reader closes it with ExecEnd.
+type Spool struct {
+	File *os.File
+	// Max is the most bytes it takes.
+	Max int
+	// full, if set, is called once with the job's ID when it would take more.
+	full func(job string)
 }
 
 // job is a guest process started through exec.start, with its output.
@@ -52,6 +71,33 @@ type job struct {
 	code    *int
 	lost    bool
 	changed time.Time
+	// spool, if set, takes the output in place of buf: size bytes so far.
+	spool    *Spool
+	size     int
+	overflow bool
+	// dropped: something of a spooled job's output is missing.
+	dropped bool
+	// ended: ExecEnd was called, so what the job still writes goes nowhere.
+	ended bool
+}
+
+// write keeps data in the job's spool.
+func (jb *job) write(data []byte) {
+	if jb.overflow || jb.dropped {
+		return
+	}
+	if jb.size+len(data) > jb.spool.Max {
+		jb.overflow = true
+		if jb.spool.full != nil {
+			go jb.spool.full(jb.id) // it takes j.mu
+		}
+		return
+	}
+	if _, err := jb.spool.File.WriteAt(data, int64(jb.size)); err != nil {
+		jb.dropped = true
+		return
+	}
+	jb.size += len(data)
 }
 
 // jobs tracks one VM's jobs: by ID for glov, and by PID for the Guest
@@ -61,6 +107,8 @@ type jobs struct {
 	byID    map[string]*job
 	byPID   map[int]*job // registered jobs still running
 	pending map[int]*job // notifications ahead of exec.start's answer
+	// starting counts the exec.start calls that wait for an answer.
+	starting int
 }
 
 func newJobs() *jobs {
@@ -99,8 +147,21 @@ func (j *jobs) forPID(pid int) *job {
 	return jb
 }
 
-// started registers the job exec.start answered with pid, on bootID.
-func (j *jobs) started(pid int, bootID string) string {
+// begin counts an exec.start call until its answer, or its failure, is
+// passed on; call the result then.
+func (j *jobs) begin() (done func()) {
+	add := func(n int) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.starting += n
+	}
+	add(1)
+	return func() { add(-1) }
+}
+
+// started registers the job exec.start answered with pid, on bootID; spool,
+// if not nil, takes its output.
+func (j *jobs) started(pid int, bootID string, spool *Spool) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.prune()
@@ -114,6 +175,11 @@ func (j *jobs) started(pid int, bootID string) string {
 	rand.Read(b)
 	jb.id, jb.bootID, jb.changed = hex.EncodeToString(b), bootID, time.Now()
 	j.byID[jb.id] = jb
+	if spool != nil {
+		early := jb.buf
+		jb.spool, jb.dropped, jb.buf = spool, jb.base > 0, nil
+		jb.write(early)
+	}
 	if !jb.exited {
 		j.byPID[pid] = jb
 	}
@@ -124,12 +190,19 @@ func (j *jobs) output(pid int, data []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	jb := j.forPID(pid)
-	if jb == nil {
+	if jb == nil || jb.ended {
+		return
+	}
+	if jb.spool != nil {
+		jb.write(data)
 		return
 	}
 	window := OutputWindow
 	if jb.id == "" {
 		window = pendingWindow
+		if j.starting > 0 {
+			window = startingWindow
+		}
 	}
 	jb.buf = append(jb.buf, data...)
 	if over := len(jb.buf) - window; over > 0 {
@@ -169,7 +242,8 @@ func (j *jobs) rebooted(bootID string) {
 func (j *jobs) stopped() { j.rebooted("\x00") }
 
 // read returns output from cursor on, at most max bytes. A read that finds
-// the job ended and nothing more to say collects it.
+// the job ended and nothing more to say collects it, unless it is spooled:
+// end does that.
 func (j *jobs) read(id string, cursor, max int) (Read, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -178,6 +252,15 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 		return Read{}, ErrNoJob
 	}
 	r := Read{Exited: jb.exited, Code: jb.code, Lost: jb.lost}
+	if jb.spool != nil {
+		cursor = min(cursor, jb.size)
+		r.Data = make([]byte, min(max, jb.size-cursor))
+		if _, err := jb.spool.File.ReadAt(r.Data, int64(cursor)); err != nil && len(r.Data) > 0 {
+			return Read{}, fmt.Errorf("reading the kept output: %w", err)
+		}
+		r.Cursor, r.Overflow, r.Dropped = cursor+len(r.Data), jb.overflow, jb.dropped
+		return r, nil
+	}
 	if cursor < jb.base {
 		cursor, r.Dropped = jb.base, true
 	}
@@ -189,6 +272,33 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 		delete(j.byID, id)
 	}
 	return r, nil
+}
+
+// end forgets the job id and closes its spool. While the guest has not
+// reported its exit it still counts as running, and what it writes is dropped.
+func (j *jobs) end(id string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	jb, ok := j.byID[id]
+	if !ok {
+		return
+	}
+	delete(j.byID, id)
+	jb.ended, jb.buf = true, nil
+	if jb.spool != nil {
+		jb.spool.File.Close()
+		jb.spool = nil
+	}
+}
+
+// forget drops the job of a PID the guest does not know: its Guest Service was
+// restarted, and never reports the exit.
+func (j *jobs) forget(id string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if jb, ok := j.byID[id]; ok && j.byPID[jb.pid] == jb {
+		delete(j.byPID, jb.pid)
+	}
 }
 
 // pid is the running job id's guest PID.
@@ -208,7 +318,7 @@ func (j *jobs) pid(id string) (int, error) {
 // prune drops finished jobs nobody collected; j.mu is held.
 func (j *jobs) prune() {
 	for id, jb := range j.byID {
-		if (jb.exited || jb.lost) && time.Since(jb.changed) > jobRetention {
+		if jb.spool == nil && (jb.exited || jb.lost) && time.Since(jb.changed) > jobRetention {
 			delete(j.byID, id)
 		}
 	}

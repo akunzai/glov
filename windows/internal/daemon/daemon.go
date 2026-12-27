@@ -23,7 +23,9 @@ import (
 	"github.com/akunzai/glov/windows/internal/display"
 	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/harness"
+	"github.com/akunzai/glov/windows/internal/peer"
 	"github.com/akunzai/glov/windows/internal/provision"
+	"github.com/akunzai/glov/windows/internal/recordlog"
 	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/vmname"
@@ -100,6 +102,8 @@ type Daemon struct {
 	modeSyncs   sync.Map // VM name -> *sync.Mutex, see syncHarnessMode
 
 	displays display.Displays // the VMs' screens, see onDisplay
+
+	peers peerRelay // what isolated VMs do on others
 
 	// PruneImages removes the cached base images inUse rejects, except the
 	// newest of each distro; nil prunes nothing. busy means a Prepare holds
@@ -204,6 +208,19 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 	})
 	s.Handle(api.MethodEgressLog, func(p api.EgressLogParams) (egress.Page, error) {
 		return d.egressLog(caller, p)
+	})
+	s.Handle(api.MethodPeerList, func(p api.PeerParams) (api.Peers, error) {
+		return d.peerList(caller, p)
+	})
+	s.Handle(api.MethodPeerAllow, func(p api.PeerParams) (api.Peers, error) {
+		return d.peerAllow(caller, p)
+	})
+	// Async: it waits for the commands it stops.
+	s.HandleAsync(api.MethodPeerRemove, func(p api.PeerParams) (api.Peers, error) {
+		return d.peerRemove(caller, p)
+	})
+	s.Handle(api.MethodPeerLog, func(p api.PeerLogParams) (recordlog.Page[peer.Record], error) {
+		return d.peerLog(caller, p)
 	})
 	s.Handle(api.MethodVMReset, func(p api.VMParams) (api.VMInfo, error) {
 		return d.reset(caller, p)

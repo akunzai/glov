@@ -7,6 +7,7 @@ import (
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/egress"
+	"github.com/akunzai/glov/windows/internal/recordlog"
 )
 
 // runEgress runs glov egress list, allow, remove, mcp and log.
@@ -40,22 +41,33 @@ func runEgress(ctx context.Context, c caller, cmd command) error {
 // printEgressLog prints the VM's egress records, and with --follow the new
 // ones every second until Ctrl+C.
 func printEgressLog(ctx context.Context, c caller, cmd command) error {
-	p := api.EgressLogParams{VM: cmd.vm, Denied: cmd.denied, Limit: cmd.lines}
-	for {
+	return followLog(ctx, cmd.watch, func(cursor string) (recordlog.Page[egress.Record], error) {
+		p := api.EgressLogParams{VM: cmd.vm, Denied: cmd.denied, Cursor: cursor, Limit: cmd.lines}
 		var page egress.Page
-		if err := call(ctx, c, api.MethodEgressLog, p, &page); err != nil {
-			if cmd.watch && ctx.Err() != nil {
+		err := call(ctx, c, api.MethodEgressLog, p, &page)
+		return page, err
+	}, describeEgress)
+}
+
+// followLog prints the records read finds, and with watch the new ones after
+// them every second until Ctrl+C.
+func followLog[R any](ctx context.Context, watch bool, read func(cursor string) (recordlog.Page[R], error), describe func(R) string) error {
+	cursor := ""
+	for {
+		page, err := read(cursor)
+		if err != nil {
+			if watch && ctx.Err() != nil {
 				return nil
 			}
 			return err
 		}
 		for _, r := range page.Records {
-			fmt.Println(describeEgress(r))
+			fmt.Println(describe(r))
 		}
-		if !cmd.watch {
+		if !watch {
 			return nil
 		}
-		p.Cursor, p.Limit = page.Cursor, 0
+		cursor = page.Cursor
 		select {
 		case <-ctx.Done():
 			return nil

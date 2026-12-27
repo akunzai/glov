@@ -129,6 +129,7 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 	if err := removeDir(d.Store, r.Name); err != nil {
 		return err
 	}
+	d.dropPeersOf(r)
 	d.secretSyncs.Delete(r.Name)
 	d.trustSyncs.Delete(r.Name)
 	slog.Info("VM deleted", "vm", r.Name)

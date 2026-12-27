@@ -184,7 +184,7 @@ func (d *Daemon) busy(r store.Record) []string {
 		}
 	}
 	d.syncMu.Unlock()
-	return busy
+	return append(busy, d.peers.busy(r.Name)...)
 }
 
 func count(n int, what string) string {
@@ -229,6 +229,8 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if have == want {
 		return api.GuestUpdated{From: from, To: from}, nil
 	}
+	// Before looking for work: nothing may start on it after that.
+	defer d.peers.refuseWork(r.Name)()
 	if busy := d.busy(r); len(busy) > 0 && !p.Force {
 		return api.GuestUpdated{}, proto.Errorf(proto.CodeInvalidParams,
 			"VM %s is busy (%s), which restarting the Guest Service cuts off: wait for it, or glov vm guest update %s --force",
