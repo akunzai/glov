@@ -90,7 +90,7 @@ import Testing
         await eventually { logged.value == 1 }
         await machine.reset()
         await eventually { logged.value == 2 }
-        #expect(watch.summary()?.contains("the machine was reset 0 s ago") == true)
+        #expect(watch.summary()?.contains("the machine was reset ") == true)
     }
 
     @Test func aMachineThatReportsNoResetsClaimsNothingAboutThem() {

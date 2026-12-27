@@ -62,9 +62,11 @@ private struct Fixture {
         let fd = try await Blocking.run { [path = f.home.socketPath] in try UnixSocket.connect(path: path) }
         defer { close(fd) }
         var lines = UnixSocket.lines(fd: fd).makeAsyncIterator()
-        _ = await Blocking.run { UnixSocket.write(fd: fd, Data("not json\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"vm.list\"}\n".utf8)) }
+        // One at a time: requests are handled concurrently, so two sent together may be answered in either order.
+        _ = await Blocking.run { UnixSocket.write(fd: fd, Data("not json\n".utf8)) }
         let first = try JSONDecoder().decode(RPCResponse.self, from: try #require(await lines.next()))
         #expect(first.error?.code == RPCError.parseError && first.id == .null)
+        _ = await Blocking.run { UnixSocket.write(fd: fd, Data("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"vm.list\"}\n".utf8)) }
         let second = try JSONDecoder().decode(RPCResponse.self, from: try #require(await lines.next()))
         #expect(second.id == 7 && second.error == nil)
     }
