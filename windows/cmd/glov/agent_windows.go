@@ -109,7 +109,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	} else if code, _, err := guestRun(ctx, c, vm, []string{"test", "-x", "/usr/local/bin/" + prof.Command}); err != nil {
 		return err
 	} else if code != 0 {
-		if err := runHarnessInstall(ctx, c, vm, nil, false); err != nil {
+		if err := runHarnessInstall(ctx, c, vm, nil, nil, false); err != nil {
 			return err
 		}
 	}

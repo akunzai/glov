@@ -19,9 +19,10 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto", from: "5.1.0"),
     ],
     targets: [
-        // Harness profiles (glov vm create --harness) are data files compiled into the binary (.embedInCode).
+        // Harness profiles (glov vm create --harness) and guest tool scripts are data files compiled into the binary (.embedInCode).
         .target(name: "GlovCore", resources: [
             .embedInCode("Harnesses/antigravity.json"), .embedInCode("Harnesses/claude.json"), .embedInCode("Harnesses/codex.json"),
+            .embedInCode("GuestTools/base.sh"), .embedInCode("GuestTools/docker.sh"),
         ]),
         // JSON-RPC types, the VM directory layout and the socket client, shared by the daemon and the CLI.
         // The egress CA (EgressCA) lives here because `glov vm create` writes its certificate into the seed.

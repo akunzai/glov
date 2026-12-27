@@ -10,7 +10,7 @@ struct HarnessCommand: AsyncParsableCommand {
 
     struct Install: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Install the VM's harnesses under their install allowlist, then take that allowlist away again.",
+            abstract: "Install the VM's harnesses, gh, glab and mise under their install allowlist, then take that allowlist away again.",
             discussion: """
                 The VM must be running with its Guest Service ready; the install waits up to 2 minutes for the console sign-in, which \
                 follows a few seconds later. The hosts the harnesses install from are allowed for the \
@@ -19,6 +19,10 @@ struct HarnessCommand: AsyncParsableCommand {
                 only killing it outright (SIGKILL) leaves the install hosts, which glov egress list shows. Then take the template snapshot (glov snapshot create <vm> ready) and \
                 start each task from it (glov snapshot revert <vm> ready), which also restores the allowlist of the snapshot.
 
+                After the harnesses it installs gh, glab and mise, where they are missing. --with docker adds Docker with Compose, which \
+                pulls images and runs containers through the VM's egress proxy; allow the registries you use, such as \
+                registry-1.docker.io, auth.docker.io and production.cloudfront.docker.com for Docker Hub.
+
                 Then it copies your own harness config from this Mac into the guest user's home (instructions, rules, skills, \
                 agents and commands; never settings, hooks or credentials), following symbolic links, and replacing an earlier \
                 copy. It is a one-way copy: nothing is written back. --no-host-config copies none of it.
@@ -26,6 +30,7 @@ struct HarnessCommand: AsyncParsableCommand {
         @Argument(help: "VM name or unique prefix.") var vm: String
         @Flag(name: .customLong("no-host-config"), help: "Do not copy your harness config from this Mac into the VM.") var noHostConfig = false
         @Option(name: .customLong("harness"), help: "Install only this one of the VM's harnesses. Repeatable.") var only: [String] = []
+        @Option(name: .customLong("with"), help: "Also install this tool: docker. Repeatable.") var with: [String] = []
         static let signInTimeout: Duration = .seconds(120)
 
         func run() async throws {
@@ -40,6 +45,7 @@ struct HarnessCommand: AsyncParsableCommand {
                 if let other = only.first(where: { !names.contains($0) }) {
                     throw Failure("VM \(name) has no harness \(other) (it has \(names.joined(separator: ", "))); glov vm harness add \(name) \(other) adds it")
                 }
+                let tools = try GuestTools.selection(with: with)
                 let profiles = try names.filter { only.isEmpty || only.contains($0) }.map { try HarnessProfile.named($0) }
 
                 let client = daemonClient()
@@ -54,7 +60,7 @@ struct HarnessCommand: AsyncParsableCommand {
                 }
                 let before = try await client.call(Method.egressList, Params.Egress(vm: name), as: Results.Egress.self).allow
                 var hosts: [String] = []
-                for host in profiles.flatMap(\.install) where !before.contains(host) && !hosts.contains(host) { hosts.append(host) }
+                for host in profiles.flatMap(\.install) + tools.flatMap(\.hosts) where !before.contains(host) && !hosts.contains(host) { hosts.append(host) }
                 let added = hosts
                 // Ctrl-C, a closed terminal or a reader that goes away must not leave the install hosts allowed.
                 let interrupted = OnInterrupt {
@@ -69,21 +75,10 @@ struct HarnessCommand: AsyncParsableCommand {
                 var failure: (any Error)?
                 do {
                     for p in profiles {
-                        say("installing \(p.title) (its download can take a few minutes)")
-                        // Some installers print nothing while they download; say the install still runs.
-                        let started = ContinuousClock.now
-                        let ticker = Task {
-                            while true {
-                                try await Task.sleep(for: .seconds(30))
-                                let seconds = Int((ContinuousClock.now - started).components.seconds)
-                                say("still installing \(p.title) (\(seconds / 60)m \(String(format: "%02d", seconds % 60))s)")
-                            }
-                        }
-                        let code: Int
-                        do { code = try await runAsUser(client, name, ["/bin/sh", "-c", p.installScript]); ticker.cancel() } catch { ticker.cancel(); throw error }
-                        guard code == 0 else { throw Failure("installing \(p.name) failed with exit code \(code)") }
+                        try await install(client, name, title: p.title, script: p.installScript)
                         guard try await runAsUser(client, name, [p.command, "--version"]) == 0 else { throw Failure("\(p.command) --version failed after the install") }
                     }
+                    for t in tools { try await install(client, name, title: t.title, script: t.script) }
                 } catch { failure = error }
                 if !added.isEmpty {
                     do {
@@ -119,6 +114,23 @@ struct HarnessCommand: AsyncParsableCommand {
                     say("next: glov snapshot create \(name) ready; start each task with glov snapshot revert \(name) ready")
                 }
             }
+        }
+
+        /// Runs an install script as the guest user, saying every 30 s that it still runs: some installers print
+        /// nothing while they download.
+        private func install(_ client: DaemonClient, _ vm: String, title: String, script: String) async throws {
+            say("installing \(title) (its download can take a few minutes)")
+            let started = ContinuousClock.now
+            let ticker = Task {
+                while true {
+                    try await Task.sleep(for: .seconds(30))
+                    let seconds = Int((ContinuousClock.now - started).components.seconds)
+                    say("still installing \(title) (\(seconds / 60)m \(String(format: "%02d", seconds % 60))s)")
+                }
+            }
+            defer { ticker.cancel() }
+            let code = try await runAsUser(client, vm, ["/bin/sh", "-c", script])
+            guard code == 0 else { throw Failure("installing \(title) failed with exit code \(code)") }
         }
 
         /// Copies the profiles' `hostConfig` from this Mac's home into the guest's, through a staging copy in the glov

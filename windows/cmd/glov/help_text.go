@@ -246,10 +246,13 @@ target, bytes in and out, reason), the last 100 or N;
 (off, the default); glov mcp has no tool for this`},
 	}},
 	{path: "vm harness install", summary: "Install the VM's harnesses", forms: []helpForm{
-		{"vm harness install <vm> [--harness NAME]... [--no-host-config]", `Install the VM's harnesses (or only the --harness
+		{"vm harness install <vm> [--harness NAME]... [--with docker]... [--no-host-config]", `Install the VM's harnesses (or only the --harness
 ones) as the guest user, with the hosts they install
 from allowed for the install only; the allowlist ends
-as it was, Ctrl+C included. Then it copies your
+as it was, Ctrl+C included. It also installs gh, glab
+and mise where missing, and with --with docker Docker
+and Compose, which reach only the hosts the VM allows
+(allow the image registries you use). Then it copies your
 harness config from your user profile into the guest
 (instructions, rules, skills, agents and commands;
 never settings, hooks or credentials; one way, links

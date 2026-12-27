@@ -410,7 +410,7 @@ Service session and after each grant, revoke or secret change, writing only file
   `Authorization: Bearer`, which GitLab takes for an OAuth or personal access token, and a far-future
   `oauth2_expiry_date` that glab requires; `check_update` and `telemetry`
   off), 0600, with the placeholder as the token. Replaced whole; removed once no git secret of the forge is granted.
-  gh and glab are not installed by glov.
+  `glov vm harness install` installs gh and glab ([tools](#tools-in-a-harness-vm)).
 - A git secret's hosts name its git hosts: GitHub's `api.github.com` and `uploads.github.com` fold into `github.com`;
   wildcards, IP addresses and ports other than 443 name none. The VM's allowlist must also allow them: `glov secret
   grant` asks whether to allow the secret's hosts the VM lacks (default no), and without a terminal prints the `glov
@@ -561,6 +561,37 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
   - Whatever is copied, a hostile guest can read and send out through the allowlist: keep secrets out of these files.
 - `notes` record what the harness still tries that is denied, and what it cannot turn off. Each profile names the
   harness version it was last verified against and the vendor docs it relies on; re-verify on a new release.
+
+### Tools in a harness VM
+
+`glov vm harness install` (and so the first `glov claude`, `codex` or `agy`) also installs, where missing:
+
+- `gh` and `glab`, from the distribution, signed in by the VM's git secrets.
+- `mise`, its latest GitHub release checked against the release's `SHASUMS256.txt`. `/etc/mise/config.toml` (kept when
+  it exists) turns off `github.gh_cli_tokens`: mise would send gh's token with its own downloads, and the proxy refuses
+  a signed-in request to a repository the VM was not given. What mise installs still needs its hosts allowed.
+
+`--with docker` adds Docker Engine, its client, Buildx and Compose (`docker compose`) from the distribution: about 470 MB
+of disk on Ubuntu and 370 MB on Debian, and up to 175 MB of memory while idle. A VM that got Docker without Compose gets
+it by running this again:
+
+```sh
+glov vm harness install <vm> --with docker     # also on a VM that is set up already
+glov egress allow <vm> registry-1.docker.io auth.docker.io production.cloudfront.docker.com     # Docker Hub
+```
+
+- `dockerd` pulls through the guest's proxy (a systemd drop-in). Containers and builds get `http://172.17.0.1:3128`
+  from `~/.docker/config.json`, where `glov-docker-proxy.service` relays to the same proxy. So the VM's allowlist holds
+  for them too, and a program that ignores the proxy variables gets nowhere.
+- A container gets the proxy variables, so HTTP to another container by name (`http://web` between Compose services)
+  goes to the proxy too and is answered 403. List the names in the calling service's `environment`, as both `NO_PROXY`
+  and `no_proxy`: `localhost,127.0.0.1,web`. Other TCP between containers (a database, say) is not affected.
+- A container has its own trust store. A host that a granted secret is bound to is answered with the egress CA's
+  certificate, which a container does not trust; mount the guest's `/etc/ssl/certs/ca-certificates.crt` into it if it
+  must reach such a host.
+- The guest user is in the `docker` group, which amounts to root in the guest. It has `sudo` without a password anyway.
+
+The hosts these come from are allowed only for the install, like the harnesses' own.
 
 ### Harness template and tasks
 

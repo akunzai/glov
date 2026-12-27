@@ -55,7 +55,7 @@ func describeHarnesses(ctx context.Context, c caller, vm string, names []string)
 // the template glov vm reset returns to; a VM frozen before is reset
 // first, so the template takes only the install. A project's VM is
 // installed where it runs instead, and keeps running.
-func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, noHostConfig bool) error {
+func runHarnessInstall(ctx context.Context, c caller, vm string, only, with []string, noHostConfig bool) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var info api.VMInfo
@@ -85,6 +85,10 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, 
 	if err != nil {
 		return err
 	}
+	tools, err := harness.SelectTools(with)
+	if err != nil {
+		return err
+	}
 	var shares []api.ShareInfo
 	if err := call(ctx, c, api.MethodShareList, api.VMParams{VM: name}, &shares); err != nil {
 		return err
@@ -110,7 +114,7 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, 
 		return err
 	}
 	if project {
-		return installCore(ctx, c, name, profiles, shares, noHostConfig)
+		return installCore(ctx, c, name, profiles, tools, shares, noHostConfig)
 	}
 	// The VM is frozen at the end, and a later glov vm guest update lasts
 	// only until the next glov vm reset: freeze this glovd's build.
@@ -124,7 +128,7 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, 
 		}
 		fmt.Printf("%s: Guest Service updated from %s to %s\n", name, res.From, res.To)
 	}
-	if err := installCore(ctx, c, name, profiles, shares, noHostConfig); err != nil {
+	if err := installCore(ctx, c, name, profiles, tools, shares, noHostConfig); err != nil {
 		return err
 	}
 	if err := call(ctx, c, api.MethodVMStop, api.StopParams{VM: name}, nil); err != nil {
@@ -142,14 +146,14 @@ func runHarnessInstall(ctx context.Context, c caller, vm string, only []string, 
 	return nil
 }
 
-// installCore installs profiles in the running VM under their install
+// installCore installs profiles, then tools, in the running VM under their install
 // allowlist and takes the added hosts away again, whatever happens: an
 // error, Ctrl+C or a closed console window (SIGTERM). Only killing glov
 // outright leaves them, which glov egress list shows. Then it copies the
 // owner's harness config into the guest (unless noHostConfig) and links
 // the conversation records to the harness-sessions share, if the VM has
 // it.
-func installCore(ctx context.Context, c caller, name string, profiles []harness.Profile, shares []api.ShareInfo, noHostConfig bool) error {
+func installCore(ctx context.Context, c caller, name string, profiles []harness.Profile, tools []harness.Tools, shares []api.ShareInfo, noHostConfig bool) error {
 	// The install runs as the user the VM signs in on tty1 a few seconds
 	// after the Guest Service is ready; wait for it before allowing hosts.
 	if err := waitForUser(ctx, c, name); err != nil {
@@ -159,12 +163,16 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 	if err := call(ctx, c, api.MethodEgressList, api.EgressParams{VM: name}, &before); err != nil {
 		return err
 	}
-	var added []string
+	var hosts, added []string
 	for _, p := range profiles {
-		for _, h := range p.Install {
-			if !contains(before.Allow, h) && !contains(added, h) {
-				added = append(added, h)
-			}
+		hosts = append(hosts, p.Install...)
+	}
+	for _, t := range tools {
+		hosts = append(hosts, t.Hosts...)
+	}
+	for _, h := range hosts {
+		if !contains(before.Allow, h) && !contains(added, h) {
+			added = append(added, h)
 		}
 	}
 	if len(added) > 0 {
@@ -175,6 +183,9 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 		fmt.Printf("%s: allowed for the install: %s\n", name, strings.Join(added, ", "))
 	}
 	failure := installHarnesses(ctx, c, name, profiles)
+	if failure == nil {
+		failure = installTools(ctx, c, name, tools)
+	}
 	if len(added) > 0 {
 		// Not ctx: an interrupted install must still take the hosts away.
 		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -356,7 +367,11 @@ func runHarnessAdd(ctx context.Context, c caller, vm, name string, noHostConfig 
 	if err := call(ctx, c, api.MethodShareList, api.VMParams{VM: res.VM}, &shares); err != nil {
 		return err
 	}
-	return installCore(ctx, c, res.VM, []harness.Profile{prof}, shares, noHostConfig)
+	tools, err := harness.SelectTools(nil)
+	if err != nil {
+		return err
+	}
+	return installCore(ctx, c, res.VM, []harness.Profile{prof}, tools, shares, noHostConfig)
 }
 
 // taskWorkflow is what to do with a frozen harness VM, printed after the
@@ -383,6 +398,20 @@ func installHarnesses(ctx context.Context, c caller, vm string, profiles []harne
 		}
 		if code, err := runAsUser(ctx, c, vm, []string{p.Command, "--version"}, os.Stdout); err != nil || code != 0 {
 			return fmt.Errorf("%s --version failed after the install (exit code %d, %v)", p.Command, code, err)
+		}
+	}
+	return nil
+}
+
+func installTools(ctx context.Context, c caller, vm string, tools []harness.Tools) error {
+	for _, t := range tools {
+		fmt.Println("installing " + t.Title)
+		code, err := runAsUser(ctx, c, vm, []string{"/bin/sh", "-c", t.Script}, os.Stdout)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("installing %s failed with exit code %d", t.Title, code)
 		}
 	}
 	return nil
