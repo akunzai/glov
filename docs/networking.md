@@ -21,7 +21,8 @@ mode, `--private` entries, refused ranges and `egress.log` are the same.
 - `restrict` is enforced in the QEMU process on the Mac: routes, DNS servers and proxy settings changed in the guest
   open nothing. `10.0.2.2`, the DNS forwarder `10.0.2.3`, the LAN, the internet and
   IPv6 are all gone; QEMU itself still answers DHCP, ping and TFTP (which serves nothing) at its own addresses.
-- `hostfwd` still works, so SSH and forwarded ports do. A port you forward is a way in, and what connects to it can
+- `hostfwd` still works, so SSH and forwarded ports do. Without a gateway Windows would take the network for a public one,
+  whose firewall profile drops them, so glov sets the policy that treats unidentified networks as private. A port you forward is a way in, and what connects to it can
   carry data out.
 - During a Windows install the network is unrestricted. `glovd` then restarts the VM restricted, and only after that does it
   count as ready. Until then commands, file copies and input are refused, and a failed install stops the VM.

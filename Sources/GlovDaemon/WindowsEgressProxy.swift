@@ -24,7 +24,12 @@ enum WindowsEgressProxy {
     ///   user share the machine's, so SYSTEM and later users have it too.
     ///   Windows reads `DefaultConnectionSettings`; the named values are what other programs look at.
     /// - The variables, machine-wide: Git, curl, NuGet, Node and others. Windows finds them in any case.
+    ///
+    /// Also makes Windows take its network for a private one. A restricted network has no gateway, so Windows cannot identify
+    /// it and treats it as public, where its firewall drops the forwarded SSH port and others. The policy is "Unidentified
+    /// Networks: private" of the Network List Manager, whose key is the same on every Windows.
     static func script(on: Bool) -> String {
+        let unidentified = #"HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\CurrentVersion\NetworkList\Signatures\010103000F0000F0010000000F0000F0C967A3643C3AD745950DA7859209176EF5B87C875FA20DF21951640E807D7C24"#
         let policy = #"HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"#
         let settings = #"@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Internet Settings')"#
         var s = "$ErrorActionPreference = 'Stop'; $changed = $false; "
@@ -44,6 +49,9 @@ enum WindowsEgressProxy {
                 + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 1 'DWord'; Set-Value $p 'ProxyServer' $proxy 'String'; Set-Value $p 'ProxyOverride' '<local>' 'String'; Set-Value \"$p\\Connections\" 'DefaultConnectionSettings' ([byte[]](\(connectionSettings))) 'Binary' }; "
             : "Set-Value $policy 'ProxySettingsPerUser' $null 'DWord'; "
                 + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 0 'DWord'; Set-Value $p 'ProxyServer' $null 'String'; Set-Value $p 'ProxyOverride' $null 'String'; Set-Value \"$p\\Connections\" 'DefaultConnectionSettings' $null 'Binary' }; "
+        s += "Set-Value '\(unidentified)' 'Category' \(on ? "1" : "$null") 'DWord'; "
+        // The policy applies to the next connection; this one is switched now.
+        if on { s += "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object NetworkCategory -eq 'Public' | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue; " }
         for (name, value) in environment.sorted(by: { $0.key < $1.key }) {
             let wanted = on ? "'\(value)'" : "$null"
             s += "if ([Environment]::GetEnvironmentVariable('\(name)','Machine') -ne \(wanted)) { [Environment]::SetEnvironmentVariable('\(name)',\(wanted),'Machine'); $changed = $true }; "

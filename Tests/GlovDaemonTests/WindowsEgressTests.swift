@@ -174,7 +174,7 @@ import Testing
         #expect(scripts().isEmpty, "a VM that never was isolated is left alone")
         _ = try f.home.update("win11") { $0.isolated = true }
         #expect(await agent.reconcile(.egressProxy) == nil)
-        #expect(scripts().count == 1 && scripts()[0].contains("winhttp set proxy"))
+        #expect(scripts().count == 1 && scripts()[0].contains("winhttp set proxy") && scripts()[0].contains("NetworkCategory Private"))
         _ = try f.home.update("win11") { $0.isolated = false }
         PendingGuestWork.mark(.proxyReset, in: f.config.directory)
         #expect(await agent.reconcile(.egressProxy) == nil)
