@@ -41,6 +41,49 @@ import Testing
         #expect(try String(contentsOfFile: staging + "/.claude/skills/review/SKILL.md", encoding: .utf8) == "review")
     }
 
+    @Test func aCopyLeavesOutWhatItExceptsOnTheMacAndInTheGuest() async throws {
+        let home = try tempDir(), guest = try tempDir(), fm = FileManager.default
+        defer { for d in [home, guest] { try? fm.removeItem(atPath: d) } }
+        for p in [".agents/AGENTS.md", ".agents/rules/a.md", ".agents/memories/m.md", ".claude/CLAUDE.md"] { try write(home + "/" + p, "x") }
+        let copies: [HarnessProfile.HostCopy] = [
+            .init(host: ".claude/CLAUDE.md", guest: ".claude/CLAUDE.md"), .init(host: ".agents", guest: ".agents", except: ["memories"]),
+            .init(host: ".none", guest: ".none", except: ["x"]),
+        ]
+        #expect(HostConfig.expand(copies, hostHome: home).map(\.host) == [".claude/CLAUDE.md", ".agents/AGENTS.md", ".agents/rules"])
+
+        for p in [".agents/memories/kept.md", ".agents/old.md", ".agents/.hidden", ".agents/rules/old.md", ".claude/CLAUDE.md", ".claude/settings.json"] { try write(guest + "/" + p, "x") }
+        let argv = HostConfig.removal(copies, guestHome: guest)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = Array(argv.dropFirst())
+        try await runToExit(p)
+        #expect(p.terminationStatus == 0)
+        let left = try fm.subpathsOfDirectory(atPath: guest).sorted()
+        #expect(left == [".agents", ".agents/memories", ".agents/memories/kept.md", ".claude", ".claude/settings.json"])
+    }
+
+    @Test func aLinkNeitherCarriesWhatACopyExceptsNorLetsAnInstallEmptyItsTarget() async throws {
+        let home = try tempDir(), staging = try tempDir(), guest = try tempDir(), fm = FileManager.default
+        defer { for d in [home, staging, guest] { try? fm.removeItem(atPath: d) } }
+        for p in [".agents/AGENTS.md", ".agents/rules/a.md", ".agents/memories/m.md"] { try write(home + "/" + p, "x") }
+        try fm.createSymbolicLink(atPath: home + "/.agents/notes", withDestinationPath: "memories")
+        try fm.createSymbolicLink(atPath: home + "/.agents/rules/all", withDestinationPath: home + "/.agents")
+        let copies: [HarnessProfile.HostCopy] = [.init(host: ".claude/CLAUDE.md", guest: ".claude/CLAUDE.md"), .init(host: ".agents", guest: ".agents", except: ["memories"])]
+        let report = try HostConfig.stage(copies, hostHome: home, into: staging)
+        #expect(report.skipped.contains("~/.agents/notes (never copied)") && report.skipped.contains("~/.agents/rules/all/memories (never copied)"), "\(report.skipped)")
+        #expect(try !fm.subpathsOfDirectory(atPath: staging).contains { $0.hasSuffix("m.md") })
+
+        try write(guest + "/.claude/CLAUDE.md", "x")
+        try fm.createSymbolicLink(atPath: guest + "/.agents", withDestinationPath: home + "/.agents")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = Array(HostConfig.removal(copies, guestHome: guest).dropFirst())
+        p.standardError = FileHandle.nullDevice
+        try await runToExit(p)
+        #expect(p.terminationStatus == 1)
+        #expect(fm.fileExists(atPath: home + "/.agents/AGENTS.md") && fm.fileExists(atPath: guest + "/.claude/CLAUDE.md"))
+    }
+
     @Test func aCopyOverTheLimitStopsAndSaysWhere() throws {
         let home = try tempDir(), staging = try tempDir()
         defer { for d in [home, staging] { try? FileManager.default.removeItem(atPath: d) } }
@@ -63,9 +106,7 @@ import Testing
             "hostConfig .codex: overlaps .codex/config.toml, which glov writes",
         ])
         for p in HarnessProfile.all {
-            let guests = (p.hostConfig ?? []).map(\.guest)
-            #expect(Set(guests).isSuperset(of: [".agents/AGENTS.md", ".agents/USER.md", ".agents/rules", ".agents/skills"]), "\(p.name)")
-            #expect(!guests.contains(".agents"), "\(p.name): its memories stay on the Mac")
+            #expect(p.hostConfig?.contains(.init(host: ".agents", guest: ".agents", except: ["memories", ".git"])) == true, "\(p.name)")
         }
     }
 }

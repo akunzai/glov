@@ -27,7 +27,7 @@ glov vm harness install agent       # installs the harnesses, takes the install 
 `--harness` gives the harness the secrets its profile declares (the placeholder `glov-secret:<provider>` as its API
 key), allows the hosts it needs at run time (the provider's API host among them), and sets permission defaults for
 unattended runs; `vm create` lists the secrets still to define and grant. The install then copies your own instructions,
-skills and agents from the Mac into the VM, links followed and credentials left out (`--no-host-config` skips that);
+skills and agents and the rest of `~/.agents` but its `memories` from the Mac into the VM, links followed and credentials left out (`--no-host-config` skips that);
 [docs/networking.md](networking.md#harness-profiles) lists what each harness copies.
 Then make the VM a template: set the guest's git identity, stop it and `glov snapshot create agent ready`. Each task
 reverts to `ready`, adds a fresh `git clone --no-local` of the project as a share at `/mnt/task`, starts the VM, runs the
@@ -228,24 +228,28 @@ a task did; never resume them with a harness on the Mac, since the guest wrote t
 
 ## Notes shared with the VM
 
-The install copies your shared instructions and skills (`~/.agents/AGENTS.md`, `USER.md`, `rules` and `skills`) one way.
-Notes that agents write under `~/.agents/memories` are not copied. To let the agent in a VM read and write those of its
-project, share that one folder and link it to the path the agent looks in. On a Mac, for the project `app`:
+The install copies `~/.agents` one way, except `~/.agents/memories`, where agents keep notes. To let the agent in a VM
+read and write your notes, share that folder and link it to the path the agent looks in. On a Mac:
 
 ```sh
-mkdir -p ~/.agents/memories/projects/app
 glov vm stop <vm>          # shares are attached at the start
-glov share add <vm> memories ~/.agents/memories/projects/app
+glov share add <vm> memories ~/.agents/memories
 glov vm start <vm> && glov vm wait <vm> guest-ready
-glov exec <vm> --as user -- sh -c 'mkdir -p ~/.agents/memories/projects && ln -sfn /mnt/memories ~/.agents/memories/projects/app'
+glov exec <vm> --as user -- sh -c 'mkdir -p ~/.agents && ln -sT /mnt/memories ~/.agents/memories'
 ```
 
 On a Windows host, add the share with `--live` while the VM runs, and link the guest path that `glov share list <vm>`
-shows: the folder and the guest's copy are kept in step both ways.
+shows: the folder and the guest's copy are kept in step both ways. If `memories` is itself a link there, share the
+folder it points to.
 
-**This opens the boundary a little.** An agent outside the VM reads these notes later, so a hostile harness can leave
-instructions in them. Review what a VM wrote before you rely on it. Share only the project's own folder: whatever is
-shared, the VM can read and send to any host it may reach.
+- Right after a start, `glov exec --as user` can say that no user is signed in: run it again a moment later.
+- `ln` refuses when the VM already has notes of its own there: move them into the shared folder first.
+- A later `glov vm harness install` leaves the link alone. What puts the VM's disk back (a snapshot revert,
+  `glov vm reset`, or on Windows an install into a frozen VM) removes it: run the last command again.
+
+**This opens the boundary.** The VM can read the notes of every project and send them to any host it may reach, and an
+agent outside the VM reads later what a hostile harness wrote. Share the folder only with VMs you trust with both, or
+share one project's folder (`~/.agents/memories/projects/<name>`) and link that instead.
 
 ## Subscriptions
 

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // The owner's harness config on the host (Profile.HostConfig) is copied
@@ -52,13 +55,76 @@ func HostCopies(profiles []Profile) []HostCopy {
 	return out
 }
 
+// ExpandHostCopies is copies with each one that leaves something out
+// (Except) replaced by one for every other entry of its directory below
+// hostHome. Names compare without case, as Windows does.
+func expandHostCopies(copies []HostCopy, hostHome string) []HostCopy {
+	var out []HostCopy
+	for _, c := range copies {
+		if len(c.Except) == 0 {
+			out = append(out, c)
+			continue
+		}
+		entries, _ := os.ReadDir(filepath.Join(hostHome, filepath.FromSlash(c.Host))) // sorted by name
+		for _, e := range entries {
+			if !slices.ContainsFunc(c.Except, func(x string) bool { return strings.EqualFold(x, e.Name()) }) {
+				out = append(out, HostCopy{Host: c.Host + "/" + e.Name(), Guest: c.Guest + "/" + e.Name()})
+			}
+		}
+	}
+	return out
+}
+
+const removeCopiesScript = `while [ $# -ge 2 ]; do
+  d=$1; n=$2; shift 2
+  if [ "$n" = 0 ]; then rm -rf -- "$d" || exit 1; continue; fi
+  if [ -L "$d" ]; then echo "$d is a link in the VM: remove the link, or pass --no-host-config" >&2; exit 1; fi
+  keep=
+  while [ "$n" -gt 0 ]; do keep="$keep/$1/"; shift; n=$((n - 1)); done
+  for f in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+    case "$keep" in *"/${f##*/}/"*) continue ;; esac
+    rm -rf -- "$f" || exit 1
+  done
+done
+`
+
+// RemoveHostCopies is the command that removes the earlier copies of copies
+// below guestHome in the guest, but not what an Except names. A guest
+// directory with an Except that is a link is refused before anything is
+// removed: it may lead to a share, whose files are the host's own.
+func RemoveHostCopies(copies []HostCopy, guestHome string) []string {
+	argv := []string{"sh", "-c", removeCopiesScript, "sh"}
+	for _, c := range slices.SortedStableFunc(slices.Values(copies), func(a, b HostCopy) int {
+		return cmp.Compare(min(len(b.Except), 1), min(len(a.Except), 1))
+	}) {
+		argv = append(argv, guestHome+"/"+c.Guest, strconv.Itoa(len(c.Except)))
+		argv = append(argv, c.Except...)
+	}
+	return argv
+}
+
 // StageHostConfig copies each of copies that exists below hostHome into
-// staging/<guest path>, links followed. It fails past MaxHostConfigBytes
-// or MaxHostConfigFiles in all.
+// staging/<guest path>, links followed. What an Except names is left
+// out wherever a link leads to it. It fails past MaxHostConfigBytes or
+// MaxHostConfigFiles in all.
 func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigReport, error) {
 	var rep HostConfigReport
 	files, bytes := 0, 0
+	var excepted []string
 	for _, c := range copies {
+		for _, x := range c.Except {
+			if real, err := filepath.EvalSymlinks(filepath.Join(hostHome, filepath.FromSlash(c.Host), x)); err == nil {
+				excepted = append(excepted, strings.ToLower(real))
+			}
+		}
+	}
+	isExcepted := func(real string) bool {
+		real = strings.ToLower(real)
+		return slices.ContainsFunc(excepted, func(x string) bool {
+			return real == x || strings.HasPrefix(real, x+string(filepath.Separator))
+		})
+	}
+	for _, c := range expandHostCopies(copies, hostHome) {
 		source := filepath.Join(hostHome, filepath.FromSlash(c.Host))
 		if _, err := os.Lstat(source); err != nil {
 			continue
@@ -71,6 +137,10 @@ func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigRep
 			real, err := filepath.EvalSymlinks(from)
 			if err != nil {
 				rep.Skipped = append(rep.Skipped, "~/"+shown+" (broken link)")
+				return nil
+			}
+			if isExcepted(real) {
+				rep.Skipped = append(rep.Skipped, "~/"+shown+" (never copied)")
 				return nil
 			}
 			fi, err := os.Stat(real)

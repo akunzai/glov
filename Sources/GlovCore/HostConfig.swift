@@ -21,6 +21,7 @@ public enum HostConfig {
                 if path.isEmpty || path.hasPrefix("/") || parts.contains("..") || parts.contains("") {
                     problems.append("hostConfig \(path): give a relative path inside the home directory")
                 }
+                if c.except?.contains(where: { $0.isEmpty || $0.contains("/") }) == true { problems.append("hostConfig \(path): except takes names, not paths") }
                 if let last = parts.last, credentialNames.contains(String(last)) {
                     problems.append("hostConfig \(path): holds credentials, which are never copied")
                 }
@@ -49,13 +50,45 @@ public enum HostConfig {
         public var description: String
     }
 
-    /// Copies each of `copies` that exists under `hostHome` into `staging/<guest path>`, links followed. Throws
-    /// `TooLarge` past `maxBytes` or `maxFiles` in all.
+    /// `copies` with each one that leaves something out (`except`) replaced by one for every other entry of its directory
+    /// under `hostHome`. Names compare without case, as the Mac's file system does.
+    static func expand(_ copies: [HarnessProfile.HostCopy], hostHome: String) -> [HarnessProfile.HostCopy] {
+        copies.flatMap { c -> [HarnessProfile.HostCopy] in
+            guard let except = c.except else { return [c] }
+            let dir = ((hostHome + "/" + c.host) as NSString).resolvingSymlinksInPath
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { n in !except.contains { $0.lowercased() == n.lowercased() } }.sorted()
+            return names.map { .init(host: c.host + "/" + $0, guest: c.guest + "/" + $0) }
+        }
+    }
+
+    /// The command that removes the earlier copies of `copies` below `guestHome` in the guest, but not what an `except`
+    /// names. A guest directory with an `except` that is a link is refused before anything is removed: it may lead to a
+    /// share, whose files are the Mac's own.
+    public static func removal(_ copies: [HarnessProfile.HostCopy], guestHome: String) -> [String] {
+        let script = """
+            while [ $# -ge 2 ]; do
+              d=$1; n=$2; shift 2
+              if [ "$n" = 0 ]; then rm -rf -- "$d" || exit 1; continue; fi
+              if [ -L "$d" ]; then echo "$d is a link in the VM: remove the link, or pass --no-host-config" >&2; exit 1; fi
+              keep=
+              while [ "$n" -gt 0 ]; do keep="$keep/$1/"; shift; n=$((n - 1)); done
+              for f in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+                case "$keep" in *"/${f##*/}/"*) continue ;; esac
+                rm -rf -- "$f" || exit 1
+              done
+            done
+            """
+        return ["sh", "-c", script, "sh"] + (copies.filter { $0.except != nil } + copies.filter { $0.except == nil }).flatMap { [guestHome + "/" + $0.guest, "\($0.except?.count ?? 0)"] + ($0.except ?? []) }
+    }
+
+    /// Copies each of `copies` that exists under `hostHome` into `staging/<guest path>`, links followed. What an
+    /// `except` names is left out wherever a link leads to it. Throws `TooLarge` past `maxBytes` or `maxFiles` in all.
     public static func stage(_ copies: [HarnessProfile.HostCopy], hostHome: String, into staging: String) throws -> Report {
         let fm = FileManager.default
         var report = Report()
         var files = 0, bytes = 0
-        for c in copies {
+        let excepted = copies.flatMap { c in (c.except ?? []).compactMap { HostPath.realpath("\(hostHome)/\(c.host)/\($0)")?.lowercased() } }
+        for c in expand(copies, hostHome: hostHome) {
             let source = hostHome + "/" + c.host
             guard (try? fm.destinationOfSymbolicLink(atPath: source)) != nil || fm.fileExists(atPath: source) else { continue }
             var copiedFiles = 0, copiedBytes = 0
@@ -64,6 +97,9 @@ public enum HostConfig {
                 let real = (from as NSString).resolvingSymlinksInPath
                 var isDir = ObjCBool(false)
                 guard fm.fileExists(atPath: real, isDirectory: &isDir) else { return report.skipped.append("~/\(shown) (broken link)") }
+                if let path = HostPath.realpath(from)?.lowercased(), excepted.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) {
+                    return report.skipped.append("~/\(shown) (never copied)")
+                }
                 let name = (shown as NSString).lastPathComponent
                 if credentialNames.contains(name) { return report.skipped.append("~/\(shown) (credentials)") }
                 if isDir.boolValue {

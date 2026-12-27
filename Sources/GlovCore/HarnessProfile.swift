@@ -86,6 +86,8 @@ public struct HarnessProfile: Codable, Sendable, Equatable {
         public var host: String
         /// Relative to the guest user's home.
         public var guest: String
+        /// Names directly in the directory that are not copied, and that an install leaves alone in the guest.
+        public var except: [String]?
     }
 
     /// A VM signed in to a subscription: its own credentials, kept on the Mac, and the guest set up for them in place of

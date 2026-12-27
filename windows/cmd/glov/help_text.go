@@ -286,9 +286,9 @@ and mise where missing, and with --with docker Docker
 and Compose, which reach only the hosts the VM allows
 (allow the image registries you use). Then it copies your
 harness config from your user profile into the guest
-(instructions, rules, skills, agents and commands;
-never settings, hooks or credentials; one way, links
-followed; --no-host-config copies none), links the
+(instructions, rules, skills, agents and commands, and
+all of .agents but its memories; never the harness's
+settings, hooks or credentials; one way, links followed; --no-host-config copies none), links the
 conversation records to the harness-sessions share,
 and stops the VM and freezes it as a template, egress
 settings included; a frozen VM is reset first and the

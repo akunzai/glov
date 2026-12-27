@@ -124,10 +124,7 @@
     {"host": ".gemini/config/agents", "guest": ".gemini/config/agents"},
     {"host": ".gemini/antigravity-cli/skills", "guest": ".gemini/antigravity-cli/skills"},
     {"host": ".gemini/skills", "guest": ".gemini/skills"},
-    {"host": ".agents/AGENTS.md", "guest": ".agents/AGENTS.md"},
-    {"host": ".agents/USER.md", "guest": ".agents/USER.md"},
-    {"host": ".agents/rules", "guest": ".agents/rules"},
-    {"host": ".agents/skills", "guest": ".agents/skills"}
+    {"host": ".agents", "guest": ".agents", "except": ["memories", ".git"]}
   ],
   "sessions": [".gemini/antigravity-cli/conversations"]
 }

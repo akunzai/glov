@@ -81,6 +81,9 @@ type Profile struct {
 type HostCopy struct {
 	Host  string `json:"host"`
 	Guest string `json:"guest"`
+	// Except names what directly in the directory is not copied, and what an
+	// install leaves alone in the guest.
+	Except []string `json:"except,omitempty"`
 }
 
 // Subscription is a VM signed in to the owner's subscription: its own

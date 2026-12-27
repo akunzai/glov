@@ -273,11 +273,7 @@ func copyHostConfig(ctx context.Context, c caller, vm string, profiles []harness
 		return err
 	}
 	guestHome := "/home/" + provision.User
-	targets := []string{"rm", "-rf", "--"}
-	for _, cp := range copies {
-		targets = append(targets, guestHome+"/"+cp.Guest)
-	}
-	if code, out, err := guestRun(ctx, c, vm, targets); err != nil || code != 0 {
+	if code, out, err := guestRun(ctx, c, vm, harness.RemoveHostCopies(copies, guestHome)); err != nil || code != 0 {
 		return fmt.Errorf("could not remove the earlier host config copy in %s (exit code %d, %v): %s", vm, code, err, out)
 	}
 	var tops []string

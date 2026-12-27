@@ -24,7 +24,7 @@ struct HarnessCommand: AsyncParsableCommand {
                 registry-1.docker.io, auth.docker.io and production.cloudfront.docker.com for Docker Hub.
 
                 Then it copies your own harness config from this Mac into the guest user's home (instructions, rules, skills, \
-                agents and commands; never settings, hooks or credentials), following symbolic links, and replacing an earlier \
+                agents and commands, and all of ~/.agents but its memories; never the harness's settings, hooks or credentials), following symbolic links, and replacing an earlier \
                 copy. It is a one-way copy: nothing is written back. --no-host-config copies none of it.
                 """)
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -147,8 +147,7 @@ struct HarnessCommand: AsyncParsableCommand {
             let report = try HostConfig.stage(copies, hostHome: NSHomeDirectory(), into: staging)
             let guestHome = "/home/\(CloudInitSeed.user)"
             // Replace an earlier copy whole, so what was removed on the Mac goes from the guest too.
-            let targets = copies.map { guestHome + "/" + $0.guest }
-            guard try await runAs(client, vm, ["rm", "-rf", "--"] + targets, as: "user") == 0 else { throw Failure("could not remove the earlier host config copy in \(vm)") }
+            guard try await runAs(client, vm, HostConfig.removal(copies, guestHome: guestHome), as: "user") == 0 else { throw Failure("could not remove the earlier host config copy in \(vm)") }
             for c in report.copied {
                 _ = try await client.call(Method.copyToVM, Params.CopyToVM(vm: vm, hostPath: staging + "/" + c.guest, guestPath: guestHome + "/" + c.guest), as: Results.Copy.self)
             }

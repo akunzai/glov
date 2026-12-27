@@ -194,7 +194,7 @@ git -C C:\src\proj fetch "$env:LOCALAPPDATA\glov\scratch\t1.bundle" HEAD:refs/he
   `disk.vhdx`. vm.json records the egress settings of that moment (allowlist and its `--private` marks, granted
   secrets, `mcpEdits`, the egress mode, trusted certificates).
   `glov vm status` says `frozen`.
-- Like on the Mac, the install also copies your harness instructions, skills and agents from `%USERPROFILE%` (links
+- Like on the Mac, the install also copies your harness instructions, skills and agents, and `.agents` but its `memories`, from `%USERPROFILE%` (links
   followed; credentials, broken links and link cycles left out and listed); `--no-host-config` skips that.
   `--harness <name>` (repeatable) installs only those harnesses.
 - A VM made with `--harness` gets the live share `harness-sessions` (not with `--no-sessions`): `%LOCALAPPDATA%\glov\sessions\<vm>` on the host
@@ -574,14 +574,15 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
   | `claude` | `.claude/CLAUDE.md`, `.claude/rules`, `.claude/skills`, `.claude/agents`, `.claude/commands`, `.claude/output-styles` |
   | `codex` | `.codex/AGENTS.override.md`, `.codex/AGENTS.md`, `.codex/agents`, `.codex/prompts` |
   | `antigravity` | `.gemini/AGENTS.md`, `.gemini/GEMINI.md`, `.gemini/config/AGENTS.md`, `.gemini/config/GEMINI.md`, `.gemini/config/rules`, `.gemini/config/skills`, `.gemini/config/agents`, `.gemini/antigravity-cli/skills`, `.gemini/skills` |
-  | each of them | `.agents/AGENTS.md`, `.agents/USER.md`, `.agents/rules`, `.agents/skills`: instructions and skills shared between harnesses, at the path other instructions name them by |
+  | each of them | `.agents`, except `.agents/memories` and `.agents/.git`: what the owner shares between harnesses, at the path other instructions name it by |
 
   - Symbolic links are followed wherever they point, so a skill linked from `~/.agents/skills` arrives as a plain
     directory; a broken link or a cycle is left out and named. A file named like a credential store
     (`.credentials.json`, `auth.json`, `antigravity-oauth-token`, `oauth_creds.json`, `credentials.json`, `.env`) is
-    left out wherever it is, and a profile may not name one. Settings, hooks and MCP config are not copied: glov writes
+    left out wherever it is, by that exact name only, and a profile may not name one. Settings, hooks and MCP config are not copied: glov writes
     the harness's settings itself, and the Mac's would name Mac paths. A file a copied instruction refers to
-    elsewhere (such as `~/.agents/memories`) is not copied unless a profile lists it.
+    elsewhere is not copied unless a profile lists it. An install replaces everything in
+    the guest's `~/.agents` but `memories` and `.git`, and stops if that folder is a link in the guest.
   - It is a copy, never a mount, so nothing the guest does reaches the Mac's config. Each install removes the earlier
     copy and copies again; the whole copy may hold at most 10,000 files and 64 MiB. `--no-host-config` copies none of
     it. The copy is made through a staging folder in `<home>/scratch` that is removed afterwards.

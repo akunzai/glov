@@ -94,10 +94,7 @@
     {"host": ".claude/agents", "guest": ".claude/agents"},
     {"host": ".claude/commands", "guest": ".claude/commands"},
     {"host": ".claude/output-styles", "guest": ".claude/output-styles"},
-    {"host": ".agents/AGENTS.md", "guest": ".agents/AGENTS.md"},
-    {"host": ".agents/USER.md", "guest": ".agents/USER.md"},
-    {"host": ".agents/rules", "guest": ".agents/rules"},
-    {"host": ".agents/skills", "guest": ".agents/skills"}
+    {"host": ".agents", "guest": ".agents", "except": ["memories", ".git"]}
   ],
   "sessions": [".claude/projects"]
 }
