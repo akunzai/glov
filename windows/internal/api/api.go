@@ -677,9 +677,13 @@ const (
 	MaxGuestUpdateTimeout     = 3600
 )
 
-// VMDeleted is vm.delete's result: the base images no VM used any more.
+// VMDeleted is vm.delete's result: the base images no VM used any more, and
+// the VM's subscription tokens that were removed, and those still stored
+// because another VM may use them or removing them failed.
 type VMDeleted struct {
-	PrunedImages []PrunedImage `json:"prunedImages,omitzero"`
+	RemovedTokens []string      `json:"removedTokens,omitempty"`
+	LeftTokens    []string      `json:"leftTokens,omitempty"`
+	PrunedImages  []PrunedImage `json:"prunedImages,omitzero"`
 }
 
 // PrunedImage is a base image removed from glovd's cache because no

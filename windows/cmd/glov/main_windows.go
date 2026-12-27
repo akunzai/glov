@@ -268,6 +268,12 @@ func run(cmd command) error {
 			repo.forget(cmd.vm)
 		}
 		fmt.Println("deleted", cmd.vm)
+		if len(res.RemovedTokens) > 0 {
+			fmt.Println("removed its subscription tokens:", strings.Join(res.RemovedTokens, ", "))
+		}
+		for _, n := range res.LeftTokens {
+			fmt.Printf("its subscription token %s is still stored, as another VM may use it or it could not be removed; glov secret remove %s removes it\n", n, n)
+		}
 		if line := forgetHerdrMachine(cmd.vm); line != "" {
 			fmt.Println(line)
 		}

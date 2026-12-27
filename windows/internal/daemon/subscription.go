@@ -74,6 +74,45 @@ func subscriptionNames(vm string, p harness.Profile) []string {
 	return out
 }
 
+// dropTokensOf removes the tokens secretLogin stored for gone, a VM that was
+// deleted: with it gone, secretLogout cannot. left names those still stored:
+// another VM uses them (or may, as a record cannot be read), or removing
+// them failed, which does not undo the deletion.
+func (d *Daemon) dropTokensOf(gone store.Record) (removed, left []string) {
+	if d.Secrets == nil {
+		return nil, nil
+	}
+	stored, err := d.definedNames()
+	if err != nil {
+		slog.Warn("removing a deleted VM's subscription tokens", "vm", gone.Name, "err", err)
+		if gone.Egress != nil {
+			stored = gone.Egress.Secrets // those it was signed in with
+		}
+	}
+	others, unsure := d.Store.AllRecords()
+	for _, p := range harness.All {
+		if p.Subscription == nil {
+			continue
+		}
+		for _, n := range subscriptionNames(gone.Name, p) {
+			if !slices.Contains(stored, n) {
+				continue
+			}
+			if unsure != nil || slices.ContainsFunc(others, func(r store.Record) bool { return r.Egress != nil && slices.Contains(r.Egress.Secrets, n) }) {
+				left = append(left, n)
+				continue
+			}
+			if _, err := d.Secrets.Remove(n); err != nil {
+				slog.Warn("removing a deleted VM's subscription token", "vm", gone.Name, "secret", n, "err", err)
+				left = append(left, n)
+				continue
+			}
+			removed = append(removed, n)
+		}
+	}
+	return removed, left
+}
+
 // secretLogin signs VM p.VM's harness in to the owner's subscription
 // (docs/networking.md "Subscriptions"): its tokens become secrets
 // <vm>.<harness>.<name>, granted to the VM; its runtime hosts are allowed;

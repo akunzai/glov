@@ -36,6 +36,31 @@ public enum VMDeletion {
         return .deleted
     }
 
+    /// What became of a deleted VM's subscription tokens.
+    public struct Tokens: Equatable {
+        public var removed: [String] = []
+        /// Still stored: another VM uses them (or may, as its vm.json cannot be read), or removing them failed.
+        public var left: [String] = []
+    }
+
+    /// Removes the tokens `glov secret login` stored for the deleted VM `gone`: with it gone, `glov secret logout` cannot.
+    /// A failure does not undo the deletion, so it only ends in `left`.
+    public static func removeTokens(
+        of gone: VMConfig, in home: GlovHome, defined: () async -> Set<String>?, remove: (String) async throws -> Void
+    ) async -> Tokens {
+        let own = HarnessProfile.all.flatMap { p in (p.subscription?.secrets ?? []).map { p.secretName(vm: gone.name, $0.name) } }
+        // Nil when a VM's settings cannot be read: it may use any of them.
+        let used = try? Set(home.vmNames().filter { $0 != gone.name }.flatMap { try home.loadConfig($0).egress?.secrets ?? [] })
+        // Without the list, those the VM was signed in with.
+        let stored = await defined() ?? Set(gone.egress?.secrets ?? [])
+        var tokens = Tokens()
+        for name in own where stored.contains(name) {
+            guard let used, !used.contains(name) else { tokens.left.append(name); continue }
+            do { try await remove(name); tokens.removed.append(name) } catch { tokens.left.append(name) }
+        }
+        return tokens
+    }
+
     /// Force-stops `name` through the daemon, or kills a stray QEMU process directly when the daemon is not running.
     public static func forceStop(_ name: String, in home: GlovHome) async throws {
         do {
