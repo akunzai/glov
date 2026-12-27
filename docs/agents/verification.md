@@ -33,16 +33,23 @@ prerequisite — see Human prerequisites below.
 with `Test run with N tests in M suites passed`, and the integration tests are listed
 as passed rather than skipped (`bootsToUEFIShellTakesScreenshotTypesAndStops`, `liveAndStoppedSnapshotsCreateRevertListAndDelete`, `liveRevertRestartsQemuIntoTheSnapshotAndReconnectsTheGuestChannel`, `driveAVMThroughTheDaemonAcrossClientAndDaemonRestarts`).
 
-CI (`.github/workflows/ci.yml`) automatically runs the `guest` job for the Guest Service's Go checks on Linux for pull requests and pushes
-to `main` that change `guest/` or the CI workflow, and the `windows` job for the Windows edition (`windows/`) on a
-Windows runner (including `tools/package-windows.ps1` archive verification), plus `windows-portable` for its portable packages on Linux, when `windows/`, `guest/` (which it imports), `skills/` (which `glov guide` embeds), Windows packaging scripts, `VERSION`, or the CI workflow changes. Other changes skip these jobs.
-Unreadable or incomplete change lists run both instead of skipping them.
+CI (`.github/workflows/ci.yml`) picks its jobs from the files a pull request or a push to `main` changes; the `changes`
+job holds the exact patterns:
+
+- `guest`, the Guest Service's Go checks on Linux: `guest/`, `mise.toml` or the CI workflow.
+- `windows`, the Windows edition on a Windows runner (including `tools/package-windows.ps1` archive verification), and
+  `windows-portable`, its portable packages on Linux: `windows/`, what it imports or embeds (`guest/`, `diskimage/`,
+  `skills/`), `testdata/`, the Mac edition's harness profiles and guest tools, the Windows packaging scripts,
+  `mise.toml` or the CI workflow.
+
+Other changes skip these jobs, and so does one to `VERSION` alone: a release pull request runs none of them, nor `host`.
+Unreadable or incomplete change lists run every job instead of skipping them.
 The `references` job runs on every pull request and push, whatever it changes: `tools/check-issue-references.py` fails
 when a tracked file cites an issue or pull request by number (`mise run repo:check-references` runs it locally, on any host).
 
 The macOS `host` job runs the entrypoint tests and `tools/verify.sh` on `macos-26` for every pull request and push to
-`main` except one that changes only Markdown under `docs/` or at the root (`docs/isolated-harness-vms.md` excepted: a
-test reads it). A manual run (**CI → Run workflow**, or `gh workflow run ci.yml --ref <branch>`) runs only `references` and
+`main` except one that changes only `VERSION` and Markdown under `docs/` or at the root (`docs/isolated-harness-vms.md`
+excepted: a test reads it). A manual run (**CI → Run workflow**, or `gh workflow run ci.yml --ref <branch>`) runs only `references` and
 `host`. `main` requires `references`, `host`, `guest`, `windows-portable` and `windows` to pass; a job skipped for an
 unrelated change counts as passed.
 
@@ -57,7 +64,7 @@ seed, routing and snapshot files without booting; booting a Linux guest is the m
 
 **A Windows release is verified with `glov claude`, not only `vm create`.** CI covers `glov claude` project VM creation
 (fake-broker integration tests in `windows/cmd/glov`) and Windows release packaging (`tools/package-windows.ps1`) on
-pull requests. When running a live HCS check before a release, install the archive built locally by
+pull requests that change the Windows edition. When running a live HCS check before a release, install the archive built locally by
 `tools/package-windows.ps1` and run the Windows glov claude row below **before** pushing the signed `v<VERSION>` tag.
 0.2.0 and 0.2.1 shipped with every new project VM refused, because their checks created only plain VMs.
 
