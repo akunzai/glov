@@ -579,10 +579,11 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
   - Symbolic links are followed wherever they point, so a skill linked from `~/.agents/skills` arrives as a plain
     directory; a broken link or a cycle is left out and named. A file named like a credential store
     (`.credentials.json`, `auth.json`, `antigravity-oauth-token`, `oauth_creds.json`, `credentials.json`, `.env`) is
-    left out wherever it is, by that exact name only, and a profile may not name one. Settings, hooks and MCP config are not copied: glov writes
-    the harness's settings itself, and the Mac's would name Mac paths. A file a copied instruction refers to
-    elsewhere is not copied unless a profile lists it. An install replaces everything in
-    the guest's `~/.agents` but `memories` and `.git`, and stops if that folder is a link in the guest.
+    left out wherever it is, by that whole name only (in any case), and a profile may not name one. So is any `.git`.
+    The harness's own settings, hooks and MCP config are not copied: glov writes the harness's settings itself, and the
+    Mac's would name Mac paths. A file a copied instruction refers to elsewhere is not copied unless a profile lists it.
+    An install replaces everything in the guest's `~/.agents` but `memories` and `.git`, and stops if that folder is a
+    link in the guest.
   - It is a copy, never a mount, so nothing the guest does reaches the Mac's config. Each install removes the earlier
     copy and copies again; the whole copy may hold at most 10,000 files and 64 MiB. `--no-host-config` copies none of
     it. The copy is made through a staging folder in `<home>/scratch` that is removed afterwards.

@@ -101,7 +101,8 @@ public enum HostConfig {
                     return report.skipped.append("~/\(shown) (never copied)")
                 }
                 let name = (shown as NSString).lastPathComponent
-                if credentialNames.contains(name) { return report.skipped.append("~/\(shown) (credentials)") }
+                if name.lowercased() == ".git" { return report.skipped.append("~/\(shown) (never copied)") }
+                if credentialNames.contains(name.lowercased()) { return report.skipped.append("~/\(shown) (credentials)") }
                 if isDir.boolValue {
                     guard !seen.contains(real) else { return report.skipped.append("~/\(shown) (link cycle)") }
                     try fm.createDirectory(atPath: to, withIntermediateDirectories: true)

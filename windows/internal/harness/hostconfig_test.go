@@ -25,7 +25,8 @@ func TestHostConfigIsStagedWithoutCredentialsOrWhatIsMissing(t *testing.T) {
 	home, staging := t.TempDir(), t.TempDir()
 	write(t, filepath.Join(home, ".claude", "CLAUDE.md"), "be brief")
 	write(t, filepath.Join(home, ".claude", "skills", "a", "SKILL.md"), "skill")
-	write(t, filepath.Join(home, ".claude", "skills", "a", ".env"), "KEY=x")
+	write(t, filepath.Join(home, ".claude", "skills", "a", ".ENV"), "KEY=x")
+	write(t, filepath.Join(home, ".claude", "skills", "a", ".git", "config"), "url")
 	outside := t.TempDir()
 	write(t, filepath.Join(outside, "SKILL.md"), "linked")
 	if err := os.Symlink(outside, filepath.Join(home, ".claude", "skills", "b")); err != nil {
@@ -41,7 +42,7 @@ func TestHostConfigIsStagedWithoutCredentialsOrWhatIsMissing(t *testing.T) {
 	}
 	want := HostConfigReport{
 		Copied:  []Copied{{".claude/CLAUDE.md", 1, 8}, {".claude/skills", 2, 11}},
-		Skipped: []string{"~/.claude/skills/a/.env (credentials)", "~/.claude/skills/c (broken link)"},
+		Skipped: []string{"~/.claude/skills/a/.ENV (credentials)", "~/.claude/skills/a/.git (never copied)", "~/.claude/skills/c (broken link)"},
 	}
 	if !reflect.DeepEqual(rep, want) {
 		t.Errorf("report = %+v, want %+v", rep, want)
@@ -49,7 +50,7 @@ func TestHostConfigIsStagedWithoutCredentialsOrWhatIsMissing(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(staging, ".claude", "skills", "b", "SKILL.md")); err != nil || string(b) != "linked" {
 		t.Errorf("the linked skill = %q, %v", b, err)
 	}
-	if _, err := os.Stat(filepath.Join(staging, ".claude", "skills", "a", ".env")); err == nil {
+	if _, err := os.Stat(filepath.Join(staging, ".claude", "skills", "a", ".ENV")); err == nil {
 		t.Error("a credentials file was staged")
 	}
 }

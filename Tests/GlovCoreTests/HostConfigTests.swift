@@ -66,11 +66,13 @@ import Testing
         let home = try tempDir(), staging = try tempDir(), guest = try tempDir(), fm = FileManager.default
         defer { for d in [home, staging, guest] { try? fm.removeItem(atPath: d) } }
         for p in [".agents/AGENTS.md", ".agents/rules/a.md", ".agents/memories/m.md"] { try write(home + "/" + p, "x") }
+        for p in [".agents/skills/s/.git/config", ".agents/skills/s/.ENV"] { try write(home + "/" + p, "x") }
         try fm.createSymbolicLink(atPath: home + "/.agents/notes", withDestinationPath: "memories")
         try fm.createSymbolicLink(atPath: home + "/.agents/rules/all", withDestinationPath: home + "/.agents")
         let copies: [HarnessProfile.HostCopy] = [.init(host: ".claude/CLAUDE.md", guest: ".claude/CLAUDE.md"), .init(host: ".agents", guest: ".agents", except: ["memories"])]
         let report = try HostConfig.stage(copies, hostHome: home, into: staging)
         #expect(report.skipped.contains("~/.agents/notes (never copied)") && report.skipped.contains("~/.agents/rules/all/memories (never copied)"), "\(report.skipped)")
+        #expect(report.skipped.contains("~/.agents/skills/s/.git (never copied)") && report.skipped.contains("~/.agents/skills/s/.ENV (credentials)"), "\(report.skipped)")
         #expect(try !fm.subpathsOfDirectory(atPath: staging).contains { $0.hasSuffix("m.md") })
 
         try write(guest + "/.claude/CLAUDE.md", "x")

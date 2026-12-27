@@ -113,7 +113,7 @@ func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigRep
 	var excepted []string
 	for _, c := range copies {
 		for _, x := range c.Except {
-			if real, err := filepath.EvalSymlinks(filepath.Join(hostHome, filepath.FromSlash(c.Host), x)); err == nil {
+			if real, err := finalPath(filepath.Join(hostHome, filepath.FromSlash(c.Host), x)); err == nil {
 				excepted = append(excepted, strings.ToLower(real))
 			}
 		}
@@ -134,7 +134,7 @@ func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigRep
 		// back up is a cycle.
 		var copyTree func(from, to, shown string, seen []string) error
 		copyTree = func(from, to, shown string, seen []string) error {
-			real, err := filepath.EvalSymlinks(from)
+			real, err := finalPath(from)
 			if err != nil {
 				rep.Skipped = append(rep.Skipped, "~/"+shown+" (broken link)")
 				return nil
@@ -148,7 +148,11 @@ func StageHostConfig(copies []HostCopy, hostHome, staging string) (HostConfigRep
 				rep.Skipped = append(rep.Skipped, "~/"+shown+" (broken link)")
 				return nil
 			}
-			if slices.Contains(CredentialNames, path.Base(shown)) {
+			if strings.EqualFold(path.Base(shown), ".git") {
+				rep.Skipped = append(rep.Skipped, "~/"+shown+" (never copied)")
+				return nil
+			}
+			if slices.ContainsFunc(CredentialNames, func(n string) bool { return strings.EqualFold(n, path.Base(shown)) }) {
 				rep.Skipped = append(rep.Skipped, "~/"+shown+" (credentials)")
 				return nil
 			}
