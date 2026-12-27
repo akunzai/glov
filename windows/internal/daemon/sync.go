@@ -81,6 +81,9 @@ func (d *Daemon) syncBegin(conn *syncConn, caller string, p api.ShareSyncBeginPa
 	if err != nil {
 		return api.ShareSyncBegun{}, proto.Errorf(proto.CodeNotFound, "%v", err)
 	}
+	if s.Mount {
+		return api.ShareSyncBegun{}, fmt.Errorf("share %s of VM %s is mounted: the guest sees the host folder itself, so there is nothing to sync", s.Name, r.Name)
+	}
 	if s.Mode == share.Live {
 		// A one-way mirror would delete what only the guest has.
 		return api.ShareSyncBegun{}, fmt.Errorf("share %s of VM %s is live: its glov share agent keeps it in step, and glov share sync %s %s asks it for a full round", s.Name, r.Name, r.Name, s.Name)

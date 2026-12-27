@@ -27,6 +27,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/daemon"
 	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/keepawake"
+	"github.com/akunzai/glov/windows/internal/mount"
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/service"
@@ -67,7 +68,8 @@ func main() {
 			b, err := images.Prepare(ctx, distro, progress)
 			return daemon.Image{Release: b.Release, BaseDisk: b.Disk()}, err
 		},
-		NewDisk: vhdx.Differencing,
+		NewDisk:    vhdx.Differencing,
+		ServeMount: mount.ServeShare,
 		Provision: func(ctx context.Context, vm provision.VM, progress func(string)) error {
 			guest, err := readGuest("")
 			if err != nil {

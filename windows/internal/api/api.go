@@ -769,6 +769,32 @@ type ShareParams struct {
 type ShareInfo struct {
 	share.Share `json:",inline"`
 	GuestPath   string `json:"guestPath"`
+	// MountState is how a mounted share of a running VM is, empty for
+	// others, and MountProblem why it failed.
+	MountState     string  `json:"mountState,omitempty"`
+	MountProblem   string  `json:"mountProblem,omitempty"`
+	MountedSeconds float64 `json:"mountedSeconds,omitzero"`
+}
+
+// MountState's values, as vm status has them on macOS.
+const (
+	// Mounting: the guest has not mounted it yet, or its connection is lost
+	// and will be made again.
+	Mounting    = "mounting"
+	Mounted     = "mounted"
+	MountFailed = "failed"
+)
+
+// Describe is the line glov share list prints for s.
+func (s ShareInfo) Describe() string {
+	line := s.Share.Describe()
+	if s.MountState != "" {
+		line += ", " + s.MountState
+	}
+	if s.MountProblem != "" {
+		line += ": " + s.MountProblem
+	}
+	return line
 }
 
 // NewShareInfo adds s's guest path.

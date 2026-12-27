@@ -79,7 +79,8 @@ turns cloud-init off, so later boots do not wait for a network. What differs:
 
 - The Guest Service's proxy reaches `glovd` over `hv_sock`: `glovd` binds the VM's `VsockServiceID(4024)`
   between glov-broker creating the compute system and starting it (and again when it finds the VM running after a
-  restart), for that VM's ID only. No other host `hv_sock` service listens for Linux guests. The VM's `hv_sock`
+  restart), for that VM's ID only. Two more ports are bound the same way: 4026 for [peer VMs](peer-vms.md) and 4027 for
+  [mounted shares](windows-host.md#shares). No other host `hv_sock` service listens for Linux guests. The VM's `hv_sock`
   security descriptor names only SYSTEM and the user whose `glovd` runs it, so another user, administrators
   included, can neither bind nor reach the VM's ports.
 - The proxy runs in `glovd`, which runs as the user, so a VM has no way out while `glovd` is stopped: restarting or

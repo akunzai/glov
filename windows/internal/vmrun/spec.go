@@ -15,6 +15,10 @@ const ConsoleLog = "console.log"
 // connects to (docs/guest-protocol.md "Peer VMs").
 const PeerPort = 4026
 
+// MountPort is the host's hv_sock (vsock) port a guest's mounted shares
+// connect to (docs/guest-protocol.md "Mounted shares").
+const MountPort = 4027
+
 // Spec is what starting a VM takes.
 type Spec struct {
 	// ID is the VM's GUID, its HCS ID and hv_sock VM ID.
@@ -47,6 +51,9 @@ type Spec struct {
 	// until the listener closes: what it asks of the Windows VMs its owner
 	// allowed it (glov peer). Set along with Egress.
 	Peers func(net.Listener)
+	// Mounts serves the guest's connections to hv_sock port MountPort until the
+	// listener closes. Set along with Egress.
+	Mounts func(net.Listener)
 	// OnReady, if set, runs in its own goroutine each time a connection to
 	// the Guest Service becomes ready (a boot, or a reconnect), as macOS
 	// delivers a harness's tmpfs secrets.

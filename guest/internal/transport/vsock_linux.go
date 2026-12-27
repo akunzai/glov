@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -75,9 +76,43 @@ func (l *vsockListener) Close() error { return l.f.Close() }
 // DialVsockHost connects to the hypervisor host (CID 2) on port. The returned
 // connection supports CloseWrite, so a half-close reaches the host.
 func DialVsockHost(port uint32) (io.ReadWriteCloser, error) {
+	c, err := dialHost(port, 0)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// HostConn is a DialVsockHost connection that another goroutine can end.
+type HostConn interface {
+	io.ReadWriteCloser
+	// Abort ends the connection, and with it a Read or Write under way, which
+	// Close alone waits for.
+	Abort()
+}
+
+// DialVsockHostWithin is DialVsockHost, giving up after timeout instead of
+// the kernel's 2 s. The socket stays blocking: through Go's poller each large
+// write to a vsock socket takes a timer tick of about 15 ms.
+func DialVsockHostWithin(port uint32, timeout time.Duration) (HostConn, error) {
+	c, err := dialHost(port, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func dialHost(port uint32, timeout time.Duration) (*hostConn, error) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, os.NewSyscallError("socket(AF_VSOCK)", err)
+	}
+	if timeout > 0 {
+		tv := unix.NsecToTimeval(timeout.Nanoseconds())
+		if err := unix.SetsockoptTimeval(fd, unix.AF_VSOCK, connectTimeout, &tv); err != nil {
+			unix.Close(fd)
+			return nil, os.NewSyscallError("setsockopt", err)
+		}
 	}
 	if err := unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port}); err != nil {
 		unix.Close(fd)
@@ -86,9 +121,18 @@ func DialVsockHost(port uint32) (io.ReadWriteCloser, error) {
 	return &hostConn{File: os.NewFile(uintptr(fd), "vsock-host"), fd: fd}, nil
 }
 
+// connectTimeout is linux/vm_sockets.h's SO_VM_SOCKETS_CONNECT_TIMEOUT.
+const connectTimeout = 6
+
 type hostConn struct {
 	*os.File
 	fd int
 }
 
 func (c *hostConn) CloseWrite() error { return unix.Shutdown(c.fd, unix.SHUT_WR) }
+
+func (c *hostConn) Abort() {
+	if rc, err := c.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) { unix.Shutdown(int(fd), unix.SHUT_RDWR) })
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/recordlog"
 	"github.com/akunzai/glov/windows/internal/secret"
+	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/vmname"
 	"github.com/akunzai/glov/windows/internal/vmrun"
@@ -99,6 +101,11 @@ type Daemon struct {
 	settings sync.Map // VM name -> *sync.Mutex, see lockSettings
 
 	displays display.Displays // the VMs' screens, see onDisplay
+
+	// ServeMount answers a guest's mount of a share on c until it ends;
+	// uid owns the files there.
+	ServeMount func(c io.ReadWriteCloser, s share.Share, uid uint32) error
+	mounts     mountTable
 
 	peers peerRelay // what isolated VMs do on others
 	work  guestWork // what runs in the VMs' guests

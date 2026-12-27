@@ -464,7 +464,7 @@ var mcpTools = []mcpTool{
 		properties:  map[string]any{"name": snapshotNameProp},
 		run:         snapshotCall(api.MethodSnapshotDelete, "deleted")},
 	{name: "share_sync", required: []string{"vm", "share"},
-		description: "Mirror a share's host folder (glov share add) into its guest folder (/mnt/<drive>/<path>, or C:\\mnt\\<drive>\\<path> in a Windows guest) on a running VM, before a build or a docker run for example: new and changed files are written (only when their SHA-256 differs), files deleted on the host are deleted in the guest, excluded paths are left alone. Files changed in the guest are overwritten and listed. A first sync of a large tree can take minutes; later ones move only what changed. A live share (glov share add --live) is kept in step both ways already: this only asks its agent for a full comparison.",
+		description: "Mirror a share's host folder (glov share add) into its guest folder (/mnt/<drive>/<path>, or C:\\mnt\\<drive>\\<path> in a Windows guest) on a running VM, before a build or a docker run for example: new and changed files are written (only when their SHA-256 differs), files deleted on the host are deleted in the guest, excluded paths are left alone. Files changed in the guest are overwritten and listed. A first sync of a large tree can take minutes; later ones move only what changed. A live share (glov share add --live) is kept in step both ways already: this only asks its agent for a full comparison. A mounted share (--mount) needs no sync and refuses one.",
 		properties: map[string]any{
 			"share":  prop("string", "Share name, or name/subdir to sync one directory of it."),
 			"verify": prop("boolean", "Rehash every file on both sides instead of trusting unchanged stat keys."),

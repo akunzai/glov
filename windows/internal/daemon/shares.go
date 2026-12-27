@@ -37,8 +37,8 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 		return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
 	if r.OS == api.Windows {
-		if s.Mode == share.Live || s.Guest != "" {
-			return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s runs Windows, which has no live shares: add it without --live and run glov share sync", r.Name)
+		if s.Mode == share.Live || s.Mount || s.Guest != "" {
+			return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s runs Windows, which has no live or mounted shares: add it without --live or --mount and run glov share sync", r.Name)
 		}
 		if s.Guest, err = share.WindowsGuestPath(s.HostPath); err != nil {
 			return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
@@ -48,8 +48,11 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	if err := d.Store.Save(r); err != nil {
 		return api.ShareInfo{}, err
 	}
-	slog.Info("share added", "vm", r.Name, "share", s.Name, "hostPath", s.HostPath, "mode", s.Mode)
-	return api.NewShareInfo(s), nil
+	slog.Info("share added", "vm", r.Name, "share", s.Name, "hostPath", s.HostPath, "mode", s.Mode, "mount", s.Mount)
+	if s.Mount {
+		d.applySetting(caller, r.Name, mountedShares) // shareInfo says how it went
+	}
+	return d.shareInfo(r, s), nil
 }
 
 // shareRemove drops a share from vm.json; what a sync put in the guest stays.
@@ -59,12 +62,17 @@ func (d *Daemon) shareRemove(caller string, p api.ShareParams) error {
 		return err
 	}
 	defer unlock()
-	if _, err := share.Find(r.Shares, p.Name); err != nil {
+	s, err := share.Find(r.Shares, p.Name)
+	if err != nil {
 		return proto.Errorf(proto.CodeNotFound, "%v", err)
 	}
 	r.Shares = slices.DeleteFunc(slices.Clone(r.Shares), func(s share.Share) bool { return s.Name == p.Name })
 	if err := d.Store.Save(r); err != nil {
 		return err
+	}
+	if s.Mount {
+		d.mounts.cut(syncKey{r.Name, s.Name})
+		d.applySetting(caller, r.Name, mountedShares) // what is left is an empty mount
 	}
 	slog.Info("share removed", "vm", r.Name, "share", p.Name)
 	return nil
@@ -77,7 +85,7 @@ func (d *Daemon) shareList(caller string, p api.VMParams) ([]api.ShareInfo, erro
 	}
 	list := make([]api.ShareInfo, 0, len(r.Shares))
 	for _, s := range r.Shares {
-		list = append(list, api.NewShareInfo(s))
+		list = append(list, d.shareInfo(r, s))
 	}
 	return list, nil
 }

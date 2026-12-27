@@ -206,5 +206,8 @@ func uninstall() error {
 	if err != nil {
 		return err
 	}
+	if err := removeMounts(); err != nil {
+		return err
+	}
 	return in.uninstall()
 }
