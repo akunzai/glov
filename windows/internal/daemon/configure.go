@@ -100,24 +100,24 @@ func retryRemove(remove func() error) error {
 // delete removes a VM and its directory, force-stopping it first when
 // Force is set. name must be exact: a prefix that happens to match is too
 // easy to get wrong here.
-func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) error {
+func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) (api.VMDeleted, error) {
 	if err := vmname.Valid(p.VM); err != nil {
-		return proto.Errorf(proto.CodeInvalidParams, "%v", err)
+		return api.VMDeleted{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
 	defer d.lock(p.VM)()
 	r, err := d.Store.Load(caller, p.VM)
 	if errors.Is(err, fs.ErrNotExist) {
-		return proto.Errorf(proto.CodeNotFound, "no VM named %s (vm delete needs the exact name)", p.VM)
+		return api.VMDeleted{}, proto.Errorf(proto.CodeNotFound, "no VM named %s (vm delete needs the exact name)", p.VM)
 	}
 	if err != nil {
-		return err
+		return api.VMDeleted{}, err
 	}
 	if r.ID != "" && d.VMs.Running(r.ID) {
 		if !p.Force {
-			return fmt.Errorf("VM %s is running: glov vm stop %s first, or pass --force", r.Name, r.Name)
+			return api.VMDeleted{}, fmt.Errorf("VM %s is running: glov vm stop %s first, or pass --force", r.Name, r.Name)
 		}
 		if err := d.VMs.Stop(ctx, r.ID, true); err != nil && !errors.Is(err, vmrun.ErrNotRunning) {
-			return err
+			return api.VMDeleted{}, err
 		}
 	}
 	if r.ID != "" {
@@ -127,9 +127,11 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 		}
 	}
 	if err := removeDir(d.Store, r.Name); err != nil {
-		return err
+		return api.VMDeleted{}, err
 	}
 	d.dropPeersOf(r)
+	var res api.VMDeleted
+	res.RemovedTokens, res.LeftTokens = d.dropTokensOf(r)
 	slog.Info("VM deleted", "vm", r.Name)
-	return nil
+	return res, nil
 }

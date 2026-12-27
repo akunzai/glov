@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"encoding/base64"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -202,6 +204,42 @@ func TestAHarnessTheVMLacksIsRefused(t *testing.T) {
 	d, _ := subscriptionDaemon(t)
 	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "antigravity"}); err == nil || !strings.HasPrefix(err.Error(), "VM box has no harness antigravity") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestDeletingAVMRemovesItsSubscriptionTokensOnly(t *testing.T) {
+	d, _ := subscriptionDaemon(t)
+	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude", Value: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"openai", "box.codex.access", "box.codex.refresh", "box.mine", "other.claude.token"} {
+		if _, err := d.Secrets.Set(n, []string{"h.example"}, "v", nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Store.Create(store.Record{Name: "other", Owner: testOwner, Isolated: true, ID: "id-other",
+		Egress: &store.Egress{Secrets: []string{"box.codex.access"}}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.delete(t.Context(), testOwner, api.DeleteParams{VM: "box", Force: true})
+	if err != nil || !slices.Equal(res.RemovedTokens, []string{"box.claude.token", "box.codex.refresh"}) || !slices.Equal(res.LeftTokens, []string{"box.codex.access"}) {
+		t.Errorf("delete = %+v, %v", res, err)
+	}
+	names, _ := d.definedNames()
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"box.codex.access", "box.mine", "openai", "other.claude.token"}) {
+		t.Errorf("left in the store: %v", names)
+	}
+
+	// A VM whose record cannot be read may use any of them.
+	if _, err := d.Secrets.Set("box.claude.token", []string{"h.example"}, "v", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Store.Dir("other"), "vm.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, left := d.dropTokensOf(store.Record{Name: "box", Owner: testOwner}); len(removed) != 0 || !slices.Equal(left, []string{"box.claude.token", "box.codex.access"}) {
+		t.Errorf("with an unreadable record: removed %v, left %v", removed, left)
 	}
 }
 

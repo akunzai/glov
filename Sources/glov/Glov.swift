@@ -537,7 +537,8 @@ struct VMCommand: AsyncParsableCommand {
                 kept. For a project's VM in git mode (glov claude), glov first lists the guest's fetched commits that no local \
                 branch has and asks again (--yes deletes them without a terminal); a stopped VM may hold commits since the last \
                 fetch, so in a terminal glov offers to start it, fetch and stop it first (--force skips fetching a running VM \
-                and warns). Then it removes the glov-<vm> remote, its land state and its SSH host.
+                and warns). Then it removes the glov-<vm> remote, its land state and its SSH host. The tokens glov secret \
+                login stored for the VM go too, without being revoked at the provider.
                 """,
             aliases: ["rm"])
         @Argument(help: "VM name (exact).") var vm: String
@@ -547,7 +548,8 @@ struct VMCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let home = GlovHome.resolve()
-                let records = (try? home.loadConfig(vm))?.shares.first { $0.name == HarnessSessions.shareName }?.hostPath
+                let gone = try? home.loadConfig(vm)
+                let records = gone?.shares.first { $0.name == HarnessSessions.shareName }?.hostPath
                 let project = try await ProjectVM.checkBeforeDelete(vm, yes: yes, force: force)
                 let outcome = try await VMDeletion.delete(
                     vm, in: home, force: force, isRunning: { try await VMDeletion.isRunning($0, in: home) },
@@ -561,6 +563,15 @@ struct VMCommand: AsyncParsableCommand {
                     throw ExitCode.failure
                 }
                 print("deleted \(home.directory(of: vm))")
+                if let gone {
+                    let client = daemonClient()
+                    let tokens = await VMDeletion.removeTokens(
+                        of: gone, in: home,
+                        defined: { (try? await client.call(Method.secretList, Params.Secret(), as: Results.Secrets.self)).map { Set($0.secrets.map(\.name)) } },
+                        remove: { _ = try await client.call(Method.secretRemove, Params.Secret(name: $0), as: JSONValue.self) })
+                    if !tokens.removed.isEmpty { print("removed its subscription tokens: \(tokens.removed.joined(separator: ", "))") }
+                    for name in tokens.left { print("its subscription token \(name) is still stored, as another VM may use it or it could not be removed; glov secret remove \(name) removes it") }
+                }
                 if let project {
                     await project.forget()
                     print("removed the \(project.remote) remote from \(project.dir)")

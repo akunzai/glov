@@ -149,7 +149,9 @@ also given). A project VM's commits that no local
 branch has are listed first, once glov offers to
 start it to fetch them (not with --yes, and --force
 skips fetching a running VM with a warning), and its
-glov-<vm> remote goes with it`},
+glov-<vm> remote goes with it. So do the tokens glov
+secret login stored for the VM, which stay valid at
+the provider`},
 	}},
 	{path: "vm console", summary: "Print the serial console of the VM's current or last boot", forms: []helpForm{
 		{"vm console <vm> [--follow]", `Print the serial console of a Linux VM's current or last

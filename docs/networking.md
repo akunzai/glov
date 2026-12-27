@@ -509,6 +509,8 @@ profile's `subscription.secrets`; the guest holds placeholders, as for a key.
 - Login also allows the profile's `subscription.runtime` hosts; logout removes those no other harness of the VM needs,
   runs the profile's `signOut` in the guest first (so a revocation still gets the real token), then removes the
   secrets and their grants.
+- Deleting the VM removes its tokens as well, except one that another VM may use, but does not run `signOut`: log out
+  first, or revoke the session at the provider, to end it there.
 - A snapshot revert keeps vm.json's subscriptions as they are now, with their tokens' grants and runtime hosts, so
   signing in before or after taking the template snapshot makes no difference; the reverted guest is switched to
   match at its next Guest Service session. Other grants still follow the snapshot, keeping only those held now.

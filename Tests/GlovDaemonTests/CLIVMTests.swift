@@ -184,6 +184,33 @@ import Testing
         #expect(VMDeletion.isYes("Y ") && VMDeletion.isYes("yes") && !VMDeletion.isYes("") && !VMDeletion.isYes(nil) && !VMDeletion.isYes("no"))
     }
 
+    @Test func deletingAVMRemovesItsSubscriptionTokensOnly() async throws {
+        let home = try makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        func config(_ name: String, _ secrets: [String]) -> VMConfig {
+            VMConfig(name: name, directory: home.directory(of: name), engine: .vz, firmwareCode: home.path + "/code.fd", tpm: false,
+                isolated: true, egress: .init(allow: [], secrets: secrets), harnesses: ["claude", "codex"])
+        }
+        let gone = config("box", ["openai", "box.claude.token", "box.codex.access"])
+        try home.create(config("other", ["other.claude.token", "box.codex.access"]))
+        let stored: Set = ["openai", "box.claude.token", "box.codex.access", "box.codex.refresh", "other.claude.token", "box.mine"]
+        struct Locked: Error {}
+
+        var asked: [String] = []
+        let tokens = await VMDeletion.removeTokens(of: gone, in: home, defined: { stored }, remove: { asked.append($0) })
+        #expect(tokens.removed == ["box.claude.token", "box.codex.refresh"] && tokens.removed == asked && tokens.left == ["box.codex.access"])
+
+        let other = home.directory(of: "other") + "/vm.json"
+        let readable = try Data(contentsOf: URL(fileURLWithPath: other))
+        try Data("{".utf8).write(to: URL(fileURLWithPath: other))
+        let unsure = await VMDeletion.removeTokens(of: gone, in: home, defined: { stored }, remove: { _ in Issue.record("removed one that the other VM may use") })
+        #expect(unsure == .init(left: ["box.claude.token", "box.codex.access", "box.codex.refresh"]))
+        try readable.write(to: URL(fileURLWithPath: other))
+
+        let failed = await VMDeletion.removeTokens(of: gone, in: home, defined: { nil }, remove: { _ in throw Locked() })
+        #expect(failed == .init(left: ["box.claude.token", "box.codex.access"]), "those it was signed in with, when the daemon does not answer")
+    }
+
     @Test(.timeLimit(.minutes(1))) func windowsMediaAndInstallsDefaultToEnglish() async throws {
         #expect(WindowsProvisioner.defaultLanguage == "en-US")
         let home = try makeHome()

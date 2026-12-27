@@ -329,10 +329,12 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 		return d.configure(caller, p)
 	})
 	s.HandleAsync(api.MethodVMDelete, func(p api.DeleteParams) (api.VMDeleted, error) {
-		if err := d.delete(ctx, caller, p); err != nil {
+		res, err := d.delete(ctx, caller, p)
+		if err != nil {
 			return api.VMDeleted{}, err
 		}
-		return api.VMDeleted{PrunedImages: d.pruneImages()}, nil
+		res.PrunedImages = d.pruneImages()
+		return res, nil
 	})
 	s.HandleAsync(api.MethodExecStart, func(p api.ExecParams) (api.JobStarted, error) {
 		return d.execStart(ctx, caller, p)
