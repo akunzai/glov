@@ -1087,7 +1087,6 @@ public actor Dispatcher {
         var applied = true, tmpfs = false
         for (name, before, after) in changes {
             let change = GuestSettingChange.derive(from: before, to: after, requests: requests)
-            tmpfs = tmpfs || change.settings.contains(.tmpfsSecrets)
             guard let agent = await guestService(name) else {
                 applied = false
                 continue
@@ -1095,9 +1094,10 @@ public actor Dispatcher {
             let ready = await agent.isReady
             if !ready { applied = false }
             if change.sessionPass { await agent.reconcileSession() }
-            for setting in change.settings where ready || !GuestSettingChange.waitsForAnsweringGuest.contains(setting) {
+            for setting in change.settings where ready || !setting.isWindowsSetup {
                 if let problem = await agent.reconcile(setting, force: setting == .harnessMode && requests.contains(.harnessSignIn)) {
                     problems.append("\(name): \(problem)")
+                    tmpfs = tmpfs || setting == .tmpfsSecrets
                 }
             }
         }

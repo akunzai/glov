@@ -74,6 +74,9 @@ import Testing
             name: "the disk grew", old: base, new: base, requests: [.diskGrew],
             expected: .init(settings: [.partitionResize], mark: [.partitionResize])),
         Case(
+            name: "isolated, with DNS servers", old: base, new: edit(base) { $0.isolated = true; $0.dns = ["1.1.1.1"] },
+            expected: .init(settings: [.egressProxy, .dns], clear: [.proxyReset, .dnsReset])),
+        Case(
             name: "the install finished", old: edit(base) { $0.install = .init(drives: [], started: Date(timeIntervalSince1970: 0)) }, new: base,
             expected: .init(sessionPass: true)),
     ]

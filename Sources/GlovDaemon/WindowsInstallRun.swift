@@ -156,7 +156,7 @@ actor WindowsInstallRun {
         if let machine {
             let guest = await vm.guestService()
             // Now, so the services of the next boot already start with the proxy's variables.
-            if let problem = await guest?.reconcile(.egressProxy) { DaemonLog.write("\(config.name): \(problem)") }
+            if let problem = await guest?.reconcile(.egressProxy, endingInstall: true) { DaemonLog.write("\(config.name): \(problem)") }
             // setup.ps1 runs inside the first sign-in, and Windows does not finish a shutdown, asked by ACPI or in the
             // guest, while that goes on: wait for the desktop first.
             let shutdown = "for ($i = 0; $i -lt 90 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 10; shutdown.exe /s /f /t 0"

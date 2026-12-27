@@ -172,6 +172,10 @@ import Testing
         #expect(await agent.reconcile(.egressProxy) == nil)
         #expect(scripts().isEmpty, "a VM that never was isolated is left alone")
         _ = try f.home.update("win11") { $0.isolated = true }
+        _ = try f.home.update("win11") { $0.install = .init(drives: [], started: Date()) }
+        #expect(await agent.reconcile(.egressProxy) == nil)
+        #expect(scripts().isEmpty, "nothing is set up before Windows is installed")
+        _ = try f.home.update("win11") { $0.install = nil }
         #expect(await agent.reconcile(.egressProxy) == nil)
         #expect(scripts().count == 1 && scripts()[0].contains("winhttp set proxy") && scripts()[0].contains("NetworkCategory Private"))
         _ = try f.home.update("win11") { $0.isolated = false }
@@ -203,6 +207,9 @@ import Testing
         #expect(try await waited.state == "running")
         #expect(await open.installingAtStop == true, "vm.json calls the VM isolated only once the machine with the network is gone")
         #expect(starts.configs.map(\.restrictsNetwork) == [true])
+        let sent = f.fake.requests("exec.start").map { "\($0)" }
+        let proxy = try #require(sent.firstIndex { $0.contains("ProxySettingsPerUser") }, "Windows was not pointed at the proxy")
+        #expect(proxy < sent.firstIndex { $0.contains("shutdown.exe") } ?? 0, "so that the next boot's services start with it")
         // Its commands get the variables, whatever the Guest Service was started with.
         _ = try await f.run(["x"])
         let env = f.fake.requests("exec.start").last?["env"]
