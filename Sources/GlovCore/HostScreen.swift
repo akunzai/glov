@@ -12,6 +12,11 @@ public enum HostScreen {
         }
     }
 
+    /// Whether the screen of this process's login session is locked. False without such a session.
+    public static func isLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
     static func fullScreenSize(frame: CGSize, topInset: CGFloat) -> PixelSize? {
         PixelSize.screen(fitting: Int(frame.width.rounded(.down)), Int((frame.height - topInset).rounded(.down)))
     }

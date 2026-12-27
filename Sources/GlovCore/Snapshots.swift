@@ -23,6 +23,8 @@ public enum SnapshotError: Error, Equatable, CustomStringConvertible {
     case needsStoppedVM(String)
     /// A live snapshot whose machine differs from the one the VM would start now: QEMU could not load it.
     case machineChanged(String, vm: String, changes: [SnapshotMachine.Change])
+    /// macOS restores no saved machine state while the screen is locked.
+    case screenLocked(String)
     case failed(String)
 
     public var description: String {
@@ -38,6 +40,8 @@ public enum SnapshotError: Error, Equatable, CustomStringConvertible {
                 + changes.map { "\($0.field) \($0.old) → \($0.new)" }.joined(separator: "; ")
                 + "), so QEMU could not load it: put it back (" + changes.map(\.fix).joined(separator: "; ")
                 + "), or revert a disk-only snapshot with the VM stopped, or take a new live snapshot"
+        case .screenLocked(let n):
+            "macOS cannot restore live snapshot \(String(reflecting: n)) while this Mac's screen is locked, so the VM was left as it is: unlock the Mac, then revert again"
         case .failed(let m): "snapshot failed: \(m)"
         }
     }
