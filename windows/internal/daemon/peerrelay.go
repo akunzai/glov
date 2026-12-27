@@ -100,6 +100,9 @@ type peerSession struct {
 // errPeerRemoved ends the operations of a grant that was removed.
 var errPeerRemoved = errors.New("stopped: the grant was removed")
 
+// errPeerUpdate ends the commands that glov vm guest update --force cuts off.
+var errPeerUpdate = errors.New("stopped: the VM's Guest Service is being updated")
+
 // servePeers answers the connections of owner's isolated VM vm until l closes.
 func (d *Daemon) servePeers(owner, vm string, l net.Listener) {
 	for {
@@ -159,16 +162,26 @@ func (p *peerRelay) close(s *peerSession) {
 // end ends what vm does on other now, whose grant is gone, and returns once
 // its commands were told to stop.
 func (p *peerRelay) end(vm, other string) {
+	p.endSessions(errPeerRemoved, func(s *peerSession) bool { return s.vm == vm && s.peer == other })
+}
+
+// endCommands ends the commands that run on vm, as end does. Its Guest Service
+// is about to be replaced, and one that knows no leases would leave them running.
+func (p *peerRelay) endCommands(vm string) {
+	p.endSessions(errPeerUpdate, func(s *peerSession) bool { return s.command && s.peer == vm })
+}
+
+func (p *peerRelay) endSessions(why error, is func(*peerSession) bool) {
 	p.mu.Lock()
 	var ending []*peerSession
 	for s := range p.sessions {
-		if s.vm == vm && s.peer == other {
+		if is(s) {
 			ending = append(ending, s)
 		}
 	}
 	p.mu.Unlock()
 	for _, s := range ending {
-		s.cancel(errPeerRemoved)
+		s.cancel(why)
 		// Closing also ends a write to a guest that reads nothing.
 		s.c.Close()
 	}
@@ -584,6 +597,7 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 	limit := cmp.Or(s.d.peers.maxOutput, maxPeerOutput)
 	ends := s.d.VMs.GuestEnds(r.ID)
 	var job string
+	var leased bool
 	started, abandoned, ended := make(chan error, 1), make(chan struct{}), make(chan struct{})
 	// A goroutine of its own waits for the answer, however late: only then can
 	// the command be stopped.
@@ -592,7 +606,7 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 		defer os.Remove(out.Name())
 		defer out.Close()
 		var err error
-		job, err = s.d.VMs.ExecSpool(context.WithoutCancel(s.ctx), r.ID, vmrun.ExecParams{Argv: p.Argv, Cwd: cwd, As: "user"}, vmrun.Spool{File: out, Max: limit})
+		job, leased, err = s.d.VMs.ExecSpool(context.WithoutCancel(s.ctx), r.ID, vmrun.ExecParams{Argv: p.Argv, Cwd: cwd, As: "user"}, vmrun.Spool{File: out, Max: limit})
 		started <- err
 		if err != nil {
 			return
@@ -617,7 +631,11 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 		close(abandoned)
 		<-ended
 	}()
-	s.reply(id, struct{}{})
+	answer := map[string]string{}
+	if !leased {
+		answer["note"] = fmt.Sprintf("the Guest Service of VM %s is older than the host's glov: if either restarts, this command may run on there. Its owner can update it, on the host, with: glov vm guest update %s", r.Name, r.Name)
+	}
+	s.reply(id, answer)
 	s.answered = true
 	code, err := s.follow(r, job, limit, ends)
 	if err != nil {

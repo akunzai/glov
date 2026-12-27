@@ -358,6 +358,50 @@ private func write(_ path: String, _ text: String) -> JSONValue {
         #expect(try !String(contentsOfFile: p.f.home.directory(of: "box") + "/peer.log", encoding: .utf8).contains("two"))
     }
 
+    @Test func aCommandEndsWithTheSessionItWasStartedIn() async throws {
+        let p = try await PeerFixture()
+        defer { p.f.cleanup() }
+        p.f.fake.script = { _ in [.hold] }
+        let c = try p.caller()
+        _ = try await c.call("peer.exec", p.exec(["sleep"]))
+        let lease = try #require(p.f.fake.requests("exec.start").first?["lease"])
+        #expect(p.f.fake.requests("guest.info").last?["lease"] == lease)
+        p.f.fake.dropConnection()
+        #expect(await c.next()?["params"]?["error"] == "lost the command: the VM or its Guest Service stopped")
+        #expect(p.f.fake.requests("guest.info").last?["lease"] != lease, "which tells the guest to end it")
+    }
+
+    @Test func theOwnersOwnCommandHasNoLease() async throws {
+        let p = try await PeerFixture()
+        defer { p.f.cleanup() }
+        _ = try await p.f.dispatcher.guestServiceForTesting("win11")?.execStart(.init(vm: "win11", argv: ["x"]))
+        #expect(p.f.fake.requests("exec.start").first?["lease"] == nil)
+    }
+
+    @Test func aStopWhileTheGuestServiceIsSilentReachesItOnceItAnswers() async throws {
+        let p = try await PeerFixture()
+        defer { p.f.cleanup() }
+        p.f.fake.script = { _ in [.hold] }
+        let c = try p.caller()
+        _ = try await c.call("peer.exec", p.exec(["sleep"]))
+        let guest = try #require(await p.f.dispatcher.guestServiceForTesting("win11"))
+        p.f.fake.answering = false
+        await eventually("still ready") { await !guest.isReady }
+        c.leave()
+        _ = try await p.log(1)
+        #expect(p.f.fake.requests("exec.kill").isEmpty)
+        p.f.fake.answering = true
+        await eventually("the command runs on") { p.f.fake.requests("exec.kill").count == 1 }
+    }
+
+    @Test func anOldGuestServiceIsNamedWhenACommandStarts() async throws {
+        let p = try await PeerFixture()
+        defer { p.f.cleanup() }
+        p.f.fake.supportsLeases = false
+        guard case .string(let note)? = try await p.caller().call("peer.exec", p.exec(["x"]))["result"]?["note"] else { Issue.record("no note"); return }
+        #expect(note.contains("glov vm guest update win11"))
+    }
+
     @Test func aRelativeProgramIsTheProjectsOwn() async throws {
         let p = try await PeerFixture()
         defer { p.f.cleanup() }

@@ -32,6 +32,12 @@ type Info struct {
 	BootID          string  `json:"bootId"`
 }
 
+// infoParams are guest.info's. Lease names the host session that asks; a host
+// that knows no leases sends none, and owns no leased command.
+type infoParams struct {
+	Lease string `json:"lease"`
+}
+
 type Service struct {
 	version string
 	hub     *hub
@@ -42,7 +48,10 @@ func New(version string) *Service {
 	svc := &Service{version: version, hub: newHub(), server: proto.NewServer()}
 	mgr := exec.NewManager(svc.hub.notify)
 	s := svc.server
-	s.Handle("guest.info", func(struct{}) (Info, error) { return svc.info(), nil })
+	s.Handle("guest.info", func(p infoParams) (Info, error) {
+		mgr.Renew(p.Lease)
+		return svc.info(), nil
+	})
 	// It samples CPU use for half a second: beside the loop, so heartbeats are not held up.
 	s.HandleAsync("guest.stats", func(struct{}) (stats.Stats, error) {
 		st, err := stats.Collect()

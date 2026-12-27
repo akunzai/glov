@@ -72,6 +72,8 @@ public struct GuestServiceUpdate: Sendable {
     /// Times the wait for the new Guest Service.
     public var clock: any GlovClock = .system
     public var log: @Sendable (String) -> Void = { _ in }
+    /// Runs once the new binary is staged and checked, right before it replaces the old service.
+    public var beforeInstall: @Sendable () async -> Void = {}
     /// Tests run the daemon without a VM process, so its status never says "running".
     var adjustStatus: @Sendable (Results.VMInfo) -> Results.VMInfo = { $0 }
 
@@ -236,6 +238,7 @@ public struct GuestServiceUpdate: Sendable {
             let newVersion = try await execOK([staged, "--version"], "running the new Guest Service with --version").trimmingCharacters(in: .whitespacesAndNewlines)
             log("\(info.name): installing Guest Service version \(newVersion) over \(oldVersion)")
             launched = true
+            await beforeInstall()
             for argv in Self.launchCommands(os: os, staged: staged) { _ = try await execOK(argv, "starting the install") }
             try await awaitUpdate(os: os, hostHash: hostHash, oldVersion: oldVersion, newVersion: newVersion, oldConnection: agent.connectionID)
             await cleanup(os: os)

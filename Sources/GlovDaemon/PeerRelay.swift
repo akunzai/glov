@@ -227,7 +227,7 @@ actor PeerRelay {
         if program.contains(#"\"#), !program.hasPrefix(#"\"#), !program.contains(":") { argv[0] = cwd + #"\"# + program }
         let job = try await guest.startPeerJob(argv: argv, cwd: cwd)
         do {
-            await socket.reply(request, [:])
+            await socket.reply(request, job.leased ? [:] : ["note": .string("the Guest Service of VM \(p.vm) is older than the host's glov: if either restarts, this command may run on there. Its owner can update it, on the host, with: glov vm guest update \(p.vm)")])
             answered = true
             let code = try await follow(job, on: guest, for: folder.vm, socket, &done)
             await guest.endPeerJob(job.id)
@@ -243,7 +243,7 @@ actor PeerRelay {
     private struct Gone: Error, CustomStringConvertible { var description: String }
 
     /// Sends the command's output as it is written, until it exits. The guest closing its end (Ctrl+C) ends it.
-    private func follow(_ job: (id: String, logPath: String), on guest: VMGuestService, for vm: String, _ socket: PeerSocket, _ done: inout Progress) async throws -> Int {
+    private func follow(_ job: (id: String, logPath: String, leased: Bool), on guest: VMGuestService, for vm: String, _ socket: PeerSocket, _ done: inout Progress) async throws -> Int {
         let log = try FileHandle(forReadingFrom: URL(fileURLWithPath: job.logPath))
         defer { try? log.close() }
         let left = CancelFlag()

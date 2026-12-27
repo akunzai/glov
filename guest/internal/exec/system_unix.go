@@ -25,6 +25,6 @@ func exitCode(ps *os.ProcessState) int {
 	return ps.ExitCode()
 }
 
-func attach(cmd *osexec.Cmd) (kill func() error, release func()) {
-	return func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }, func() {}
+func attach(cmd *osexec.Cmd, _ bool) (kill func() error, release func(), err error) {
+	return func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }, func() {}, nil
 }

@@ -46,6 +46,9 @@ final class FakeGuestService: @unchecked Sendable {
     /// False makes the Guest Service hang: requests get no answer (notifications sent through `notify` still go out).
     var answering: Bool { get { lock.withLock { _answering } } set { lock.withLock { _answering = newValue } } }
     private var _answering = true
+    /// False for a Guest Service that ignores `exec.start`'s `lease`.
+    var supportsLeases: Bool { get { lock.withLock { _supportsLeases } } set { lock.withLock { _supportsLeases = newValue } } }
+    private var _supportsLeases = true
     /// Sends the process's first output chunk before the exec.start response, as a racing agent might.
     var outputBeforeStartResponse = false
     var script: @Sendable ([String]) -> [Step] = { _ in [.exit(0)] }
@@ -421,7 +424,7 @@ final class FakeGuestService: @unchecked Sendable {
         if outputBeforeStartResponse, case .out(let stream, let text)? = steps.first {
             notify("exec.output", ["pid": .int(pid), "stream": .string(stream), "data": .string(Data(text.utf8).base64EncodedString())])
         }
-        respond(fd, id, result: ["pid": .int(pid)])
+        respond(fd, id, result: p["lease"] != nil && supportsLeases ? ["pid": .int(pid), "leased": true] : ["pid": .int(pid)])
         Thread.detachNewThread { [self] in
             for (i, step) in steps.enumerated() {
                 switch step {

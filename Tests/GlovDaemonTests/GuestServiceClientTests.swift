@@ -75,7 +75,7 @@ struct GuestServiceClientTests {
         let guest = try await client(f)
         f.fake.script = { _ in [.hold] }
 
-        let pid = try await guest.execStart(.init(argv: ["cat"], stdin: true, cwd: "C:\\", env: ["A": "b"], as: "system"))
+        let pid = try await guest.execStart(.init(argv: ["cat"], stdin: true, cwd: "C:\\", env: ["A": "b"], as: "system")).pid
         let started = try #require(f.fake.requests("exec.start").first)
         #expect(started["argv"] == ["cat"] && started["stdin"] == .bool(true) && started["cwd"] == "C:\\")
         #expect(started["env"] == ["A": "b"] && started["as"] == "system")

@@ -240,6 +240,7 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if err := d.stageGuest(ctx, r, bin, want); err != nil {
 		return api.GuestUpdated{}, err
 	}
+	d.peers.endCommands(r.Name)
 	for _, argv := range launchInstall(r) {
 		var out []string
 		code, err := d.runGuest(ctx, r, argv, func(line string) { out = append(out, line) })

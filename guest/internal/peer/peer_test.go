@@ -29,6 +29,7 @@ type host struct {
 	params   []string
 	output   []string
 	code     int
+	note     string
 	refuse   *proto.Error
 }
 
@@ -68,6 +69,10 @@ func (h *host) serve(c net.Conn) {
 		switch m.Method {
 		case "peer.list":
 			res = map[string]any{"peers": []map[string]string{{"vm": "win", "state": "running"}}}
+		case "peer.exec":
+			if h.note != "" {
+				res = map[string]string{"note": h.note}
+			}
 		case "peer.sync":
 			res = map[string]any{"path": `C:\glov-peer\box\proj`}
 		case "sync.manifest":
@@ -272,7 +277,11 @@ func TestExecStreamsOutputAndReturnsTheExitCode(t *testing.T) {
 	if p.VM != "win" || p.Cwd != "src" || !slices.Equal(p.Argv, []string{"dotnet", "test", "--no-build"}) {
 		t.Fatalf("params = %+v", p)
 	}
-	h.code = 0x100
+	h.note = "an old\x1b[2J service"
+	if code, _, errs := h.run(dir, "exec", "win", "--", "x"); code != 3 || !strings.HasPrefix(errs, "glov-peer: an old") || strings.Contains(errs, "\x1b") {
+		t.Fatalf("exit %d with a note: %q", code, errs)
+	}
+	h.note, h.code = "", 0x100
 	if code, _, _ := h.run(dir, "exec", "win", "--", "x"); code != 1 {
 		t.Fatalf("exit %d for a code whose low byte is 0", code)
 	}

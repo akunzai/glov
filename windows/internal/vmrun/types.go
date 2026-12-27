@@ -20,6 +20,8 @@ type ExecParams struct {
 	Cwd  string            `json:"cwd,omitempty"`
 	Env  map[string]string `json:"env,omitempty"`
 	As   string            `json:"as,omitempty"`
+	// Lease ends the command with the connection to the Guest Service.
+	Lease string `json:"lease,omitempty"`
 }
 
 // Usage is what a running VM holds on the host.

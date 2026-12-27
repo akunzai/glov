@@ -160,5 +160,5 @@ func startAs(p StartParams, id *Identity) (child, io.WriteCloser, error) {
 	}
 	cmd.Env = mergeEnv(id.Env, p.Env, false)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: id.Cred}
-	return launch(cmd, p.Stdin)
+	return launch(cmd, p.Stdin, p.Lease != "")
 }

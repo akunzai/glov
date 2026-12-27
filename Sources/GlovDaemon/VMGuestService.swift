@@ -29,6 +29,8 @@ final class Job {
     var kind = Kind.user
     /// A peer's command wrote more than `VMGuestService.maxPeerOutput`, so it was stopped and the rest dropped.
     var overflowed = false
+    /// The guest ends it with the session.
+    var leased = false
     private var discarded = false
 
     init(id: String, pid: Int, logPath: String) throws {
@@ -361,6 +363,7 @@ public actor VMGuestService {
             guard timeout.isFinite, timeout > 0, timeout <= 3600 else { throw GuestServiceUpdateError("timeout must be between 0 and 3600 seconds") }
             update = updater(binary: target.path, home: home)
             update.timeout = timeout
+            update.beforeInstall = { [self] in await stopPeerJobs() }
         } catch {
             await endUpdate()
             throw error
@@ -544,8 +547,9 @@ public actor VMGuestService {
             if let job = running[pid] { append(data, to: job) } else if startsInFlight > 0 { orphans[pid, default: []].append(event) }
         case .exit(let pid, let code):
             if let job = running[pid] {
-                job.code = code
                 running[pid] = nil
+                if job.lost { return }  // `stopPeerJobs` ended it: the code is not the command's own
+                job.code = code
                 finish(job, lost: false)
             } else if startsInFlight > 0 {
                 orphans[pid, default: []].append(event)
@@ -584,15 +588,19 @@ public actor VMGuestService {
     // MARK: exec
 
     private func startJob(_ p: Params.Exec, kind: Job.Kind = .user) async throws -> Job {
+        // Asked for first: between the guard and `startsInFlight` nothing may wait. If the session changes before the start
+        // arrives, the guest ends the command at the next heartbeat.
+        let lease = kind == .peer ? await channel.lease : nil
         guard !isUpdating || kind == .maintenance else { throw GuestServiceUpdateError("Guest Service update in progress; retry after it finishes") }
         guard !p.argv.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "argv must not be empty") }
         // The Guest Service hands its own variables to a command as SYSTEM: those of its boot, maybe from before isolation.
         let env = config.restrictsNetwork ? WindowsEgressProxy.environment.merging(p.env ?? [:]) { $1 } : p.env
-        let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: env, as: p.as)
+        let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: env, as: p.as, lease: lease)
 
         startsInFlight += 1
         defer { startsInFlight -= 1; if startsInFlight == 0 { orphans = [:] } }
-        let pid = try await client.execStart(start)
+        let started = try await client.execStart(start)
+        let pid = started.pid
 
         try FileManager.default.createDirectory(atPath: config.jobsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let id = switch kind {
@@ -602,6 +610,7 @@ public actor VMGuestService {
         }
         let job = try Job(id: id, pid: pid, logPath: config.jobsDirectory + "/" + id + ".log")
         job.kind = kind
+        job.leased = started.leased == true
         if kind == .user { nextJob += 1 }
         jobs[job.id] = job
         running[pid] = job
@@ -641,9 +650,9 @@ public actor VMGuestService {
     func endPeerWork(_ id: UUID) { peerWork[id] = nil }
 
     /// Starts a command as the signed-in user; the caller follows its log and ends it with `endPeerJob`.
-    func startPeerJob(argv: [String], cwd: String) async throws -> (id: String, logPath: String) {
+    func startPeerJob(argv: [String], cwd: String) async throws -> (id: String, logPath: String, leased: Bool) {
         let job = try await startJob(.init(vm: config.name, argv: argv, cwd: cwd, as: "user"), kind: .peer)
-        return (job.id, job.logPath)
+        return (job.id, job.logPath, job.leased)
     }
 
     struct PeerJobState { var total: Int; var code: Int?; var lost: Bool; var overflowed: Bool }
@@ -656,11 +665,31 @@ public actor VMGuestService {
     /// Stops the command if it still runs, and removes its log.
     func endPeerJob(_ id: String) async {
         guard let job = jobs[id] else { return }
-        if !job.finished { try? await client.execKill(pid: job.pid) }
+        if !job.finished { do { try await client.execKill(pid: job.pid) } catch { killOnceItAnswers(job) } }
         jobs[id] = nil
         job.discard()
         // Still in `running` until its exit arrives: busyWork names what may not have ended.
         try? FileManager.default.removeItem(atPath: job.logPath)
+    }
+
+    /// Stops every isolated VM's command before the Guest Service is replaced: one that knows no leases would leave them
+    /// running, and the new one does not know them.
+    private func stopPeerJobs() async {
+        for job in running.values where job.kind == .peer && !job.finished {
+            finish(job, lost: true)
+            do { try await client.execKill(pid: job.pid) } catch { DaemonLog.write("\(config.name): cannot stop an isolated VM's command before the update: \(error)") }
+        }
+    }
+
+    /// For a command whose kill did not arrive: the session may recover, and the command with it. A session that does not
+    /// marks it lost, and the guest ends it by its lease.
+    private func killOnceItAnswers(_ job: Job) {
+        Task {
+            while running[job.pid] === job, !stopped {
+                do { return try await client.execKill(pid: job.pid) } catch GuestServiceError.remote { return } catch {}
+                try? await clock.sleep(for: .seconds(1))
+            }
+        }
     }
 
     func setMaxPeerOutputForTesting(_ bytes: Int) { maxPeerOutput = bytes }
