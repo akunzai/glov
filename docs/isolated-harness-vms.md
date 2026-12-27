@@ -238,9 +238,9 @@ glov vm start <vm> && glov vm wait <vm> guest-ready
 glov exec <vm> --as user -- sh -c 'mkdir -p ~/.agents && ln -sT /mnt/memories ~/.agents/memories'
 ```
 
-On a Windows host, add the share with `--live` while the VM runs, and link the guest path that `glov share list <vm>`
-shows: the folder and the guest's copy are kept in step both ways. If `memories` is itself a link there, share the
-folder it points to.
+On a Windows host, add the share with `--mount`, while the VM runs or not, and link to the guest path that
+`glov share list <vm>` shows, in place of `/mnt/memories`. That path follows the real folder: it differs from the path you
+gave when `memories` is itself a link. What a mount does not support is in [windows-host.md](windows-host.md).
 
 - Right after a start, `glov exec --as user` can say that no user is signed in: run it again a moment later.
 - `ln` refuses when the VM already has notes of its own there: move them into the shared folder first.
