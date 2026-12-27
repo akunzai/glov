@@ -28,11 +28,16 @@ const signInTimeout = 2 * time.Minute
 // agy), which is never reset, so its install freezes nothing.
 const projectShare = "project"
 
-// describeHarnesses is a line per secret a harness of the new VM needs:
-// what it is, and how to define and grant it.
+// describeHarnesses is a line per secret a harness just given to the VM
+// needs: what it is, and how to define and grant it if that is still to do.
 func describeHarnesses(ctx context.Context, c caller, vm string, names []string) string {
 	var defined []string
 	var list api.Secrets
+	var grants api.SecretGrants
+	if len(names) > 0 {
+		// Without an answer, each secret is described as not granted.
+		_ = call(ctx, c, api.MethodSecretGrants, api.SecretGrantParams{VM: vm}, &grants)
+	}
 	if len(names) > 0 && call(ctx, c, api.MethodSecretList, struct{}{}, &list) == nil {
 		defined = []string{}
 		for _, s := range list.Secrets {
@@ -42,7 +47,7 @@ func describeHarnesses(ctx context.Context, c caller, vm string, names []string)
 	var b strings.Builder
 	for _, n := range names {
 		if p, err := harness.Named(n); err == nil {
-			for _, line := range p.SecretNeeds(vm, defined) {
+			for _, line := range p.SecretNeeds(vm, grants.Names, defined) {
 				b.WriteString(line + "\n")
 			}
 		}
