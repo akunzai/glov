@@ -103,6 +103,8 @@ func New(version string) *Service {
 	// Linux only (live_linux.go): live shares are a Windows host's, whose
 	// guests are Linux. Other guests answer -32601.
 	registerLive(s, mirrors, svc.hub.notify)
+	// Linux only (mount_linux.go), as live shares are.
+	registerMounts(s)
 	return svc
 }
 

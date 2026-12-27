@@ -49,6 +49,8 @@ func main() {
 		exitOn(uninstall())
 	case flag.Arg(0) == display.HelperCommand:
 		exitOn(display.RunHelper(flag.Args()[1:]))
+	case flag.Arg(0) == mountCommand:
+		exitOn(runMount(flag.Args()[1:]))
 	case flag.NArg() > 0:
 		flag.Usage()
 		os.Exit(2)

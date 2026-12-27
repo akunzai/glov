@@ -439,6 +439,19 @@ func describeProgress(p api.SyncProgress) string {
 	return line
 }
 
+// describeMount is a mounted share's line in glov share status.
+func describeMount(s api.ShareInfo, vm string) string {
+	switch s.MountState {
+	case api.Mounted:
+		return fmt.Sprintf("%s: mounted at %s, connected for %d s", s.Name, s.GuestPath, int(s.MountedSeconds))
+	case api.MountFailed:
+		return fmt.Sprintf("%s: failed to mount: %s", s.Name, s.MountProblem)
+	case api.Mounting:
+		return s.Name + ": mounting; the guest is not connected"
+	}
+	return fmt.Sprintf("%s: mounts when VM %s runs", s.Name, vm)
+}
+
 // syncCacheDir is where glov keeps a VM's host hash caches:
 // %LOCALAPPDATA%\glov\vms\<vm>\sync, which glov vm delete removes.
 func syncCacheDir(vm string) (string, error) {
@@ -518,6 +531,10 @@ func runShareStatus(ctx context.Context, c caller, vm, name string, watch bool) 
 			if s.Mode == share.Live && (name == "" || s.Name == name) &&
 				!slices.ContainsFunc(list, func(p api.SyncProgress) bool { return p.Share == s.Name }) {
 				fmt.Printf("%s: live, but no agent keeps it in step (glov share sync %s %s starts one)\n", s.Name, vm, s.Name)
+				idle++
+			}
+			if s.Mount && (name == "" || s.Name == name) {
+				fmt.Println(describeMount(s, vm))
 				idle++
 			}
 		}

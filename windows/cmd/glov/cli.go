@@ -547,6 +547,8 @@ func parseShare(args []string) (command, error) {
 				return command{}, usageError("--ro and --live do not go together: a live share is written both ways")
 			}
 			cmd.share.Mode = map[string]share.Mode{"--ro": share.RO, "--live": share.Live}[a]
+		case verb == "add" && a == "--mount":
+			cmd.share.Mount = true
 		case verb == "sync" && a == "--verify":
 			cmd.verify = true
 		case verb == "status" && (a == "--watch" || a == "-w"):
@@ -585,7 +587,7 @@ func parseShare(args []string) (command, error) {
 			cmd.share.Name = pos[1]
 		}
 	case verb == "add":
-		return command{}, usageError("usage: glov share add <vm> <name> <host-folder> [--ro|--live] [--exclude PATTERN]...")
+		return command{}, usageError("usage: glov share add <vm> <name> <host-folder> [--mount] [--ro|--live] [--exclude PATTERN]...")
 	case verb == "remove":
 		return command{}, usageError("usage: glov share remove <vm> <name>")
 	case verb == "agent":

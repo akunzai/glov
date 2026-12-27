@@ -63,6 +63,11 @@ type fakeRunner struct {
 	// secrets is each secrets.sync's params; secretsFail fails them.
 	secrets     []any
 	secretsFail error
+	// mounts is each mount.sync's params, answered with mountFail and
+	// mountProblems.
+	mounts        []any
+	mountFail     error
+	mountProblems string
 	// mode is what display.set answers, fitted its params.
 	mode   api.ScreenSize
 	fitted []api.ScreenSize
@@ -518,6 +523,14 @@ func (f *fakeRunner) GuestCall(ctx context.Context, id, method string, params, r
 		defer f.mu.Unlock()
 		f.secrets = append(f.secrets, params)
 		return f.secretsFail
+	case "mount.sync":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.mounts = append(f.mounts, params)
+		if f.mountFail != nil {
+			return f.mountFail
+		}
+		return json.Unmarshal([]byte(cmp.Or(f.mountProblems, "{}")), result)
 	case "display.set":
 		f.mu.Lock()
 		defer f.mu.Unlock()

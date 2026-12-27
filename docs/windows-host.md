@@ -7,7 +7,8 @@ Guest Service protocol, for the features it has:
 - Linux VMs: Ubuntu 26.04 LTS (the default) or Debian 13, from the distros' x86_64 cloud images.
 - [Windows 11 VMs](#windows-vms): Professional or Home, installed unattended from Microsoft's own media.
 - `glov exec`, `glov cp`, `glov ssh`, `glov vm console`, and [shares](#shares): `glov share sync` copies a host
-  folder into the guest, and a live share keeps the two in step both ways (no mount in either case).
+  folder into the guest, a live share keeps the two in step both ways, and a mounted share shows a Linux guest the
+  folder itself.
 - Every Linux VM is isolated: no network adapter, its only way out an egress allowlist proxy in `glovd` (`--egress open`
   for any public host); for coding-agent harnesses, model-API keys kept on the host and a template that
   `glov vm reset` returns each task to.
@@ -252,9 +253,14 @@ window's pictures. Its input and yours do not mix within one call, but take turn
 
 ## Shares
 
-The guest never mounts a host folder. `glov share add <vm> <name> <folder>` names one, which the guest sees at
-`/mnt/<drive>/<path>` (a Windows guest at `C:\mnt\<drive>\<path>`) in its own file system, and one of two ways copies it
-there:
+`glov share add <vm> <name> <folder>` names a host folder, which the guest sees at `/mnt/<drive>/<path>` (a Windows
+guest at `C:\mnt\<drive>\<path>`), in one of three ways:
+
+| Use | For | The guest has |
+| --- | --- | --- |
+| `glov share sync` | one-way input, such as a checkout to build | a copy, as of the last sync |
+| `--live` (Linux guests) | a project both sides edit | a copy at disk speed, kept in step |
+| `--mount` (Linux guests) | a small folder both sides write, such as notes shared with a VM | the host folder itself |
 
 - `glov share sync <vm> <name>` mirrors the host folder into the guest once: changed files are written, and files the
   host lacks are deleted. Run it again after host edits.
@@ -264,6 +270,9 @@ there:
   both sides since they last matched keeps the newer one; the other is lost, and `glov share status <vm>` lists the
   path. `glov share sync` on a live share asks its agent for a full comparison at once. The agent exits, letting go of
   the folder, within seconds of the VM stopping or being deleted or of `share remove`.
+- `glov share add <vm> <name> <folder> --mount [--ro]` (Linux guests) mounts the folder: at once on a running VM, and
+  by itself whenever the VM starts. There is nothing to sync and no conflict to lose an edit to. See
+  [Mounted shares](#mounted-shares).
 
 A live share's guest copy is ext4, so `git status` and builds in the guest run at disk speed. Some limits:
 
@@ -281,6 +290,33 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
 - The guest watches the copy with inotify, one watch per directory. A tree with more directories than the guest's
   `fs.inotify.max_user_watches` stops the agent with that error in its log; raise the limit with `sysctl` in the
   guest.
+
+### Mounted shares
+
+`glovd` reads and writes the folder as you, for the guest it belongs to alone; what each side writes is what the other
+reads next. Every file access goes to the host and back, so use it for small folders and `--live` for a whole project.
+
+- A folder given as a link is resolved, and `share add` prints the real folder; the guest path follows that one.
+- `--ro` is enforced on the host, so root in the guest cannot write either.
+- Every user and process in the VM can use the share, whatever modes and owner its files show.
+- `glov share list` and `glov share status` show `mounting`, `mounted` or `failed` with the reason. A guest folder that
+  already holds files, such as the copy of an earlier share, is not hidden: the mount fails. Move them in the guest, then
+  remove the share and add it again.
+- While `glovd` is away, as during `glov host install`, file access in the guest waits up to 5 s and then fails with an
+  I/O error. It works again by itself once `glovd` is back. A working directory stays valid; files that were open
+  must be opened again.
+
+What it does not do:
+
+- No change notifications: a program in the guest that watches the folder (inotify) hears nothing of the host's
+  edits, and one on the host's side does hear of the guest's. A program that polls works.
+- File modes are not kept: every file shows as `0755`, so scripts run, and `chmod` succeeds without effect.
+- The guest cannot make symbolic links, hard links or special files there. A symbolic link made on Windows shows as a
+  link and leads where its target says within the guest; a junction does not show at all.
+- Names follow Windows: no difference between upper and lower case, and none of the names listed above for a live share.
+- Windows' rules for open files hold: a folder with an open file in it cannot be renamed, and a file a Windows
+  program holds open without sharing cannot be opened.
+- File locks work between programs in the guest, not between guest and host.
 
 ## Where things are
 

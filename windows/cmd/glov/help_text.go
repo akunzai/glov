@@ -189,13 +189,17 @@ copying from the guest) or in
 %LOCALAPPDATA%\glov\scratch`},
 	}},
 	{path: "share add", summary: "Share a host folder with a VM", forms: []helpForm{
-		{"share add <vm> <name> <host-folder> [--ro|--live] [--exclude PATTERN]...", `Share a host folder with a VM: the guest sees it at
+		{"share add <vm> <name> <host-folder> [--mount] [--ro|--live] [--exclude PATTERN]...", `Share a host folder with a VM: the guest sees it at
 /mnt/<drive>/<path>, such as /mnt/c/src/proj (in a
 Windows guest C:\mnt\c\src\proj); --ro
 keeps cp from the guest out of it; --live keeps the
 folder and the guest copy in step both ways while the
 VM runs (a change made on both sides keeps the newer
 one), through a glov share agent in the background;
+--mount (Linux guests) mounts the folder itself, with no
+copy to sync, for small folders both sides write: files
+open more slowly than a copy's, and with --ro the guest
+cannot write them;
 --exclude takes a gitignore pattern a sync leaves
 alone (repeatable)`},
 	}},
@@ -215,9 +219,10 @@ cancels it, in the guest too; for a live share, asks
 its agent for a full round, starting the agent if
 none runs`},
 	}},
-	{path: "share status", summary: "Show the running syncs and the live shares", forms: []helpForm{
+	{path: "share status", summary: "Show the running syncs and the live and mounted shares", forms: []helpForm{
 		{"share status <vm> [<name>] [--watch]", `Show the running syncs and the file the guest is on,
-and the live shares with their latest conflicts;
+the live shares with their latest conflicts, and the
+mounted shares;
 --watch (-w) repeats every 2 s until none runs`},
 	}},
 	{path: "egress list", summary: "Print an isolated VM's egress allowlist", forms: []helpForm{

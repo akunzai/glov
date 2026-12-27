@@ -250,6 +250,9 @@ func listenPorts(spec Spec, id guid.GUID) ([]hostPort, error) {
 	if spec.Peers != nil {
 		listen("peer VMs", PeerPort, spec.Peers)
 	}
+	if spec.Mounts != nil {
+		listen("mounted shares", MountPort, spec.Mounts)
+	}
 	return ports, errors.Join(errs...)
 }
 

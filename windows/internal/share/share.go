@@ -1,5 +1,5 @@
 // Package share holds a VM's shares on a Windows host: host folders that
-// glov share sync mirrors into the guest, each at /mnt/<drive>/<path> (the
+// glov share sync mirrors into the guest or a Linux guest mounts, each at /mnt/<drive>/<path> (the
 // WSL convention). A share is also
 // part of the VM's copy allowlist. Paths here are canonical Windows paths
 // (X:\dir\...), as Canonical returns them, compared without case as NTFS
@@ -30,6 +30,9 @@ type Share struct {
 	Name     string `json:"name"`
 	HostPath string `json:"hostPath"`
 	Mode     Mode   `json:"mode"`
+	// Mount: a Linux guest mounts the folder itself (RO or RW) instead of
+	// getting a copy of it.
+	Mount bool `json:"mount,omitzero"`
 	// Exclude holds gitignore patterns, relative to the share root
 	// (CompileExcludes).
 	Exclude []string `json:"exclude,omitempty"`
@@ -164,6 +167,12 @@ func Check(s Share, existing []Share, protected []Protected) (Share, error) {
 	default:
 		return Share{}, fmt.Errorf("share mode %q: want ro, rw or live", s.Mode)
 	}
+	if s.Mount && s.Mode == Live {
+		return Share{}, fmt.Errorf("share %s: --live keeps a copy in step and --mount makes none: choose one", s.Name)
+	}
+	if s.Mount && len(s.Exclude) > 0 {
+		return Share{}, fmt.Errorf("share %s: a mounted share shows the whole folder, so it takes no --exclude", s.Name)
+	}
 	if _, err := GuestPath(s.HostPath); err != nil {
 		return Share{}, err
 	}
@@ -243,7 +252,11 @@ func Allowed(path string, shares []Share, extra []string, write bool) bool {
 
 // Describe is the line glov share list prints for s.
 func (s Share) Describe() string {
-	line := fmt.Sprintf("%s (%s): %s -> %s", s.Name, s.Mode, s.HostPath, s.GuestPath())
+	mode := string(s.Mode)
+	if s.Mount {
+		mode += ", mount"
+	}
+	line := fmt.Sprintf("%s (%s): %s -> %s", s.Name, mode, s.HostPath, s.GuestPath())
 	if len(s.Exclude) > 0 {
 		line += ", exclude " + strings.Join(s.Exclude, " ")
 	}

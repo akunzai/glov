@@ -33,12 +33,13 @@ var (
 	harnessSignIn = &guestSetting{harnessMode.name, harnessMode.timeout, func(d *Daemon, ctx context.Context, r store.Record) error {
 		return d.applyHarnessMode(ctx, r, true)
 	}}
-	gitSignIns   = &guestSetting{"git sign-ins", 30 * time.Second, (*Daemon).applyGitSignIns}
-	trustedCerts = &guestSetting{"trusted certificates", 60 * time.Second, (*Daemon).applyTrust}
+	gitSignIns    = &guestSetting{"git sign-ins", 30 * time.Second, (*Daemon).applyGitSignIns}
+	mountedShares = &guestSetting{"mounted shares", 60 * time.Second, (*Daemon).applyMounts}
+	trustedCerts  = &guestSetting{"trusted certificates", 60 * time.Second, (*Daemon).applyTrust}
 )
 
 // sessionSettings are applied, in this order, when a Guest Service answers.
-var sessionSettings = []*guestSetting{tmpfsSecrets, harnessMode, gitSignIns, trustedCerts}
+var sessionSettings = []*guestSetting{mountedShares, tmpfsSecrets, harnessMode, gitSignIns, trustedCerts}
 
 // lockSettings keeps others from changing the settings in the VM's guest
 // until unlock: two of them may edit one file, and an older value must not

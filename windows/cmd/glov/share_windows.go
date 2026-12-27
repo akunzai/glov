@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/rpc"
@@ -24,8 +25,19 @@ func runShare(ctx context.Context, c *rpc.Client, cmd command) error {
 		if err != nil {
 			return err
 		}
-		if _, err := share.Check(share.Share{Name: s.Name, HostPath: abs, Mode: s.Mode, Exclude: s.Exclude}, nil, share.HostProtected()); err != nil {
+		if _, err := share.Check(share.Share{Name: s.Name, HostPath: abs, Mode: s.Mode, Mount: s.Mount, Exclude: s.Exclude}, nil, share.HostProtected()); err != nil {
 			return err
+		}
+		if s.Mount {
+			// The mount serves the real folder, whatever led to it here.
+			real, err := share.Resolve(s.HostPath)
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(real, abs) {
+				fmt.Printf("%s is a link; sharing the folder it leads to, %s\n", abs, real)
+			}
+			s.HostPath = real
 		}
 		if s.HostPath, err = share.Canonical(s.HostPath); err != nil {
 			return err
@@ -38,6 +50,12 @@ func runShare(ctx context.Context, c *rpc.Client, cmd command) error {
 			return err
 		}
 		fmt.Println("added share " + info.Describe())
+		switch info.MountState {
+		case api.MountFailed:
+			return fmt.Errorf("share %s added, but not mounted", s.Name)
+		case api.Mounting:
+			fmt.Println("it mounts once the Guest Service answers (glov share status " + cmd.vm + ")")
+		}
 		if s.Mode == share.Live {
 			var vm api.VMInfo
 			if call(ctx, c, api.MethodVMStatus, api.VMParams{VM: cmd.vm}, &vm) == nil && vm.State != "stopped" {

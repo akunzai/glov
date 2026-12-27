@@ -274,6 +274,41 @@ guest side and reads files from it. `id`, `root` and `exclude` mean what they do
   the file's stat key when the chunk was read; the host reads the file again from offset 0 when it changes between
   chunks.
 
+### Mounted shares
+
+A mounted share (Windows host, Linux guests only; others answer -32601) is the host folder itself, with no copy. The
+guest's kernel mounts it with FUSE, and the Guest Service passes the kernel's messages to `glovd` and the answers back.
+
+- `mount.sync {shares: [{name, path, readOnly?}]}` makes the guest's mounts exactly these. The host sends it whenever a
+  Guest Service answers, and when a mounted share is added or removed on a running VM. Each share gets a systemd unit
+  `glov-mount-<name>.service`, which runs `glov-guest mount-share [--ro] <name> <path>`. The units are the guest's
+  record of its mounts: they mount at boot before the Guest Service answers, and outlive it, updates included.
+  The result is `{problems?: {<name>: <why>}}`: no `/dev/fuse`, a unit that does not start, or files already at `path`,
+  which the mount would hide.
+- **Direction**: the guest connects to vsock port 4027 on CID 2, one connection per share. `glovd` binds it for the VM's
+  ID as it does port 4024 ([Isolated VM egress proxy](#isolated-vm-egress-proxy)); `glov-broker` has no part in it. Any
+  process in the guest can connect, so the VM is the boundary: files show as the user `glov`'s (root's in a VM without
+  one), and every user of the VM may use them.
+- **First line**: `glov-mount 1 <uid> <name>` and a newline, within 10 s and at most 128 bytes. The host closes the
+  connection of a name that is no mounted share of that VM. A second connection for a share ends the first, and removing
+  the share ends it at once.
+- **Then** the kernel's FUSE messages (`linux/fuse.h`, 7.28 or later), unchanged and framed by their own length field, in
+  both directions. The Guest Service answers `INIT` itself, so the mount does not depend on a connection. It asks for no
+  writeback cache, and the host gives every entry and attribute a lifetime of zero, so each access asks the host.
+- **Reconnecting**: the Guest Service remembers the path of every node the kernel holds, from the answers it passes. After
+  the first line of a new connection it sends one message per node with the opcode `0x676c6f76`, the node in the
+  header, and `{file ID u64, lookups u64, path below the share, NUL}` as its body; there is no answer. A working
+  directory thus stays valid. Open files do not: their handles answer `ESTALE`.
+- **Host away**: a request waits up to 5 s for a connection and then fails with `EIO`. One already sent when the
+  connection ends fails with `EIO` at once, and a host that leaves a request unanswered for a minute is disconnected.
+- **Host side** (`windows/internal/mount`): the guest, root included, is assumed hostile. It names files one path
+  component at a time; a name Windows would read as another path or name is refused (separators, `:` and so drives
+  and alternate data streams, device names, trailing dots and spaces), and `os.Root` keeps what is left inside the
+  folder whatever links or junctions it holds. Making links and special files is refused, and so is every change
+  of a read-only share, whatever the guest's mount flags say. A malformed or oversized message ends that connection.
+  A connection has at most 16 requests under way, 512 open files and 131,072 nodes (32 MiB of paths), and a VM 64
+  connections.
+
 ## Notifications
 
 | Notification | Params |

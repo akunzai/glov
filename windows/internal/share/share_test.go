@@ -121,3 +121,15 @@ func TestAShareMayNameItsOwnGuestPath(t *testing.T) {
 		t.Error("a share below another's named guest path was accepted")
 	}
 }
+
+func TestAMountedShareIsNoCopy(t *testing.T) {
+	s, err := Check(Share{Name: "n", HostPath: `C:\n`, Mount: true}, nil, nil)
+	if err != nil || s.Mode != RW || s.Describe() != `n (rw, mount): C:\n -> /mnt/c/n` {
+		t.Errorf("%q, %v", s.Describe(), err)
+	}
+	for _, s := range []Share{{Name: "n", HostPath: `C:\n`, Mount: true, Mode: Live}, {Name: "n", HostPath: `C:\n`, Mount: true, Exclude: []string{"x"}}} {
+		if _, err := Check(s, nil, nil); err == nil {
+			t.Errorf("%+v taken", s)
+		}
+	}
+}
