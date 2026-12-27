@@ -581,6 +581,9 @@ glov egress allow <vm> registry-1.docker.io auth.docker.io production.cloudfront
 - `dockerd` pulls through the guest's proxy (a systemd drop-in). Containers and builds get `http://172.17.0.1:3128`
   from `~/.docker/config.json`, where `glov-docker-proxy.service` relays to the same proxy. So the VM's allowlist holds
   for them too, and a program that ignores the proxy variables gets nowhere.
+- A container gets the proxy variables, so HTTP to another container by name (`http://web` between Compose services)
+  goes to the proxy too and is answered 403. List the names in the calling service's `environment`, as both `NO_PROXY`
+  and `no_proxy`: `localhost,127.0.0.1,web`. Other TCP between containers (a database, say) is not affected.
 - A container has its own trust store. A host that a granted secret is bound to is answered with the egress CA's
   certificate, which a container does not trust; mount the guest's `/etc/ssl/certs/ca-certificates.crt` into it if it
   must reach such a host.
