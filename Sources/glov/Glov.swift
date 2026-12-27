@@ -42,9 +42,7 @@ struct VMCommand: AsyncParsableCommand {
                 if list.vms.isEmpty {
                     print(remoteDaemon.map { "no VMs on \($0.host)" } ?? "no VMs in \(GlovHome.resolve().path)")
                 }
-                for vm in list.vms {
-                    print(vm.name.padding(toLength: 24, withPad: " ", startingAt: 0) + (vm.engine ?? "").padding(toLength: 6, withPad: " ", startingAt: 0) + vm.state)
-                }
+                for line in TextTable.lines(list.vms.map { [$0.name, $0.engine ?? "", $0.state] }) { print(line) }
             }
         }
     }

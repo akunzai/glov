@@ -160,7 +160,7 @@ func TestParse(t *testing.T) {
 func TestPrintList(t *testing.T) {
 	var b strings.Builder
 	printList(&b, []vmRow{{"dev", "hcs", "stopped"}, {"a-very-long-vm-name-indeed", "hcs", "running"}}, "no VMs")
-	want := "dev                     hcs   stopped\na-very-long-vm-name-indeedhcs   running\n"
+	want := "dev                         hcs  stopped\na-very-long-vm-name-indeed  hcs  running\n"
 	if b.String() != want {
 		t.Fatalf("list =\n%q\nwant\n%q", b.String(), want)
 	}

@@ -920,9 +920,40 @@ func printList(w io.Writer, vms []vmRow, empty string) {
 		fmt.Fprintln(w, empty)
 		return
 	}
-	for _, v := range vms {
-		fmt.Fprintf(w, "%-24s%-6s%s\n", v.name, v.engine, v.state)
+	rows := make([][]string, len(vms))
+	for i, v := range vms {
+		rows[i] = []string{v.name, v.engine, v.state}
 	}
+	for _, line := range tableLines(rows) {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// tableLines lays rows of equal length out in columns as wide as their longest cell, two spaces apart. Cells are never
+// cut, so a VM name can be copied from the output.
+func tableLines(rows [][]string) []string {
+	var widths []int
+	for _, r := range rows {
+		for i, cell := range r {
+			if i == len(widths) {
+				widths = append(widths, 0)
+			}
+			widths[i] = max(widths[i], len(cell))
+		}
+	}
+	lines := make([]string, len(rows))
+	for i, r := range rows {
+		var b strings.Builder
+		for j, cell := range r {
+			if j == len(r)-1 {
+				b.WriteString(cell)
+			} else {
+				fmt.Fprintf(&b, "%-*s  ", widths[j], cell)
+			}
+		}
+		lines[i] = b.String()
+	}
+	return lines
 }
 
 type vmRow struct{ name, engine, state string }
