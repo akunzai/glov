@@ -64,7 +64,7 @@ func follow(ctx context.Context, c caller, vm, job string, w io.Writer) (int, er
 		return 0, err
 	}
 	if res.State == jobrun.Lost {
-		return 0, errors.New("lost track of the command: the VM stopped or rebooted, or its Guest Service was replaced")
+		return 0, errors.New("lost track of the command: the VM stopped or rebooted, or its Guest Service restarted")
 	}
 	return res.Code, nil
 }

@@ -4,6 +4,7 @@ package guestservice
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"runtime"
@@ -30,6 +31,8 @@ type Info struct {
 	Hostname        string  `json:"hostname"`
 	User            *string `json:"user"`
 	BootID          string  `json:"bootId"`
+	// ServiceID is this process's: another one knows nothing of the commands it started.
+	ServiceID string `json:"serviceId"`
 }
 
 // infoParams are guest.info's. Lease names the host session that asks; a host
@@ -40,12 +43,13 @@ type infoParams struct {
 
 type Service struct {
 	version string
+	id      string
 	hub     *hub
 	server  *proto.Server
 }
 
 func New(version string) *Service {
-	svc := &Service{version: version, hub: newHub(), server: proto.NewServer()}
+	svc := &Service{version: version, id: rand.Text(), hub: newHub(), server: proto.NewServer()}
 	mgr := exec.NewManager(svc.hub.notify)
 	s := svc.server
 	s.Handle("guest.info", func(p infoParams) (Info, error) {
@@ -104,7 +108,7 @@ func New(version string) *Service {
 
 func (s *Service) info() Info {
 	host, user, boot := hostInfo()
-	return Info{protocolVersion, s.version, runtime.GOOS, runtime.GOARCH, host, user, boot}
+	return Info{protocolVersion, s.version, runtime.GOOS, runtime.GOARCH, host, user, boot, s.id}
 }
 
 // rebootResult restarts the guest once the reply is on the wire. An undelivered

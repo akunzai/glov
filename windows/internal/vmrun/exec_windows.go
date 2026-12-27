@@ -19,7 +19,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
-// guest is the running VM id's Guest Service connection and boot.
+// guest is the running VM id's Guest Service connection and guestInfo.run.
 func (m *Manager) guest(id string) (*rpc.Client, string, error) {
 	r, ok := m.get(id)
 	if !ok {
@@ -64,7 +64,7 @@ func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool 
 }
 
 func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool *Spool) (job string, leased bool, err error) {
-	c, bootID, err := m.guest(id)
+	c, run, err := m.guest(id)
 	if err != nil {
 		return "", false, err
 	}
@@ -80,7 +80,7 @@ func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool 
 	if err := c.Call(ctx, "exec.start", p, &res); err != nil {
 		return "", false, err
 	}
-	return j.started(res.PID, bootID, spool), res.Leased, nil
+	return j.started(res.PID, run, spool), res.Leased, nil
 }
 
 // ExecEnd ends a job of ExecSpool if it still runs, and forgets it. While the

@@ -64,7 +64,7 @@ func TestJobsOfAnotherBootAreLost(t *testing.T) {
 	j := newJobs()
 	old := j.started(1, "b1", nil)
 	cur := j.started(2, "b2", nil)
-	j.rebooted("b2")
+	j.keepOnly("b2")
 	if r, _ := j.read(old, 0, 10); !r.Lost {
 		t.Error("old boot's job not lost")
 	}
