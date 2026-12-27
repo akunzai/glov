@@ -20,7 +20,7 @@ struct GuestSettingChange: Equatable, Sendable {
     }
 
     /// The settings to apply now, in the order a session applies them.
-    var settings: [GuestReconciler.Setting] = []
+    var settings: [GuestSetting] = []
     /// The whole session's reconciliation to run again: an install ended, which held the Windows setup back.
     var sessionPass = false
     /// Markers to leave for the next session, and markers whose work no longer applies.
@@ -29,7 +29,7 @@ struct GuestSettingChange: Equatable, Sendable {
 
     static func derive(from old: VMConfig, to new: VMConfig, requests: Set<Request> = []) -> GuestSettingChange {
         var change = GuestSettingChange()
-        var settings: Set<GuestReconciler.Setting> = []
+        var settings: Set<GuestSetting> = []
         let before = old.egress, after = new.egress
 
         if before?.trust != after?.trust { settings.insert(.trust) }
@@ -59,14 +59,9 @@ struct GuestSettingChange: Equatable, Sendable {
             change.mark.insert(.partitionResize)
         }
         change.sessionPass = old.install != nil && new.install == nil
-        change.settings = GuestReconciler.Setting.allCases.filter(settings.contains)
+        change.settings = GuestSetting.allCases.filter(settings.contains)
         return change
     }
-
-    /// The Windows setup a guest gets from its Guest Service session: applied now only while that answers, since its
-    /// markers or vm.json carry it to the next session anyway. The others are tried whenever the Guest Service runs, so
-    /// the caller hears of a secret it could not take out of the guest.
-    static let waitsForAnsweringGuest: Set<GuestReconciler.Setting> = [.partitionResize, .dns, .ssh, .passwordNeverExpires, .egressProxy]
 
     /// Leaves the markers in the VM's `directory`, for whichever session applies them. Run while holding the VM's
     /// vm.json lock, so that of two changes in a row the later one's markers stay.

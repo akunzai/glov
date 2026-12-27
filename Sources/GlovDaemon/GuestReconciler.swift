@@ -51,18 +51,6 @@ enum CompletedGuestWork: String, Sendable, CaseIterable {
 
 /// Reconciles host-desired guest settings serially per VM on each Guest Service session and on demand.
 public actor GuestReconciler {
-    public enum Setting: Sendable, Equatable, CaseIterable {
-        case tmpfsSecrets
-        case harnessMode
-        case gitSignIns
-        case trust
-        case partitionResize
-        case dns
-        case ssh
-        case passwordNeverExpires
-        case egressProxy
-    }
-
     public struct GuestOps: Sendable {
         public var sessionInfo: @Sendable () async -> GuestInfo?
         /// Sends a request to the Guest Service; `client` is the only caller.
@@ -225,10 +213,11 @@ public actor GuestReconciler {
     }
 
     /// Reconciles one setting on demand, serialized with session passes and other on-demand calls. Runs immediately
-    /// even while a Guest Service update defers automatic session passes. Returns the problem, if any.
+    /// even while a Guest Service update defers automatic session passes. `endingInstall`: Windows is installed, though
+    /// vm.json does not say so yet. Returns the problem, if any.
     @discardableResult
-    public func reconcile(_ setting: Setting, force: Bool = false) async -> String? {
-        let task = enqueue { await self.apply(setting, force: force) }
+    func reconcile(_ setting: GuestSetting, force: Bool = false, endingInstall: Bool = false) async -> String? {
+        let task = enqueue { await self.apply(setting, force: force, endingInstall: endingInstall) }
         return await task.value
     }
 
@@ -282,25 +271,13 @@ public actor GuestReconciler {
             wakeWaiters()
         }
         guard !Task.isCancelled, !stopped else { return }
-        let settings = await settingsForSession()
-        for setting in settings {
+        let os = await ops.sessionInfo()?.os
+        for setting in GuestSetting.allCases where setting.guestOS == os {
             guard !Task.isCancelled, !stopped else { return }
             _ = await apply(setting, force: false)
         }
         guard !Task.isCancelled, !stopped else { return }
         finished = true
-    }
-
-    private func settingsForSession() async -> [Setting] {
-        guard let info = await ops.sessionInfo() else { return [] }
-        switch info.os {
-        case "linux":
-            return [.tmpfsSecrets, .harnessMode, .gitSignIns, .trust]
-        case "windows":
-            return await desired.allowWindowsSetup() ? [.egressProxy, .partitionResize, .dns, .ssh, .passwordNeverExpires] : []
-        default:
-            return []
-        }
     }
 
     private func cancelWaiter(_ id: UUID) {
@@ -320,60 +297,61 @@ public actor GuestReconciler {
 
     // MARK: settings
 
-    private func apply(_ setting: Setting, force: Bool) async -> String? {
-        switch setting {
-        case .tmpfsSecrets:
-            await deliverSecrets()
-        case .harnessMode:
-            await applyHarnessMode(force: force)
-        case .gitSignIns:
-            await applyGitSignIns()
-        case .trust:
-            await applyTrust()
-        case .partitionResize:
-            await applyPartitionResize()
-        case .dns:
-            await applyDNS()
-        case .ssh:
-            await applySSH()
-        case .passwordNeverExpires:
-            await applyPasswordNeverExpires()
-        case .egressProxy:
-            await applyEgressProxy()
+    /// Applies `setting` where the guest is one that has it, and answers what went wrong.
+    private func apply(_ setting: GuestSetting, force: Bool, endingInstall: Bool = false) async -> String? {
+        guard !Task.isCancelled, await ops.sessionInfo()?.os == setting.guestOS else { return nil }
+        if setting.isWindowsSetup, !endingInstall { guard await desired.allowWindowsSetup() else { return nil } }
+        return switch setting {
+        case .tmpfsSecrets: await deliverSecrets()
+        case .harnessMode: await applyHarnessMode(force: force)
+        case .gitSignIns: await applyGitSignIns()
+        case .trust: await applyTrust()
+        case .egressProxy: await applyEgressProxy()
+        case .partitionResize: await applyPartitionResize()
+        case .dns: await applyDNS()
+        case .ssh: await applySSH()
+        case .passwordNeverExpires: await applyPasswordNeverExpires()
         }
     }
 
-    private func deliverSecrets() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard let source = desired.tmpfsSecrets, let list = await source() else { return nil }
-        guard let info = await ops.sessionInfo(), info.os == "linux" else { return nil }
-        guard !Task.isCancelled else { return nil }
-        // Before the request: a guest whose answer is lost may have written them all the same.
-        if !list.isEmpty { secretsBoot = info.bootId }
+    /// Runs `body`, and logs and answers "cannot <what>: <error>" when it fails; a cancelled pass says nothing.
+    private func attempt(_ what: String, _ body: () async throws -> Void) async -> String? {
         do {
-            try await ops.client(vm: vmName).secretsSync(owner: CloudInitSeed.user, secrets: list)
-            DaemonLog.write("\(vmName): tmpfs secrets now \(list.isEmpty ? "none" : list.map(\.name).joined(separator: ", "))")
+            try await body()
             return nil
         } catch {
             if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot deliver tmpfs secrets (\(list.map(\.name).joined(separator: ", "))): \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
+            let problem = "cannot \(what): \(error)"
+            log(problem)
             return problem
         }
     }
 
+    private func log(_ line: String) { DaemonLog.write("\(vmName): \(line)") }
+
+    private func deliverSecrets() async -> String? {
+        // The session is asked for after the secrets: a guest that restarted meanwhile is the one that gets them.
+        guard let list = await desired.tmpfsSecrets?(), let info = await ops.sessionInfo(), info.os == GuestSetting.tmpfsSecrets.guestOS,
+              !Task.isCancelled
+        else { return nil }
+        // Before the request: a guest whose answer is lost may have written them all the same.
+        if !list.isEmpty { secretsBoot = info.bootId }
+        let names = list.map(\.name).joined(separator: ", ")
+        return await attempt("deliver tmpfs secrets (\(names))") {
+            try await ops.client(vm: vmName).secretsSync(owner: CloudInitSeed.user, secrets: list)
+            log("tmpfs secrets now \(list.isEmpty ? "none" : names)")
+        }
+    }
+
     private func applyHarnessMode(force: Bool) async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard let source = desired.harnessMode, let (profiles, subscribed) = await source() else { return nil }
-        guard let info = await ops.sessionInfo(), info.os == "linux" else { return nil }
-        do {
+        guard let (profiles, subscribed) = await desired.harnessMode?() else { return nil }
+        return await attempt("switch the harness sign-in") {
             let marker = try await readGuestText(HarnessMode.markerPath)
-            if !force, HarnessMode.parseMarker(marker ?? "") == subscribed { return nil }
-            let vm = vmName
+            if !force, HarnessMode.parseMarker(marker ?? "") == subscribed { return }
             let environment = try await readGuestText("/etc/environment") ?? ""
-            let wanted = HarnessMode.environment(environment, profiles: profiles, subscribed: subscribed, vm: vm)
+            let wanted = HarnessMode.environment(environment, profiles: profiles, subscribed: subscribed, vm: vmName)
             if wanted != environment { try await writeGuestText("/etc/environment", wanted, as: "system") }
-            let edits = HarnessMode.edits(profiles: profiles, subscribed: subscribed, vm: vm)
+            let edits = HarnessMode.edits(profiles: profiles, subscribed: subscribed, vm: vmName)
             var paths: [String] = []
             for edit in edits where !paths.contains(edit.path) { paths.append(edit.path) }
             for path in paths {
@@ -384,24 +362,16 @@ public actor GuestReconciler {
                 }
                 if edited != text { try await writeGuestText(full, edited, as: "user") }
             }
-            guard !Task.isCancelled else { return nil }
+            try Task.checkCancellation()
             try await writeGuestText(HarnessMode.markerPath, HarnessMode.marker(subscribed), as: "system")
-            DaemonLog.write("\(vm): harnesses on subscriptions now \(subscribed.isEmpty ? "none" : subscribed.sorted().joined(separator: ", "))")
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot switch the harness sign-in: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+            log("harnesses on subscriptions now \(subscribed.isEmpty ? "none" : subscribed.sorted().joined(separator: ", "))")
         }
     }
 
     private func applyGitSignIns() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard let source = desired.gitSignIns, let entries = await source() else { return nil }
-        guard let info = await ops.sessionInfo(), info.os == "linux" else { return nil }
+        guard let entries = await desired.gitSignIns?() else { return nil }
         let home = "/home/\(CloudInitSeed.user)/"
-        do {
+        return await attempt("set up git sign-ins") {
             if !entries.isEmpty { try await put(GitSignIn.helperPath, GitSignIn.helper, as: "system", mode: "755") }
             try await put(GitSignIn.signInsPath, GitSignIn.signIns(entries), as: "system", mode: "644")
             let gitConfig = try await readGuestText(GitSignIn.gitConfigPath) ?? ""
@@ -411,172 +381,95 @@ public actor GuestReconciler {
             // for exec as the user.
             try await put(home + GitSignIn.ghHostsPath, GitSignIn.ghHosts(entries), as: CloudInitSeed.user, mode: "600")
             try await put(home + GitSignIn.glabConfigPath, GitSignIn.glabConfig(entries), as: CloudInitSeed.user, mode: "600")
-            DaemonLog.write("\(vmName): git sign-ins now \(entries.isEmpty ? "none" : entries.map(\.name).sorted().joined(separator: ", "))")
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot set up git sign-ins: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+            log("git sign-ins now \(entries.isEmpty ? "none" : entries.map(\.name).sorted().joined(separator: ", "))")
         }
     }
 
     private func applyTrust() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard let source = desired.trust, let list = await source() else { return nil }
-        guard let info = await ops.sessionInfo(), info.os == "linux" else { return nil }
-        do {
-            let r = try await ops.execMaintenance(.init(vm: vmName, argv: ["sh", "-c", Self.trustScript(list)], as: "system", timeout: 60))
-            guard r.exited, r.code == 0 else { throw RPCError(code: RPCError.failed, message: failure("update the trust store", r)) }
-            if r.tail.contains("changed") {
-                DaemonLog.write("\(vmName): trusted certificates now \(list.isEmpty ? "none" : list.map(\.name).joined(separator: ", "))")
-            }
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot update the trust store: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
-        }
-    }
-
-    private func applyPartitionResize() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard await desired.allowWindowsSetup(), let info = await ops.sessionInfo(), info.os == "windows" else { return nil }
-        guard PendingGuestWork.isPending(.partitionResize, in: vmDirectory) else { return nil }
-        do {
-            let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", PendingGuestWork.windowsResizePartitionScript], timeout: 120))
-            guard !Task.isCancelled else { return nil }
-            if r.exited, r.code == 0 {
-                PendingGuestWork.clear(.partitionResize, in: vmDirectory)
-                DaemonLog.write("\(vmName): expanded Windows system partition")
-                return nil
-            }
-            let problem = "cannot expand Windows system partition: \(failure("Resize-Partition", r))"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot expand Windows system partition: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+        guard let list = await desired.trust?() else { return nil }
+        return await attempt("update the trust store") {
+            let r = try await run("update the trust store", ["sh", "-c", Self.trustScript(list)], as: "system", timeout: 60)
+            if r.tail.contains("changed") { log("trusted certificates now \(list.isEmpty ? "none" : list.map(\.name).joined(separator: ", "))") }
         }
     }
 
     /// Points Windows programs at the egress proxy, or takes that back after `glov vm configure --no-isolated`.
     private func applyEgressProxy() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard let info = await ops.sessionInfo(), info.os == "windows", let on = await desired.egressProxy?() else { return nil }
-        guard on || PendingGuestWork.isPending(.proxyReset, in: vmDirectory) else { return nil }
-        do {
-            let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", WindowsEgressProxy.script(on: on)], timeout: 60))
-            guard r.exited, r.code == 0 else { throw RPCError(code: RPCError.failed, message: failure("set the proxy", r)) }
-            guard !Task.isCancelled else { return nil }
-            if !on { PendingGuestWork.clear(.proxyReset, in: vmDirectory) }
-            if r.tail.contains("changed") { DaemonLog.write("\(vmName): Windows \(on ? "uses the egress proxy" : "no longer uses the egress proxy")") }
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot set Windows' proxy: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+        guard let on = await desired.egressProxy?(), on || isPending(.proxyReset) else { return nil }
+        return await attempt("set Windows' proxy") {
+            let r = try await powershell("set the proxy", WindowsEgressProxy.script(on: on), timeout: 60)
+            if !on { clear(.proxyReset) }
+            if r.tail.contains("changed") { log("Windows \(on ? "uses the egress proxy" : "no longer uses the egress proxy")") }
+        }
+    }
+
+    private func applyPartitionResize() async -> String? {
+        guard isPending(.partitionResize) else { return nil }
+        return await attempt("expand Windows system partition") {
+            _ = try await powershell("Resize-Partition", PendingGuestWork.windowsResizePartitionScript, timeout: 120)
+            clear(.partitionResize)
+            log("expanded Windows system partition")
         }
     }
 
     private func applyDNS() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard await desired.allowWindowsSetup(), let info = await ops.sessionInfo(), info.os == "windows" else { return nil }
         let servers = await desired.dns?() ?? []
-        guard !servers.isEmpty || PendingGuestWork.isPending(.dnsReset, in: vmDirectory) else { return nil }
-        do {
-            let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", VMConfigurator.windowsDNSScript(servers)], timeout: 30))
-            guard !Task.isCancelled else { return nil }
-            guard r.exited, r.code == 0 else {
-                let verb = servers.isEmpty ? "reset" : "update"
-                let problem = "cannot \(verb) guest DNS: \(failure("Set-DnsClientServerAddress", r))"
-                DaemonLog.write("\(vmName): \(problem)")
-                return problem
-            }
-            if servers.isEmpty { PendingGuestWork.clear(.dnsReset, in: vmDirectory) }
-            DaemonLog.write(
-                servers.isEmpty
-                    ? "\(vmName): DNS servers reset to DHCP"
-                    : "\(vmName): DNS servers set to \(servers.joined(separator: ", "))")
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let verb = servers.isEmpty ? "reset" : "update"
-            let problem = "cannot \(verb) guest DNS: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+        guard !servers.isEmpty || isPending(.dnsReset) else { return nil }
+        return await attempt("\(servers.isEmpty ? "reset" : "update") guest DNS") {
+            _ = try await powershell("Set-DnsClientServerAddress", VMConfigurator.windowsDNSScript(servers), timeout: 30)
+            if servers.isEmpty { clear(.dnsReset) }
+            log(servers.isEmpty ? "DNS servers reset to DHCP" : "DNS servers set to \(servers.joined(separator: ", "))")
         }
     }
 
     private func applySSH() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard await desired.allowWindowsSetup(), let info = await ops.sessionInfo(), info.os == "windows" else { return nil }
-        guard PendingGuestWork.isPending(.sshSetup, in: vmDirectory) else { return nil }
-        let pubPath = WindowsProvisioner.privateKeyPath(vmDirectory) + ".pub"
-        guard let pubText = try? String(contentsOfFile: pubPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-              !pubText.isEmpty
-        else {
-            let problem = "cannot configure guest OpenSSH: missing public key at \(pubPath)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
-        }
-        do {
+        guard isPending(.sshSetup) else { return nil }
+        return await attempt("configure guest OpenSSH") {
+            let pubPath = WindowsProvisioner.privateKeyPath(vmDirectory) + ".pub"
+            guard let key = try? String(contentsOfFile: pubPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty
+            else { throw RPCError(code: RPCError.failed, message: "missing public key at \(pubPath)") }
             try await ops.writeFile(WindowsAssets.tempOpenSSHScriptPath, WindowsAssets.vendoredOpenSSHScript)
-            let command = WindowsAssets.openSSHInstallCommand(scriptPath: WindowsAssets.tempOpenSSHScriptPath, publicKey: pubText)
-            let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], timeout: 180))
-            guard !Task.isCancelled else { return nil }
-            guard r.exited, r.code == 0 else {
-                let problem = "cannot configure guest OpenSSH: \(failure("setup-openssh-server.ps1", r))"
-                DaemonLog.write("\(vmName): \(problem)")
-                return problem
-            }
-            PendingGuestWork.clear(.sshSetup, in: vmDirectory)
-            DaemonLog.write("\(vmName): OpenSSH configured in guest")
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot configure guest OpenSSH: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+            let command = WindowsAssets.openSSHInstallCommand(scriptPath: WindowsAssets.tempOpenSSHScriptPath, publicKey: key)
+            _ = try await run(
+                "setup-openssh-server.ps1", ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], timeout: 180)
+            clear(.sshSetup)
+            log("OpenSSH configured in guest")
         }
     }
 
     private func applyPasswordNeverExpires() async -> String? {
-        guard !Task.isCancelled else { return nil }
-        guard await desired.allowWindowsSetup(), let info = await ops.sessionInfo(), info.os == "windows" else { return nil }
         guard !CompletedGuestWork.isDone(.passwordNeverExpires, in: vmDirectory) else { return nil }
-        do {
-            let r = try await ops.execMaintenance(
-                .init(vm: vmName, argv: ["powershell.exe", "-NoProfile", "-Command", CompletedGuestWork.windowsPasswordNeverExpiresScript], timeout: 60))
-            guard !Task.isCancelled else { return nil }
-            guard r.exited, r.code == 0 else {
-                let problem = "cannot keep the glov account's password from expiring: \(failure("Set-LocalUser", r))"
-                DaemonLog.write("\(vmName): \(problem)")
-                return problem
-            }
+        return await attempt("keep the glov account's password from expiring") {
+            let r = try await powershell("Set-LocalUser", CompletedGuestWork.windowsPasswordNeverExpiresScript, timeout: 60)
             CompletedGuestWork.markDone(.passwordNeverExpires, in: vmDirectory)
-            DaemonLog.write(
+            log(
                 r.tail.contains("expired")
-                    ? "\(vmName): the glov account's password had expired, so Windows could not sign in by itself; it no longer expires, and signing in works again from the next start"
-                    : "\(vmName): the glov account's password no longer expires")
-            return nil
-        } catch {
-            if error is CancellationError || Task.isCancelled { return nil }
-            let problem = "cannot keep the glov account's password from expiring: \(error)"
-            DaemonLog.write("\(vmName): \(problem)")
-            return problem
+                    ? "the glov account's password had expired, so Windows could not sign in by itself; it no longer expires, and signing in works again from the next start"
+                    : "the glov account's password no longer expires")
         }
     }
 
-    // MARK: guest file helpers
+    private func isPending(_ work: PendingGuestWork) -> Bool { PendingGuestWork.isPending(work, in: vmDirectory) }
+    private func clear(_ work: PendingGuestWork) { PendingGuestWork.clear(work, in: vmDirectory) }
+
+    // MARK: guest commands
+
+    /// Runs a command, called `what` in the error when it does not exit with 0. Throws too when the pass was cancelled
+    /// meanwhile, so that the next one does the work again.
+    private func run(_ what: String, _ argv: [String], as account: String? = nil, stdin: String? = nil, timeout: Double) async throws -> Results.ExecRun {
+        let r = try await ops.execMaintenance(.init(vm: vmName, argv: argv, as: account, stdin: stdin, timeout: timeout))
+        guard r.exited, r.code == 0 else {
+            let output = r.tail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let end = r.exited ? "exited with \(r.code ?? -1)" : "did not finish"
+            throw RPCError(code: RPCError.failed, message: "\(what) \(end)" + (output.isEmpty ? "" : ": " + output))
+        }
+        try Task.checkCancellation()
+        return r
+    }
+
+    private func powershell(_ what: String, _ script: String, timeout: Double) async throws -> Results.ExecRun {
+        try await run(what, ["powershell.exe", "-NoProfile", "-Command", script], timeout: timeout)
+    }
 
     /// Writes `text` to `path` when it differs, as "system" or as the named guest user; nil removes a file glov wrote
     /// (one holding a placeholder).
@@ -584,8 +477,7 @@ public actor GuestReconciler {
         let current = try await readGuestText(path)
         guard let text else {
             guard let current, current.contains("glov-secret:") else { return }
-            let r = try await ops.execMaintenance(.init(vm: vmName, argv: ["rm", "-f", path], as: "system", timeout: 20))
-            guard r.exited, r.code == 0 else { throw RPCError(code: RPCError.failed, message: failure("remove \(path)", r)) }
+            _ = try await run("remove \(path)", ["rm", "-f", path], as: "system", timeout: 20)
             return
         }
         if current != text { try await writeGuestText(path, text, as: runAs, mode: mode) }
@@ -606,12 +498,6 @@ public actor GuestReconciler {
         let script = #"set -e; mkdir -p "$(dirname "$1")"; cat > "$1.glov~"; if [ -n "$2" ]; then chmod "$2" "$1.glov~"; fi; mv -f "$1.glov~" "$1""#
         var argv = ["sh", "-c", script, "sh", path, mode ?? ""], account = runAs
         if !["system", "user"].contains(runAs) { argv = ["runuser", "-u", runAs, "--"] + argv; account = "system" }
-        let r = try await ops.execMaintenance(.init(vm: vmName, argv: argv, as: account, stdin: text, timeout: 20))
-        guard r.exited, r.code == 0 else { throw RPCError(code: RPCError.failed, message: failure("write \(path)", r)) }
-    }
-
-    private func failure(_ command: String, _ r: Results.ExecRun) -> String {
-        let output = r.tail.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(command) " + (r.exited ? "exited with \(r.code ?? -1)" : "did not finish") + (output.isEmpty ? "" : ": " + output)
+        _ = try await run("write \(path)", argv, as: account, stdin: text, timeout: 20)
     }
 }

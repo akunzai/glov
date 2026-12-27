@@ -501,8 +501,8 @@ public actor VMGuestService {
     var reconciliationGeneration: UInt64 { get async { await reconciler.completedPasses } }
 
     @discardableResult
-    func reconcile(_ setting: GuestReconciler.Setting, force: Bool = false) async -> String? {
-        await reconciler.reconcile(setting, force: force)
+    func reconcile(_ setting: GuestSetting, force: Bool = false, endingInstall: Bool = false) async -> String? {
+        await reconciler.reconcile(setting, force: force, endingInstall: endingInstall)
     }
 
     /// Runs the session's whole reconciliation again, as when the Guest Service connects (`GuestSettingChange.sessionPass`).

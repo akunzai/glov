@@ -16,7 +16,7 @@ A VM's virtual display device, ramfb or virtio-gpu: set per VM, it takes effect 
 
 **Guest setting**:
 A state the host wants a guest to hold, which the Guest Service applies in the guest: tmpfs secrets, harness mode,
-git sign-ins, trust, DNS, SSH, the Windows system partition's size, a password that never expires. Applied at every
+git sign-ins, trust, the egress proxy of Windows, DNS, SSH, the Windows system partition's size, a password that never expires. Applied at every
 Guest Service session and whenever a change affects it.
 
 **Guest Service**:
