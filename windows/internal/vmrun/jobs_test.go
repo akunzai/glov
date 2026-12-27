@@ -11,7 +11,7 @@ import (
 func TestJobOutputBeforeStartAndCollection(t *testing.T) {
 	j := newJobs()
 	j.output(7, []byte("early "))
-	id := j.started(7, "b1", nil)
+	id := j.started(7, "b1", false, nil)
 	j.output(7, []byte("late"))
 	r, err := j.read(id, 0, 1<<20)
 	if err != nil || string(r.Data) != "early late" || r.Cursor != 10 || r.Exited {
@@ -36,7 +36,7 @@ func TestJobExitBeforeStartAnswer(t *testing.T) {
 	j := newJobs()
 	j.output(9, []byte("x"))
 	j.exit(9, 0)
-	id := j.started(9, "b1", nil)
+	id := j.started(9, "b1", false, nil)
 	if r, _ := j.read(id, 0, 10); !r.Exited || string(r.Data) != "x" {
 		t.Fatalf("read = %+v", r)
 	}
@@ -47,7 +47,7 @@ func TestJobExitBeforeStartAnswer(t *testing.T) {
 
 func TestJobWindowDropsOldOutput(t *testing.T) {
 	j := newJobs()
-	id := j.started(1, "b1", nil)
+	id := j.started(1, "b1", false, nil)
 	j.output(1, bytes.Repeat([]byte("a"), OutputWindow))
 	j.output(1, []byte("tail"))
 	r, _ := j.read(id, 0, 8)
@@ -62,8 +62,8 @@ func TestJobWindowDropsOldOutput(t *testing.T) {
 
 func TestJobsOfAnotherBootAreLost(t *testing.T) {
 	j := newJobs()
-	old := j.started(1, "b1", nil)
-	cur := j.started(2, "b2", nil)
+	old := j.started(1, "b1", false, nil)
+	cur := j.started(2, "b2", false, nil)
 	j.keepOnly("b2")
 	if r, _ := j.read(old, 0, 10); !r.Lost {
 		t.Error("old boot's job not lost")
@@ -102,7 +102,7 @@ func TestNotificationsForUnknownPIDsAreBounded(t *testing.T) {
 		jb.changed = jb.changed.Add(-2 * pendingTTL)
 	}
 	j.output(5, []byte("hi"))
-	id := j.started(5, "b1", nil)
+	id := j.started(5, "b1", false, nil)
 	if r, _ := j.read(id, 0, 10); string(r.Data) != "hi" {
 		t.Fatalf("read = %+v", r)
 	}
@@ -124,7 +124,7 @@ func TestASpooledJobLosesNothing(t *testing.T) {
 	// Read ahead of exec.start's answer, and more than a stray PID may hold.
 	early := bytes.Repeat([]byte("a"), pendingWindow+10)
 	j.output(7, early)
-	id := j.started(7, "b1", spool(t, 100<<20))
+	id := j.started(7, "b1", false, spool(t, 100<<20))
 	done()
 	for range OutputWindow/(1<<20) + 2 {
 		j.output(7, bytes.Repeat([]byte("b"), 1<<20))
@@ -152,7 +152,7 @@ func TestASpoolIsBoundedAndAnEndedJobKeepsNothing(t *testing.T) {
 	s := spool(t, 4)
 	full := make(chan string, 9)
 	s.full = func(job string) { full <- job }
-	id := j.started(7, "b1", s)
+	id := j.started(7, "b1", false, s)
 	j.output(7, []byte("abc"))
 	j.output(7, []byte("de"))
 	j.output(7, []byte("f"))
@@ -164,14 +164,29 @@ func TestASpoolIsBoundedAndAnEndedJobKeepsNothing(t *testing.T) {
 	}
 	j.end(id)
 	j.output(7, []byte("late"))
-	if n := j.running(); n != 1 {
+	if n := len(j.byPID); n != 1 {
 		t.Errorf("%d running before the guest reported the exit", n)
 	}
 	if _, err := s.File.Write(nil); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("the spool is still open: %v", err)
 	}
 	j.exit(7, 1)
-	if n := j.running(); n != 0 {
+	if n := len(j.byPID); n != 0 {
 		t.Errorf("%d running after it", n)
+	}
+}
+
+func TestOnlyTheOwnersJobsCountAsRunning(t *testing.T) {
+	j := newJobs()
+	j.started(1, "b1", false, nil)
+	j.started(2, "b1", true, nil)
+	peers := j.started(3, "b1", false, spool(t, 10))
+	if n := j.running(); n != 1 {
+		t.Errorf("running() = %d, want 1", n)
+	}
+	// Its command could not be stopped, and who started it is gone.
+	j.end(peers)
+	if n := j.running(); n != 2 {
+		t.Errorf("running() with a job given up = %d, want 2", n)
 	}
 }

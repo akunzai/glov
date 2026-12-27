@@ -60,12 +60,10 @@ type peerRelay struct {
 	mu       sync.Mutex
 	sessions map[*peerSession]struct{}
 	// projects are the project folders a sync or copy works in now.
-	projects map[peerProject]string
+	projects map[peerProject]bool
 	refusals map[string]*refusalWindow
-	// revoked are the grants being removed, by isolated VM and peer, and
-	// updating the VMs whose Guest Service is being updated.
-	revoked  map[[2]string]bool
-	updating map[string]bool
+	// revoked are the grants being removed, by isolated VM and peer.
+	revoked map[[2]string]bool
 	// maxOutput is maxPeerOutput unless a test sets it.
 	maxOutput int
 }
@@ -162,32 +160,27 @@ func (p *peerRelay) close(s *peerSession) {
 // end ends what vm does on other now, whose grant is gone, and returns once
 // its commands were told to stop.
 func (p *peerRelay) end(vm, other string) {
-	p.endSessions(errPeerRemoved, func(s *peerSession) bool { return s.vm == vm && s.peer == other })
-}
-
-// endCommands ends the commands that run on vm, as end does. Its Guest Service
-// is about to be replaced, and one that knows no leases would leave them running.
-func (p *peerRelay) endCommands(vm string) {
-	p.endSessions(errPeerUpdate, func(s *peerSession) bool { return s.command && s.peer == vm })
-}
-
-func (p *peerRelay) endSessions(why error, is func(*peerSession) bool) {
 	p.mu.Lock()
 	var ending []*peerSession
 	for s := range p.sessions {
-		if is(s) {
+		if s.vm == vm && s.peer == other {
 			ending = append(ending, s)
 		}
 	}
 	p.mu.Unlock()
 	for _, s := range ending {
-		s.cancel(why)
-		// Closing also ends a write to a guest that reads nothing.
-		s.c.Close()
+		s.stop(errPeerRemoved)
 	}
 	for _, s := range ending {
 		<-s.done
 	}
+}
+
+// stop ends the session's operation; done is closed once it has.
+func (s *peerSession) stop(why error) {
+	s.cancel(why)
+	// Closing also ends a write to a guest that reads nothing.
+	s.c.Close()
 }
 
 // revoke refuses vm the use of other until done is called, once vm.json does.
@@ -200,9 +193,6 @@ func (p *peerRelay) isRevoked(vm, other string) bool {
 	defer p.mu.Unlock()
 	return p.revoked[[2]string{vm, other}]
 }
-
-// refuseWork lets no operation start on vm until done is called.
-func (p *peerRelay) refuseWork(vm string) (done func()) { return mark(&p.mu, &p.updating, vm) }
 
 // mark puts k in *set until unmark is called.
 func mark[K comparable](mu *sync.Mutex, set *map[K]bool, k K) (unmark func()) {
@@ -217,10 +207,6 @@ func mark[K comparable](mu *sync.Mutex, set *map[K]bool, k K) (unmark func()) {
 		defer mu.Unlock()
 		delete(*set, k)
 	}
-}
-
-func errUpdating(vm string) error {
-	return fmt.Errorf("the Guest Service of VM %s is being updated: try again in a minute", vm)
 }
 
 // countRefusal is what to add to the log line of one more refusal of vm; ok is
@@ -241,19 +227,6 @@ func (p *peerRelay) countRefusal(vm string) (add string, ok bool) {
 		return "; further refusals are not logged for a minute", true
 	}
 	return "", w.count < maxPeerRefusals
-}
-
-// busy lists the syncs and copies that work in vm's guest.
-func (p *peerRelay) busy(vm string) []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var busy []string
-	for k, what := range p.projects {
-		if k.vm == vm {
-			busy = append(busy, what)
-		}
-	}
-	return busy
 }
 
 type peerRequest struct {
@@ -547,9 +520,6 @@ func peerGuestErr(r store.Record, err error) error {
 func (p *peerRelay) takeCommand(s *peerSession) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.updating[s.peer] {
-		return errUpdating(s.peer)
-	}
 	if p.count(s.vm, func(o *peerSession) bool { return o.command }) >= maxPeerCommands {
 		return fmt.Errorf("VM %s already runs %d commands on other VMs: wait for one to end", s.vm, maxPeerCommands)
 	}
@@ -564,6 +534,14 @@ func (s *peerSession) exec(id jsontext.Value, r store.Record, p peerOpen) error 
 	if err := requireBelow(p.Cwd); err != nil {
 		return err
 	}
+	done, err := s.d.work.start(r.Name, "a command of "+s.vm, func() {
+		s.stop(errPeerUpdate)
+		<-s.done
+	})
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := s.d.peers.takeCommand(s); err != nil {
 		return err
 	}
@@ -735,15 +713,18 @@ func (s *peerSession) transfer(request jsontext.Value, r store.Record, action, p
 	t := &peerTransfer{peerSession: s, r: r, root: peerFolder(s.vm, project), committed: action == peer.Copy,
 		id: fmt.Sprintf("peer-%d-%s-%s", len(s.vm), s.vm, project)}
 	key := peerProject{r.Name, strings.ToLower(t.id)}
-	if err := s.d.peers.takeProject(key, action+" of "+s.vm+"'s project "+project); errors.Is(err, errProjectTaken) {
+	if !s.d.peers.takeProject(key) {
 		return fmt.Errorf("a sync or copy of project %s is already running on VM %s", project, r.Name)
-	} else if err != nil {
-		return err
 	}
 	defer s.d.peers.freeProject(key)
+	done, err := s.d.work.start(r.Name, action+" of "+s.vm+"'s project "+project, nil)
+	if err != nil {
+		return err
+	}
+	defer done()
 	s.reply(request, map[string]string{"path": t.root})
 	s.answered = true
-	err := t.serve(action)
+	err = t.serve(action)
 	if !t.committed {
 		// Drops half-written files, so that the folder holds whole ones only.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), peerCleanup)
@@ -756,22 +737,18 @@ func (s *peerSession) transfer(request jsontext.Value, r store.Record, action, p
 	return err
 }
 
-var errProjectTaken = errors.New("a sync or copy of the project is already running")
-
-func (p *peerRelay) takeProject(k peerProject, what string) error {
+// takeProject is false while another sync or copy works in the folder.
+func (p *peerRelay) takeProject(k peerProject) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.updating[k.vm] {
-		return errUpdating(k.vm)
-	}
-	if _, taken := p.projects[k]; taken {
-		return errProjectTaken
+	if p.projects[k] {
+		return false
 	}
 	if p.projects == nil {
-		p.projects = map[peerProject]string{}
+		p.projects = map[peerProject]bool{}
 	}
-	p.projects[k] = what
-	return nil
+	p.projects[k] = true
+	return true
 }
 
 func (p *peerRelay) freeProject(k peerProject) {

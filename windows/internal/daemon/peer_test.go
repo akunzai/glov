@@ -93,9 +93,12 @@ func (r *peerRunner) called(method string, params any) {
 	r.calls = append(r.calls, guestCalled{method, p})
 }
 
-func (r *peerRunner) GuestCall(_ context.Context, id, method string, params, result any) error {
+func (r *peerRunner) GuestCall(ctx context.Context, id, method string, params, result any) error {
 	if !r.Running(id) {
 		return vmrun.ErrNotRunning
+	}
+	if method == "file.write" { // a Guest Service being staged
+		return r.fakeRunner.GuestCall(ctx, id, method, params, result)
 	}
 	r.called(method, params)
 	r.pmu.Lock()
@@ -128,7 +131,7 @@ func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams,
 		return "", false, proto.Errorf(proto.CodeNoUser, "no user is signed in")
 	}
 	j := &spooled{spool: s}
-	job := fmt.Sprint("job", len(r.jobs))
+	job := fmt.Sprint("peer", len(r.jobs))
 	if r.jobs == nil {
 		r.jobs = map[string]*spooled{}
 	}
@@ -148,8 +151,11 @@ func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams,
 
 func (r *peerRunner) ExecRead(id, job string, cursor, max int) (vmrun.Read, error) {
 	r.pmu.Lock()
-	j := r.jobs[job]
+	j, ok := r.jobs[job]
 	r.pmu.Unlock()
+	if !ok { // one of glovd's own
+		return r.fakeRunner.ExecRead(id, job, cursor, max)
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	b := make([]byte, min(max, j.size-cursor))
@@ -601,7 +607,9 @@ func TestASyncWritesBelowItsOwnFolderOnly(t *testing.T) {
 		want(t, "a second sync", p.caller("box").failure("peer.sync", obj{"vm": "win11", "project": project}),
 			"a sync or copy of project "+project+" is already running on VM win11")
 	}
-	wantIn(t, "a Guest Service update", strings.Join(p.d.busy(store.Record{Name: "win11"}), ", "), "sync of box's project app")
+	busy, done := p.d.work.update("win11", noJobs)
+	done()
+	want(t, "a Guest Service update", strings.Join(busy, ", "), "sync of box's project app")
 	c.c.Close()
 	// The refused ones may be written after it.
 	records := p.log(3, "box")
@@ -819,7 +827,7 @@ func TestARestartedGuestServiceEndsThePeerCommand(t *testing.T) {
 
 func TestNoPeerWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 	p := newPeerFixture(t)
-	done := p.d.peers.refuseWork("win11")
+	_, done := p.d.work.update("win11", noJobs)
 	for method, params := range map[string]obj{"peer.exec": execOf("x"), "peer.sync": app} {
 		wantIn(t, method, p.caller("box").failure(method, params), "is being updated")
 	}
@@ -832,14 +840,61 @@ func TestAGuestServiceUpdateStopsPeerCommandsFirst(t *testing.T) {
 	p.r.script = hold
 	c := p.caller("box")
 	c.ok("peer.exec", execOf("sleep"))
-	p.d.peers.endCommands("other")
+	busy, done := p.d.work.update("win11", noJobs)
+	defer done()
+	want(t, "busy", strings.Join(busy, ", "), "a command of box")
+	p.d.work.cutOff("other")
 	if n := p.r.kills(); n != 0 {
 		t.Fatalf("%d kills for another VM's update", n)
 	}
-	p.d.peers.endCommands("win11")
+	p.d.work.cutOff("win11")
 	if n := p.r.kills(); n != 1 {
-		t.Errorf("%d kills when endCommands returned", n)
+		t.Errorf("%d kills when cutOff returned", n)
 	}
+}
+
+func TestAForcedUpdateStopsPeerCommandsAndRefusesNewOnesUntilItEnds(t *testing.T) {
+	p := newPeerFixture(t)
+	installed, killed := "old guest", -1
+	var during error
+	files := fakeGuestFiles(p.r.fakeRunner, &installed)
+	p.r.mu.Lock()
+	p.r.execOut = func(argv []string) (string, int) {
+		if argv[0] == "schtasks" && argv[1] == "/run" {
+			killed = p.r.kills()
+			_, during = p.d.work.start("win11", "an exec start", nil)
+		}
+		return files(argv)
+	}
+	p.r.mu.Unlock()
+	// One that ended by itself leaves nothing behind.
+	ended := p.caller("box")
+	ended.ok("peer.exec", execOf("true"))
+	ended.next()
+	p.eventually(func() bool {
+		busy, done := p.d.work.update("win11", noJobs)
+		done()
+		return len(busy) == 0
+	})
+	p.r.pmu.Lock()
+	p.r.killed, p.r.script = 0, hold
+	p.r.pmu.Unlock()
+
+	c := p.caller("box")
+	c.ok("peer.exec", execOf("sleep"))
+	update := api.GuestUpdateParams{VM: "win11", Timeout: 5}
+	if err := p.call(api.MethodGuestUpdate, update, nil); err == nil || !strings.Contains(err.Error(), "busy (a command of box)") {
+		t.Fatalf("update while busy = %v", err)
+	}
+	update.Force = true
+	p.must(p.call(api.MethodGuestUpdate, update, nil))
+	if installed != newGuest || killed != 1 {
+		t.Errorf("installed %q after %d kills", installed, killed)
+	}
+	if during == nil {
+		t.Error("work started during the install")
+	}
+	p.caller("box").ok("peer.sync", app)
 }
 
 func TestRemovingAGrantDoesNotWaitForTheVMsLockToStopACommand(t *testing.T) {

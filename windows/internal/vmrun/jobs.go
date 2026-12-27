@@ -71,6 +71,8 @@ type job struct {
 	code    *int
 	lost    bool
 	changed time.Time
+	// internal: glovd's own, or a spooled one, which its caller accounts for.
+	internal bool
 	// spool, if set, takes the output in place of buf: size bytes so far.
 	spool    *Spool
 	size     int
@@ -115,11 +117,18 @@ func newJobs() *jobs {
 	return &jobs{byID: map[string]*job{}, byPID: map[int]*job{}, pending: map[int]*job{}}
 }
 
-// running counts the jobs that have not exited.
+// running counts the jobs that have not exited and that nobody else keeps
+// count of: those of glov exec, and any that was given up while it ran.
 func (j *jobs) running() int {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return len(j.byPID)
+	n := 0
+	for _, jb := range j.byPID {
+		if !jb.internal || jb.ended {
+			n++
+		}
+	}
+	return n
 }
 
 // forPID returns the job a notification for pid belongs to: a registered
@@ -159,9 +168,9 @@ func (j *jobs) begin() (done func()) {
 	return func() { add(-1) }
 }
 
-// started registers the job exec.start answered with pid, on run; spool,
-// if not nil, takes its output.
-func (j *jobs) started(pid int, run string, spool *Spool) string {
+// started registers the job exec.start answered with pid, on run; maintenance
+// is ExecParams's, and spool, if not nil, takes its output.
+func (j *jobs) started(pid int, run string, maintenance bool, spool *Spool) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.prune()
@@ -174,6 +183,7 @@ func (j *jobs) started(pid int, run string, spool *Spool) string {
 	b := make([]byte, 8)
 	rand.Read(b)
 	jb.id, jb.run, jb.changed = hex.EncodeToString(b), run, time.Now()
+	jb.internal = maintenance || spool != nil
 	j.byID[jb.id] = jb
 	if spool != nil {
 		early := jb.buf

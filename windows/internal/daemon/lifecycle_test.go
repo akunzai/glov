@@ -81,12 +81,6 @@ func (f *fakeRunner) ExecRunning(id string) int {
 	return f.jobs
 }
 
-func (f *fakeRunner) ExecLost(id string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.jobs = 0
-}
-
 func (f *fakeRunner) Usage(id string) (vmrun.Usage, error) {
 	if !f.Running(id) {
 		return vmrun.Usage{}, vmrun.ErrNotRunning
