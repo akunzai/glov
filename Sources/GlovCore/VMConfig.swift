@@ -385,6 +385,10 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var egressSocketPath: String { path("egress.sock") }
     /// Where an isolated QEMU guest finds the egress proxy: an address only QEMU's user network has.
     public static let guestProxy = "10.0.2.100:3128"
+    /// What QEMU runs for each guest connection to `guestProxy`.
+    public static func egressRelay(_ socket: String) -> [String] { ["/usr/bin/nc", "-U", socket] }
+    /// How the `-netdev` value of a restricted VM starts. The proxy is on IPv4, so the guest gets no IPv6.
+    static let restrictedNetdev = "user,id=net0,ipv6=off,restrict=on,"
     /// Whether QEMU cuts the guest off from all but the egress proxy. A Windows install needs the network, and holds
     /// nothing of the owner's yet; the VM restarts restricted before it counts as ready.
     public var restrictsNetwork: Bool { engine == .qemu && isolated && install == nil }
@@ -503,12 +507,12 @@ public struct VMConfig: Codable, Sendable, Equatable {
         // An isolated VM reaches only the egress proxy: `restrict` drops everything else the guest sends, whatever routes it
         // sets, and QEMU runs the command for each connection to the forwarded address.
         // https://www.qemu.org/docs/master/system/invocation.html (-netdev user: restrict, guestfwd)
-        let relay = "/usr/bin/nc -U '" + egressSocketPath.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
-        let restriction = restrictsNetwork ? ",restrict=on,guestfwd=tcp:\(Self.guestProxy)-cmd:\(e(relay))" : ""
+        let relay = Self.egressRelay(egressSocketPath).map { "'" + $0.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }.joined(separator: " ")
+        let restriction = restrictsNetwork ? "guestfwd=tcp:\(Self.guestProxy)-cmd:\(e(relay))" : ""
         let forwards = (sshPort.map { [PortForward(host: $0, guest: 22)] } ?? []) + portForwards
         if !forwards.isEmpty || network {
             a += [
-                "-netdev", "user,id=net0" + restriction + forwards.map { ",hostfwd=tcp:127.0.0.1:\($0.host)-:\($0.guest)" }.joined(),
+                "-netdev", (restrictsNetwork ? Self.restrictedNetdev + restriction : "user,id=net0") + forwards.map { ",hostfwd=tcp:127.0.0.1:\($0.host)-:\($0.guest)" }.joined(),
                 "-device", "virtio-net-pci,netdev=net0" + (macAddress.map { ",mac=\(e($0))" } ?? ""),
             ]
         }

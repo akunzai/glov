@@ -134,7 +134,7 @@ struct VMCommand: AsyncParsableCommand {
                     print(describe(info))
                     print(isolated
                         ? "\(info.name): isolated from the next start; allow hosts with glov egress allow \(info.name) <host>. Windows Update, Defender and activation are cut off too: glov vm configure \(info.name) --egress open lets them through"
-                        : "\(info.name): not isolated from the next start: it reaches the internet, the LAN and services on this Mac (10.0.2.2)")
+                        : "\(info.name): not isolated from the next start: it reaches the internet, the LAN and services on this Mac (10.0.2.2). Restart it once more after that (glov vm reboot \(info.name)): programs of the first start still have the proxy's variables")
                     return
                 }
                 if let egress {

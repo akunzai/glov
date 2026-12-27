@@ -119,8 +119,7 @@ struct QEMUEngine: VMEngine {
     /// A Windows install starts its 60-minute limit when the installer first boots, recorded in vm.json.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
         let vm = try VirtualMachine(config: config)
-        if try await vm.attach() {
-            try serveEgress(config)
+        if try await attach(vm, config) {
             return Launch(machine: vm, attached: true)
         }
         if let refusal = WindowsInstall.refusal(config.name, config.install) { throw GlovError.unsupported(refusal) }
@@ -140,9 +139,20 @@ struct QEMUEngine: VMEngine {
 
     func reattach(_ config: VMConfig) async throws -> (any Machine)? {
         let vm = try VirtualMachine(config: config)
-        guard try await vm.attach() else { return nil }
+        return try await attach(vm, config) ? vm : nil
+    }
+
+    /// Attaches to the running QEMU and serves its egress. An isolated VM whose QEMU still has the network is stopped
+    /// instead: only a new process can take it away.
+    private func attach(_ vm: VirtualMachine, _ config: VMConfig) async throws -> Bool {
+        guard try await vm.attach() else { return false }
+        if await vm.hasForbiddenNetwork {
+            DaemonLog.write("\(config.name): isolated, but running with its network open: stopping it")
+            await vm.stop(timeout: .zero)
+            return false
+        }
         try serveEgress(config)
-        return vm
+        return true
     }
 
     private func running(_ machine: (any Machine)?) async -> VirtualMachine? {

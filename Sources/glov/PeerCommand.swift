@@ -18,7 +18,7 @@ struct PeerCommand: AsyncParsableCommand {
     static func warning(_ vm: String, _ peer: String, egress: Results.Egress?) -> String {
         let network = switch egress {
         case nil: "the network \(peer) has: the internet, and services on this Mac (at 10.0.2.2), those on 127.0.0.1 included"
-        case let e? where e.open == true: "any public host: \(peer) is isolated, with its egress open"
+        case let e? where e.open == true: "any public host: \(peer) is isolated, with its egress open" + ((e.private ?? []).isEmpty ? "" : ", and private hosts: \(e.private!.joined(separator: ", "))")
         case let e?: "the hosts \(peer) may reach: \(e.allow.isEmpty ? "none yet" : e.allow.joined(separator: ", ")) (glov egress list \(peer))"
         }
         return """

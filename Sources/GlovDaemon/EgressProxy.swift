@@ -302,7 +302,10 @@ final class EgressGate: Sendable {
         self.limit = limit
     }
 
-    @Sendable func accept(_ fd: Int32) {
+    @Sendable func accept(_ fd: Int32) { accept(fd) {} }
+
+    /// `ended` runs after the connection, which counts against `limit` until it returns.
+    func accept(_ fd: Int32, ended: @escaping @Sendable () -> Void) {
         let admitted = active.withLock { n in
             if n >= limit { return false }
             n += 1
@@ -315,6 +318,7 @@ final class EgressGate: Sendable {
         }
         Thread.detachNewThread { [self] in
             proxy.serve(fd)
+            ended()
             active.withLock { $0 -= 1 }
         }
     }

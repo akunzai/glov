@@ -134,14 +134,31 @@ public actor VirtualMachine: DisplaySizeOffering {
         var buf = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let n = proc_pidpath(pid, &buf, UInt32(buf.count))
         if n > 0 { return String(decoding: buf[..<Int(n)], as: UTF8.self) }
-        // KERN_PROCARGS2: argc (Int32), then the NUL-terminated exec path.
+        guard let path = processArguments(pid)?.path, !path.isEmpty else { return nil }
+        return path
+    }
+
+    /// The exec path and arguments `pid` was started with, as the kernel recorded them.
+    public static func processArguments(_ pid: Int32) -> (path: String, arguments: [String])? {
+        // KERN_PROCARGS2: argc (Int32), the exec path, NUL padding, then argc arguments and the environment, each NUL-terminated.
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        let header = MemoryLayout<Int32>.size
         var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
-        var args = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &args, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
-        let path = args[MemoryLayout<Int32>.size..<size].prefix { $0 != 0 }
-        return path.isEmpty ? nil : String(decoding: path, as: UTF8.self)
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > header else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > header else { return nil }
+        let count = bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
+        let body = bytes[header..<size]
+        let path = body.prefix { $0 != 0 }
+        let arguments = body.dropFirst(path.count).drop { $0 == 0 }.split(separator: 0, maxSplits: Int(max(count, 0)), omittingEmptySubsequences: false)
+        return (String(decoding: path, as: UTF8.self), arguments.prefix(Int(max(count, 0))).map { String(decoding: $0, as: UTF8.self) })
+    }
+
+    /// Whether the running QEMU was started without the network cut that vm.json now asks for (`VMConfig.restrictsNetwork`):
+    /// vm.json was edited, or the daemon died, between its start and now; or the install that needed the network failed. True too when that cannot be told.
+    public var hasForbiddenNetwork: Bool {
+        guard config.restrictsNetwork || (config.isolated && config.install?.failure != nil), let pid = processID ?? liveQEMUPid() else { return false }
+        return Self.processArguments(pid)?.arguments.contains { $0.hasPrefix(VMConfig.restrictedNetdev) } != true
     }
 
     /// Reconnects to a qemu left running by a previous daemon. False if none is running.

@@ -7,11 +7,22 @@ enum WindowsEgressProxy {
         return ["HTTP_PROXY": url, "HTTPS_PROXY": url, "NO_PROXY": local]
     }()
 
+    /// WinINET's own record of a fixed proxy, as decimal bytes: version, counter and flags (direct, proxy), then the proxy,
+    /// the bypass list and the script's address, each after its length, and 32 reserved bytes. Not documented; this is
+    /// what Windows 11 writes for a proxy set by hand.
+    private static let connectionSettings: String = {
+        func number(_ n: Int) -> [UInt8] { withUnsafeBytes(of: UInt32(n).littleEndian) { Array($0) } }
+        func text(_ s: String) -> [UInt8] { number(s.utf8.count) + Array(s.utf8) }
+        let bytes = number(0x46) + number(1) + number(3) + text(VMConfig.guestProxy) + text("<local>") + text("") + [UInt8](repeating: 0, count: 32)
+        return bytes.map(String.init).joined(separator: ",")
+    }()
+
     /// Sets (`on`) or removes the three settings Windows programs read; prints `changed` when one was different:
     /// - WinHTTP's, machine-wide: Windows Update and other services.
     ///   https://learn.microsoft.com/windows/deployment/update/windows-update-troubleshooting
     /// - WinINET's, the "Windows proxy" of browsers, .NET Framework and .NET. The `ProxySettingsPerUser` policy makes every
     ///   user share the machine's, so SYSTEM and later users have it too.
+    ///   Windows reads `DefaultConnectionSettings`; the named values are what other programs look at.
     /// - The variables, machine-wide: Git, curl, NuGet, Node and others. Windows finds them in any case.
     static func script(on: Bool) -> String {
         let policy = #"HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings"#
@@ -21,7 +32,7 @@ enum WindowsEgressProxy {
         s += """
             function Set-Value($path, $name, $value, $type) { \
             $now = (Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue).$name; \
-            if ($now -ne $value) { \
+            if ("$now" -ne "$value") { \
             if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }; \
             if ($null -eq $value) { Remove-ItemProperty -Path $path -Name $name } \
             else { New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force | Out-Null }; \
@@ -30,9 +41,9 @@ enum WindowsEgressProxy {
             """
         s += on
             ? "Set-Value $policy 'ProxySettingsPerUser' 0 'DWord'; "
-                + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 1 'DWord'; Set-Value $p 'ProxyServer' $proxy 'String'; Set-Value $p 'ProxyOverride' '<local>' 'String' }; "
+                + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 1 'DWord'; Set-Value $p 'ProxyServer' $proxy 'String'; Set-Value $p 'ProxyOverride' '<local>' 'String'; Set-Value \"$p\\Connections\" 'DefaultConnectionSettings' ([byte[]](\(connectionSettings))) 'Binary' }; "
             : "Set-Value $policy 'ProxySettingsPerUser' $null 'DWord'; "
-                + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 0 'DWord'; Set-Value $p 'ProxyServer' $null 'String'; Set-Value $p 'ProxyOverride' $null 'String' }; "
+                + "foreach ($p in $settings) { Set-Value $p 'ProxyEnable' 0 'DWord'; Set-Value $p 'ProxyServer' $null 'String'; Set-Value $p 'ProxyOverride' $null 'String'; Set-Value \"$p\\Connections\" 'DefaultConnectionSettings' $null 'Binary' }; "
         for (name, value) in environment.sorted(by: { $0.key < $1.key }) {
             let wanted = on ? "'\(value)'" : "$null"
             s += "if ([Environment]::GetEnvironmentVariable('\(name)','Machine') -ne \(wanted)) { [Environment]::SetEnvironmentVariable('\(name)',\(wanted),'Machine'); $changed = $true }; "

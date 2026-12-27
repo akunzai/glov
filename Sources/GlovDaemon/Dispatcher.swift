@@ -801,13 +801,13 @@ public actor Dispatcher {
         case .finished: await finishInstall(name)
         case .failed(let reason):
             DaemonLog.write("\(name): Windows install failed: \(reason)")
-            failInstall(name, reason)
+            await failInstall(name, reason)
         case .timedOut:
             let log = await setupLogTail(name)
             let reason = WindowsInstall.formatTimeoutFailure(minutes: Int(installTiming.timeout.components.seconds / 60), logTail: log)
             DaemonLog.write("\(name): Windows install timed out: \(reason)")
-            failInstall(name, reason)
-        case .stopped: failInstall(name, "the VM stopped before the install finished")
+            await failInstall(name, reason)
+        case .stopped: await failInstall(name, "the VM stopped before the install finished")
         }
         installs[name] = nil
     }
@@ -878,7 +878,15 @@ public actor Dispatcher {
                 let vm = await self.machineIfRunning(name)
                 // Now, so the services of the next boot already start with the proxy's variables.
                 if vm != nil, let problem = await self.agents[name]?.reconcile(.egressProxy) { DaemonLog.write("\(name): \(problem)") }
-                await vm?.stop(timeout: .seconds(120))
+                // setup.ps1 runs inside the first sign-in, and Windows does not finish a shutdown, asked by ACPI or in the
+                // guest, while that goes on: wait for the desktop first.
+                let shutdown = "for ($i = 0; $i -lt 90 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep 2 }; Start-Sleep 10; shutdown.exe /s /f /t 0"
+                if vm != nil { _ = try? await self.agents[name]?.execRun(.init(vm: name, argv: ["powershell.exe", "-NoProfile", "-Command", shutdown], timeout: 240), maintenance: true) }
+                for _ in 0..<120 {
+                    guard await vm?.isRunning == true else { break }
+                    try await self.clock.sleep(for: .seconds(1))
+                }
+                await vm?.stop(timeout: .zero)
                 await self.dropConsole(name)
                 await self.stopGuestService(name)
                 _ = try self.home.update(name) { config in if config.install != nil { config = config.finishingInstall() } }
@@ -891,10 +899,15 @@ public actor Dispatcher {
     func finishInstallForTesting(_ name: String) async { await finishInstall(name) }
 
     /// An install that is not resumed: recorded as failed, and the unattend image (plain-text password) deleted.
-    private func failInstall(_ name: String, _ reason: String) {
+    /// A VM created isolated is also stopped: the network the install needed must not outlive it.
+    private func failInstall(_ name: String, _ reason: String) async {
         guard let config = try? home.loadConfig(name), config.install != nil else { return }
         _ = try? home.update(name) { config in config.install?.failure = reason }
         deleteSecretDrives(config)
+        guard config.isolated, let vm = machines[name] else { return }
+        await vm.stop(timeout: .zero)
+        dropConsole(name)
+        await stopGuestService(name)
     }
 
     private func deleteSecretDrives(_ config: VMConfig) {
@@ -1438,7 +1451,9 @@ public actor Dispatcher {
         }
         guard config.install == nil else { throw RPCError(code: RPCError.failed, message: "VM \(name) has an unfinished Windows install") }
         guard config.guestService else { throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, which sets Windows up for the egress proxy") }
-        if let vm = machines[name], await vm.isRunning {
+        // The process too: one this daemon could not attach to is not in `machines`.
+        let attached = await machineIfRunning(name) != nil
+        if attached || VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) != nil {
             throw RPCError(code: RPCError.failed, message: "stop VM \(name) first (glov vm stop \(name)): isolation applies when it starts")
         }
         _ = try updateConfig(name) { config in
@@ -1452,7 +1467,12 @@ public actor Dispatcher {
 
     /// Refuses a VM whose `agentControl` is off. Read from vm.json each time, so a change applies at once.
     private nonisolated func requireControl(_ name: String) throws {
-        if try home.loadConfig(name).agentControl == false {
+        let config = try home.loadConfig(name)
+        if config.isolated, let install = config.install {
+            // The network is still open: whoever acts in the guest now could keep it so by making the install fail.
+            throw RPCError(code: RPCError.failed, message: "VM \(name) \(install.failure == nil ? "is still installing Windows and is not isolated until that ends (vm_wait guest-ready)" : "has a failed install: delete it and create it again")")
+        }
+        if config.agentControl == false {
             throw RPCError(
                 code: RPCError.failed,
                 message: "agent control is disabled for VM \(name) (\"agentControl\": false in its vm.json): exec, file, copy and input tools are refused; screenshots still work")

@@ -180,6 +180,12 @@ enum MCPTools {
         guard let method = methods[name] else { return .init(content: [text("unknown tool \(name)")], isError: true) }
         do {
             var args = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(arguments ?? [:]))
+            // Only what the tool documents: the daemon's method may take more, which is for the user (port forwards, for one).
+            if case .object(let given) = args, let tool = tools.first(where: { $0.name == name }), case .object(let schema) = tool.inputSchema,
+                case .object(let known)? = schema["properties"]
+            {
+                args = .object(given.filter { known[$0.key] != nil })
+            }
             // The daemon refuses an MCP client's policy change unless the VM opted in, and narrows its revert to what
             // the VM has now; the client cannot unset this.
             if ["egress_allow", "egress_remove", "snapshot_revert"].contains(name), case .object(var fields) = args {

@@ -21,7 +21,7 @@ import Testing
     @Test func qemuLetsAnIsolatedVMReachOnlyTheProxy() throws {
         let home = GlovHome(path: "/h,o'me x")
         let cut = try netdev(config(home, sshPort: 2222))
-        #expect(cut == #"user,id=net0,restrict=on,guestfwd=tcp:10.0.2.100:3128-cmd:/usr/bin/nc -U '/h,,o'\''me x/win/egress.sock',hostfwd=tcp:127.0.0.1:2222-:22"#)
+        #expect(cut == #"user,id=net0,ipv6=off,restrict=on,guestfwd=tcp:10.0.2.100:3128-cmd:'/usr/bin/nc' '-U' '/h,,o'\''me x/win/egress.sock',hostfwd=tcp:127.0.0.1:2222-:22"#)
         #expect(try netdev(config(home, isolated: false)) == "user,id=net0")
         // Windows installs with the network; the VM restarts without it before it is ready.
         #expect(try netdev(config(home, install: .init(drives: []))) == "user,id=net0")
@@ -57,6 +57,71 @@ import Testing
         #expect(try await ask().contains("403 Forbidden"))
         try sockets.serve(c, nil)
         #expect(!FileManager.default.fileExists(atPath: c.egressSocketPath))
+    }
+
+    /// vm.json says isolated while a QEMU from before still has the network: a daemon must not take that VM for isolated.
+    @Test(.enabled(if: qemuFirmware != nil, "qemu-system-aarch64 and the EDK2 firmware are required"), .timeLimit(.minutes(1)))
+    func aRunningQEMUWithTheNetworkOpenIsStoppedAndARestrictedOneKept() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        func engine() -> QEMUEngine { QEMUEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues())) }
+        for open in [true, false] {
+            let name = open ? "open" : "cut"
+            try home.create(VMConfig(
+                name: name, directory: home.directory(of: name), cpus: 1, memory: "256M", firmwareCode: try #require(qemuFirmware), tpm: false,
+                network: true, isolated: !open))
+            // As a daemon before this one started it.
+            let before = try home.loadConfig(name), qemu = Process()
+            qemu.executableURL = URL(fileURLWithPath: try VirtualMachine.findQEMU())
+            qemu.arguments = try before.qemuArguments()
+            qemu.standardOutput = FileHandle.nullDevice
+            qemu.standardError = FileHandle.nullDevice
+            try qemu.run()
+            defer { qemu.terminate() }
+            for _ in 0..<100 where VirtualMachine.liveQEMUPid(pidFile: before.pidFilePath) == nil { try await Task.sleep(for: .milliseconds(50)) }
+            _ = try home.update(name) { $0.isolated = true }
+            // A new daemon's engine, which knows the process only by its pid file.
+            let config = try home.loadConfig(name)
+            let found = try await engine().reattach(config)
+            #expect((found == nil) == open)
+            #expect((VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) == nil) == open)
+            if let found { await found.stop(timeout: .zero) }
+        }
+    }
+
+    /// A guest that stops reading keeps its relay process blocked after the proxy is done with it.
+    @Test(.timeLimit(.minutes(1))) func aBlockedRelayIsEndedAndAnotherProcessLeftAlone() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let path = home.path + "/e.sock"
+        let server = UnixSocket.Listener(fd: try UnixSocket.listen(path: path))
+        server.start { _ in }  // never answers, never closes
+        defer { server.stop() }
+        let relay = Process()
+        relay.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        relay.arguments = ["-U", path]
+        relay.standardInput = Pipe()
+        try relay.run()
+        let pid = relay.processIdentifier
+        await Blocking.run { EgressSockets.end(pid, home.path + "/other.sock", grace: .zero) }
+        #expect(relay.isRunning, "not this VM's relay")
+        await Blocking.run { EgressSockets.end(pid, path, grace: .milliseconds(200)) }
+        for _ in 0..<100 where relay.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!relay.isRunning)
+    }
+
+    /// The network an install needs goes with it, and nobody acts in the guest meanwhile.
+    @Test(.timeLimit(.minutes(1))) func aFailedInstallOfAnIsolatedVMStopsIt() async throws {
+        let f = try await GuestServiceFixture(running: true, installTiming: InstallTiming.windows)
+        defer { f.cleanup() }
+        _ = try f.home.update("win11") { $0.isolated = true; $0.install = .init(drives: [], started: Date()) }
+        #expect(await f.failure(Method.execRun, ["vm": "win11", "argv": ["x"]])?.message.contains("still installing Windows") == true)
+        await f.dispatcher.setInstallPollCheckForTesting { _ in .failed("setup") }
+        await f.dispatcher.watchInstallForTesting("win11")
+        await f.dispatcher.installFinishedForTesting("win11")
+        let info = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
+        #expect(info.state == "install-failed" && info.agent?.state == "stopped")
+        #expect(await f.failure(Method.vmStop, ["vm": "win11"]) != nil, "it is stopped")
     }
 
     @Test func aStoppedWindowsVMIsIsolatedAndBack() async throws {
@@ -126,6 +191,10 @@ import Testing
         let home = f.home
         let open = OpenMachine(config: f.config) { (try? home.loadConfig("win11"))?.install != nil }
         await f.dispatcher.attachMachineForTesting(open)
+        f.fake.script = { argv in
+            if argv.last?.contains("shutdown.exe") == true { Task { await open.powerOff() } }
+            return [.exit(0)]
+        }
         async let waited = f.client.call(Method.vmWait, Params.Wait(vm: "win11", state: "guest-ready", timeout: 30), as: Results.VMInfo.self)
         try await Task.sleep(for: .milliseconds(200))
         #expect(starts.configs.isEmpty)
@@ -148,7 +217,8 @@ import Testing
         private(set) var installingAtStop: Bool?
         init(config: VMConfig, installing: @escaping @Sendable () -> Bool) { self.config = config; self.installing = installing }
         func guestIsRunning() async -> Bool { isRunning }
-        func stop(timeout: Duration) async { installingAtStop = installing(); isRunning = false }
+        func powerOff() { installingAtStop = installing(); isRunning = false }
+        func stop(timeout: Duration) async { if !isRunning { return }; installingAtStop = installing(); isRunning = false }
     }
 
     private final class Starts: @unchecked Sendable {
