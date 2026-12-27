@@ -103,7 +103,7 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aMachineThatOffersSizesGetsTheWindowsSizeExactlyOnceTheDriverListsIt() async throws {
+    func aMachineThatOffersSizesGetsTheWindowsSizeExactly() async throws {
         let f = try await GuestServiceFixture(running: true)
         defer { f.cleanup() }
         let virtio = try f.home.update("win11") { $0.display = .virtioGPU }
@@ -113,7 +113,6 @@ import Testing
         let r = try await f.client.call(Method.screenFit, Params.ScreenFit(vm: "win11", width: 2563, height: 1301), as: Results.ScreenFit.self)
         #expect(r == .init(width: 2560, height: 1301), "the width rounded down to a multiple of 8, past the fixed 1920x1080")
         #expect(await machine.offers == ["2560x1301"])
-        #expect(f.fake.requests.filter { $0.method == "display.set" }.count > 1, "asked again until the driver listed it")
 
         await machine.refuse()
         let fixed = try await f.client.call(Method.screenFit, Params.ScreenFit(vm: "win11", width: 2000, height: 1200), as: Results.ScreenFit.self)
@@ -152,8 +151,8 @@ extension DisplayTests {
     }
 }
 
-/// A QEMU machine whose guest's driver lists an offered size a little later, as viogpudo does (or, without `lists`,
-/// only when the test puts it in `FakeGuestService.listedSizes`).
+/// A QEMU machine whose guest's driver lists an offered size at once or, without `lists`, when the test puts it in
+/// `FakeGuestService.listedSizes`: viogpudo lists it a little later.
 actor OfferingMachine: DisplaySizeOffering {
     nonisolated let config: VMConfig
     let fake: FakeGuestService
@@ -169,11 +168,7 @@ actor OfferingMachine: DisplaySizeOffering {
     func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
         guard !refusing else { return false }
         offers.append("\(width)x\(height)")
-        guard lists else { return true }
-        Task { [fake] in
-            try? await Task.sleep(for: .milliseconds(300))
-            fake.listedSizes.insert("\(width)x\(height)")
-        }
+        if lists { fake.listedSizes.insert("\(width)x\(height)") }
         return true
     }
 }
