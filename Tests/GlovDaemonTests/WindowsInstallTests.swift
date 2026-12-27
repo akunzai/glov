@@ -234,7 +234,7 @@ private final class Recorder: @unchecked Sendable {
     }
 }
 
-private let firmware: String? = {
+let qemuFirmware: String? = {
     guard (try? VirtualMachine.find("qemu-system-aarch64")) != nil else { return nil }
     return ["/opt/homebrew/share/qemu", "/usr/local/share/qemu"].map { $0 + "/edk2-aarch64-code.fd" }
         .first { FileManager.default.fileExists(atPath: $0) }
@@ -257,9 +257,9 @@ private let firmware: String? = {
         return try home.loadConfig(name)
     }
 
-    @Test(.enabled(if: firmware != nil, "qemu-system-aarch64 and the EDK2 firmware are required"), .timeLimit(.minutes(2)))
+    @Test(.enabled(if: qemuFirmware != nil, "qemu-system-aarch64 and the EDK2 firmware are required"), .timeLimit(.minutes(2)))
     func anInstallFinishesUnpluggingItsDrivesOrFailsAndIsNotResumed() async throws {
-        let code = try #require(firmware)
+        let code = try #require(qemuFirmware)
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         // Each VM has its own daemon: the one that finishes gets a limit a loaded test host cannot hit.
@@ -343,7 +343,7 @@ private let firmware: String? = {
 private struct LaunchedQEMU: VMEngine {
     let qemu: QEMUEngine
     private let machines = Machines()
-    init(home: GlovHome) { qemu = QEMUEngine(home: home) }
+    init(home: GlovHome) { qemu = QEMUEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues())) }
     func machine(of name: String) -> VirtualMachine? { machines.get(name) }
 
     var runsInDaemon: Bool { qemu.runsInDaemon }

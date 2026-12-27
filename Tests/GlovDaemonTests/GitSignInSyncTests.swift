@@ -14,7 +14,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
         try home.create(VMConfig(
-            name: "box", directory: home.directory(of: "box"), firmwareCode: home.path + "/code.fd", tpm: false,
+            name: "box", directory: home.directory(of: "box"), engine: .vz, firmwareCode: home.path + "/code.fd", tpm: false,
             isolated: true, egress: .init(allow: ["github.com"])))
         let config = try home.loadConfig("box")
         let fake = try FakeGuestService(socketPath: config.guestSocketPath)
@@ -25,7 +25,7 @@ import Testing
             if argv.first == "rm", let path = argv.last { fake.files[path] = nil }
             return [.exit(0)]
         }
-        let dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        let dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()), engines: [.vz: FixtureEngine()])
         await dispatcher.startGuestService(config)
         defer { Task { await dispatcher.stopGuestServiceForTesting("box") } }
         let agent = try #require(await dispatcher.guestServiceForTesting("box"))

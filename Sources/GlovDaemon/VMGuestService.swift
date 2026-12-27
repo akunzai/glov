@@ -586,7 +586,9 @@ public actor VMGuestService {
     private func startJob(_ p: Params.Exec, kind: Job.Kind = .user) async throws -> Job {
         guard !isUpdating || kind == .maintenance else { throw GuestServiceUpdateError("Guest Service update in progress; retry after it finishes") }
         guard !p.argv.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "argv must not be empty") }
-        let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: p.env, as: p.as)
+        // The Guest Service hands its own variables to a command as SYSTEM: those of its boot, maybe from before isolation.
+        let env = config.restrictsNetwork ? WindowsEgressProxy.environment.merging(p.env ?? [:]) { $1 } : p.env
+        let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: env, as: p.as)
 
         startsInFlight += 1
         defer { startsInFlight -= 1; if startsInFlight == 0 { orphans = [:] } }

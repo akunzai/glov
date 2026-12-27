@@ -111,6 +111,8 @@ public enum Method {
     public static let egressLog = "egress.log"
     public static let egressMCP = "egress.mcp"
     public static let egressMode = "egress.mode"
+    /// `glov vm configure --isolated`: CLI only, `glov mcp` does not relay it.
+    public static let vmIsolate = "vm.isolate"
     /// `glov peer`: which Windows VMs an isolated VM may use. CLI only: `glov mcp` relays none of them.
     public static let peerList = "peer.list"
     public static let peerAllow = "peer.allow"
@@ -276,6 +278,13 @@ public enum Params {
             self.vm = vm; self.cpus = cpus; self.memory = memory; self.diskSize = diskSize; self.balloon = balloon
             self.addForwards = addForwards; self.removeForwards = removeForwards
         }
+    }
+
+    /// `vm.isolate`: whether a stopped QEMU (Windows) VM reaches only its egress allowlist, from its next start.
+    public struct Isolate: Codable, Sendable {
+        public var vm: String
+        public var isolated: Bool
+        public init(vm: String, isolated: Bool) { self.vm = vm; self.isolated = isolated }
     }
 
     /// `vm.dns`: set (`servers` non-empty) or reset to DHCP (`servers` empty) a QEMU (Windows) VM's guest DNS servers.

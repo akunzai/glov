@@ -210,6 +210,8 @@ public enum UnixSocket {
                     let client = accept(fd, nil, nil)
                     if client < 0 {
                         if errno == EINTR || errno == EAGAIN || errno == ECONNABORTED { continue }
+                        // Out of descriptors or memory: it passes, and this listener has no one to start it again.
+                        if [EMFILE, ENFILE, ENOBUFS, ENOMEM].contains(errno) { usleep(100_000); continue }
                         break
                     }
                     if lock.withLock({ stopped }) { Foundation.close(client); break }

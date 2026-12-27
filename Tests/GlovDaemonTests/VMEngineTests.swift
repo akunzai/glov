@@ -111,7 +111,7 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
 
     @Test func eachEngineRefusesOnlyTheFeaturesOfTheOther() throws {
         let home = GlovHome(path: "/nonexistent")
-        let qemu = QEMUEngine(home: home), vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        let qemu = QEMUEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues())), vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
         let features: [EngineFeature] = [.dns, .sshForward, .balloon, .shareSync, .sshRelay]
         #expect(features.filter { qemu.refusal($0, vm: "w") != nil } == [.sshRelay])
         #expect(features.filter { vz.refusal($0, vm: "u") != nil } == [.dns, .sshForward, .balloon, .shareSync])

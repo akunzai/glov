@@ -11,6 +11,27 @@ QEMU guests, at the cost of root, a restricted Apple entitlement, or a `sudo` in
 | Host → guest | only forwarded ports: `sshPort` (guest 22) and `portForwards`, on the host's `127.0.0.1` | the guest's DHCP address on the NAT subnet, any port; `glov ssh` over vsock | `glov ssh` over vsock, with every forward cleared |
 | Guest → internet | yes | yes | only allowlisted hosts, over HTTP(S) through the egress proxy; secrets substituted for the hosts they are bound to |
 
+## Isolated Windows VMs
+
+A Windows VM with vm.json `"isolated": true` keeps its network device, but QEMU's user network runs with `restrict=on`,
+`ipv6=off` (libslirp's `restrict` can be got around over IPv6) and one `guestfwd`: `10.0.2.100:3128`, which exists only inside that network. For each connection there QEMU runs
+`/usr/bin/nc -U <vm>/egress.sock`, where `glovd` serves the same egress proxy as for an isolated Linux VM: allowlist, open
+mode, `--private` entries, refused ranges and `egress.log` are the same.
+
+- `restrict` is enforced in the QEMU process on the Mac: routes, DNS servers and proxy settings changed in the guest
+  open nothing. `10.0.2.2`, the DNS forwarder `10.0.2.3`, the LAN, the internet and
+  IPv6 are all gone; QEMU itself still answers DHCP, ping and TFTP (which serves nothing) at its own addresses.
+- `hostfwd` still works, so SSH and forwarded ports do. Without a gateway Windows would take the network for a public one,
+  whose firewall profile drops them, so glov sets the policy that treats unidentified networks as private. A port you forward is a way in, and what connects to it can
+  carry data out.
+- During a Windows install the network is unrestricted. `glovd` then restarts the VM restricted, and only after that does it
+  count as ready. Until then commands, file copies and input are refused, and a failed install stops the VM.
+- QEMU outlives `glovd`: while `glovd` is not running, the guest reaches nothing. It serves the socket again when it attaches, and
+  stops a VM that should be isolated but whose QEMU was started with the network open.
+- The proxy does not intercept TLS for these VMs, because Windows does not get glov's CA; so there is no secret
+  substitution, no repository check and no `glov vm trust`.
+- `vm.isolate`, the RPC behind `glov vm configure --isolated`, has no MCP tool.
+
 ## Linux VMs on a Windows host
 
 Every Linux VM the Windows edition (`windows/`) creates is isolated ([below](#isolated-vms-on-a-windows-host)): its HCS

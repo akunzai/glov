@@ -131,7 +131,7 @@ extension DisplayTests {
         let clock = ManualClock()
         let display = VMDisplay(
             home: f.home, saved: virtio, running: OfferingMachine(config: virtio, fake: f.fake, lists: false),
-            engine: QEMUEngine(home: f.home, clock: clock), clock: clock, fitWait: .seconds(3), driverFiles: { [:] })
+            engine: QEMUEngine(home: f.home, secrets: SecretBroker(home: f.home, values: MemoryValues()), clock: clock), clock: clock, fitWait: .seconds(3), driverFiles: { [:] })
         func sets() -> Int { f.fake.requests.filter { $0.method == "display.set" }.count }
 
         let listed = Task { try await display.fit(width: 2560, height: 1301, guest: guest) }

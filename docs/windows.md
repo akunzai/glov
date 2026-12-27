@@ -49,6 +49,42 @@ PowerShell turns a program's exit code other than 0 into 1; to get the code itse
 `glov ssh win11 -- 'cmd /c exit 7; exit $LASTEXITCODE'` (`glov exec` always returns the program's own).
 `glov vm configure <vm> --ssh` on a VM that has PowerShell 7 also makes it the SSH shell.
 
+## Limit a VM to an allowlist of hosts
+
+By default a Windows VM reaches the internet, your LAN and services on your Mac. An isolated one reaches only the hosts
+you allow, through `glovd`'s egress proxy on the Mac:
+
+```sh
+glov vm create win-test --isolated              # a new VM: Windows installs with the network, then restarts without it
+
+glov vm stop win11                              # or an existing one, while stopped
+glov vm configure win11 --isolated
+glov vm start win11
+
+glov egress allow win11 api.nuget.org           # applies to the next connection
+glov egress log win11 --denied --follow         # what a failing tool tried to reach
+```
+
+The Mac enforces it, so no program or administrator in Windows can go around it: QEMU drops everything but connections to
+the proxy ([networking.md](networking.md#isolated-windows-vms)). glov sets the proxy for WinHTTP, the Windows proxy of
+browsers and .NET, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A program that uses none of these cannot connect, nor
+can anything but HTTP and HTTPS. Names do not resolve in the guest; the Mac resolves them. `glov exec`, `cp`, shares,
+SSH and forwarded ports work as before.
+
+- **Windows Update, Defender updates and activation are cut off too.** To let them through for a while, run
+  `glov vm configure win11 --egress open` (any public host, still not your LAN or your Mac), then
+  `--egress restricted` again.
+- **curl and Git for Windows check certificate revocation**, and fail with `CRYPT_E_REVOCATION_OFFLINE` until you also
+  allow the certificate authority's hosts. `glov egress log win11 --denied` names them, on port 80, such as
+  `ocsp.digicert.com`, `crl3.digicert.com` or, for Let's Encrypt, `*.c.lencr.org`; each site's authority has its own.
+- `glov vm configure win11 --no-isolated`, while stopped, gives the VM its network back and removes the proxy settings.
+  Reboot it once after the next start: programs that started before the settings were removed still have the variables.
+  Likewise, after `--isolated`, programs on the desktop get the variables from the second start on.
+  The allowlist is kept for the next `--isolated`.
+- Reverting a snapshot does not change whether a VM is isolated.
+- What a VM fetched or was given before you isolated it stays in it.
+- Not available for Windows VMs: secrets (`glov secret grant`), `glov vm trust` and harnesses.
+
 ## Add PowerShell 7 to an existing VM
 
 Only `vm create` installs PowerShell 7. On a running VM that has none, install the same version by hand (exit code 0 or 3010

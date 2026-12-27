@@ -37,6 +37,8 @@ public struct WindowsProvisioner {
     public var extraDrives: [VMConfig.Drive] = []
     /// Custom DNS servers (canonical IPv4/IPv6) applied inside the guest; empty uses DHCP (10.0.2.3).
     public var dns: [String] = []
+    /// Reaches only its egress allowlist once installed (`VMConfig.restrictsNetwork`); nil is a plain VM.
+    public var egress: VMConfig.Egress?
     /// Runs a tool and returns its exit status; output never reaches the terminal, so nothing secret can.
     var run: (String, [String]) throws -> (status: Int32, output: String) = LinuxProvisioner.runTool
     /// Whether glovd would start this VM on glov-qemu: only then does it get the balloon device by default.
@@ -222,7 +224,7 @@ public struct WindowsProvisioner {
             let config = VMConfig(
                 name: name, directory: dir, cpus: cpus, memory: memory, disk: disk, firmwareCode: firmwareCode, tpm: true,
                 sshPort: sshPort, network: true, portForwards: portForwards, extraDrives: installDrives + extraDrives,
-                macAddress: VMConfig.randomMACAddress(), install: .init(drives: installDrives.map(\.path)),
+                macAddress: VMConfig.randomMACAddress(), install: .init(drives: installDrives.map(\.path)), isolated: egress != nil, egress: egress,
                 balloon: balloon, balloonAuto: balloon, uuid: UUID().uuidString.lowercased(), diskSerial: VMConfig.randomDiskSerial(),
                 // setup.ps1 installs viogpudo with the other virtio-win drivers while ramfb still shows the install.
                 dns: dns.isEmpty ? nil : dns, display: .virtioGPU)

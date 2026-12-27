@@ -61,7 +61,7 @@ struct VMCommand: AsyncParsableCommand {
 
     struct Configure: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, or enable SSH, guest DNS, egress mode or the display device.",
+            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, isolate a stopped Windows VM, or enable SSH, guest DNS, egress mode or the display device.",
             aliases: ["config"])
         enum State: String, ExpressibleByArgument, CaseIterable { case on, off }
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -78,6 +78,8 @@ struct VMCommand: AsyncParsableCommand {
         var ssh = false
         @Option(help: "With --ssh: host port forwarded to guest port 22 (1-65535; default: existing sshPort or a free port).")
         var sshPort: Int?
+        @Flag(inversion: .prefixedNo, help: "QEMU (Windows), stopped: from the next start the VM reaches only the hosts of its egress allowlist (glov egress allow), through a proxy, and nothing else on the internet, the LAN or this Mac. Forwarded ports still work. --no-isolated gives it its network back. Pass on its own.")
+        var isolated: Bool?
         @Option(help: "Isolated VM, running or not: open lets the guest reach any public host, still only through the egress proxy (secret substitution, repository checks and the egress log unchanged; private networks still need glov egress allow --private); restricted goes back to the allowlist. Applies to the next connection. Open gives up the allowlist's limit on where project data can go.")
         var egress: EgressModeOption?
         @Flag(help: "With --egress open: open a VM even though a harness of it holds a secret as a real value in tmpfs, which any host could then receive. Without a terminal this is the only way; with one, glov asks.")
@@ -90,8 +92,11 @@ struct VMCommand: AsyncParsableCommand {
         func validate() throws {
             if sshPort != nil && !ssh { throw ValidationError("--ssh-port needs --ssh") }
             let hasStoppedEdits = cpus != nil || memory != nil || diskSize != nil || balloon != nil || !forward.isEmpty || !removeForward.isEmpty
-            if !hasStoppedEdits && egress == nil && dns.isEmpty && !ssh && display == nil {
-                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --egress, --dns, --ssh or --display")
+            if isolated != nil, hasStoppedEdits || egress != nil || !dns.isEmpty || ssh || display != nil {
+                throw ValidationError("pass --isolated or --no-isolated on its own")
+            }
+            if !hasStoppedEdits && isolated == nil && egress == nil && dns.isEmpty && !ssh && display == nil {
+                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --isolated, --egress, --dns, --ssh or --display")
             }
             if display != nil, hasStoppedEdits || egress != nil || !dns.isEmpty || ssh {
                 throw ValidationError("pass --display on its own")
@@ -124,6 +129,14 @@ struct VMCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let client = daemonClient()
+                if let isolated {
+                    let info = try await client.call(Method.vmIsolate, Params.Isolate(vm: vm, isolated: isolated), as: Results.VMInfo.self)
+                    print(describe(info))
+                    print(isolated
+                        ? "\(info.name): isolated from the next start; allow hosts with glov egress allow \(info.name) <host>. Windows Update, Defender and activation are cut off too: glov vm configure \(info.name) --egress open lets them through"
+                        : "\(info.name): not isolated from the next start: it reaches the internet, the LAN and services on this Mac (10.0.2.2). Restart it once more after that (glov vm reboot \(info.name)): programs of the first start still have the proxy's variables")
+                    return
+                }
                 if let egress {
                     let r = try await confirmingPlainSecrets(allow: allowPlainSecrets) { allow in
                         try await client.call(
@@ -306,7 +319,7 @@ struct VMCommand: AsyncParsableCommand {
         @Option(help: "QEMU, Windows install: Windows time zone ID, e.g. \"Taipei Standard Time\" (default: the host's, from Unicode CLDR's mapping; Setup's own default when the host's has none).") var timeZone: String?
         @Option(help: "QEMU, Windows install: \(WindowsAssets.editions.keys.sorted().joined(separator: " or ")) (default \(WindowsProvisioner.defaultEdition)).") var edition: String?
         @Option(help: "VZ: Linux distribution to download and cache: ubuntu (default) or debian.") var distro: LinuxDistro?
-        @Flag(help: "VZ: no network device; egress only through the allowlist proxy (egress.allow in vm.json, empty at first).") var isolated = false
+        @Flag(help: "Egress only through the allowlist proxy (glov egress; empty at first). VZ: no network device. Windows: from the end of the install, which needs the network.") var isolated = false
         @Option(help: "VZ, with --isolated: set up a coding-agent harness: \(HarnessProfile.names). Repeatable.") var harness: [String] = []
         @Option(help: "With --isolated: restricted (the default: only the allowlist) or open (any public host, still only through the egress proxy); change it later with vm configure --egress.")
         var egress: EgressModeOption?
@@ -329,7 +342,8 @@ struct VMCommand: AsyncParsableCommand {
             switch engine {
             case .qemu where disk != nil:
                 if firmwareCode == nil { throw ValidationError("--firmware-code is required with --disk") }
-                if image != nil || distro != nil || isolated { throw ValidationError("--image, --distro and --isolated are for --engine vz") }
+                if image != nil || distro != nil { throw ValidationError("--image and --distro are for --engine vz") }
+                if isolated { throw ValidationError("--isolated is for a new Windows install or --engine vz; isolate this VM with glov vm configure \(name) --isolated") }
                 if agent != nil || ssh || language != nil || edition != nil || timeZone != nil || diskSize != nil {
                     throw ValidationError("--guest-service, --ssh, --language, --edition, --time-zone and --disk-size are for a new Windows install, without --disk")
                 }
@@ -337,7 +351,7 @@ struct VMCommand: AsyncParsableCommand {
                     do { _ = try VMConfig.parseDNS(dns, allowAuto: false) } catch { throw ValidationError("\(error)") }
                 }
             case .qemu:
-                if image != nil || distro != nil || isolated { throw ValidationError("--image, --distro and --isolated are for --engine vz") }
+                if image != nil || distro != nil || !harness.isEmpty { throw ValidationError("--image, --distro and --harness are for --engine vz") }
                 if noTpm { throw ValidationError("--no-tpm: Windows 11 Setup needs a TPM") }
                 if firmwareVars != nil { throw ValidationError("--firmware-vars is for --disk: a Windows install starts from a blank store") }
                 if sshPort != nil && !ssh { throw ValidationError("--ssh-port needs --ssh") }
@@ -487,8 +501,13 @@ struct VMCommand: AsyncParsableCommand {
             p.portForwards = forwards
             p.extraDrives = drives
             p.dns = dnsServers
+            if isolated { p.egress = .init(open: egress == .open ? true : nil) }
             let config = try p.create(in: home)
             print("created \(config.directory)/vm.json: Windows 11 \(esd.edition) (\(language)) installs on the first start")
+            if isolated {
+                print("isolated: once installed it restarts and reaches only what its egress proxy allows"
+                    + (egress == .open ? " (open: any public host)" : " (nothing yet: glov egress allow \(name) <host>)"))
+            }
             if !dnsServers.isEmpty { print("dns: \(dnsServers.joined(separator: ", "))") }
             if let zone = p.timeZone {
                 print("time zone: \(zone)")

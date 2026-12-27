@@ -24,6 +24,7 @@ extension HarnessCommand {
                 let name = try home.resolve(vm)
                 let config = try home.loadConfig(name)
                 guard config.isolated else { throw Failure("VM \(name) is not isolated: a harness's key placeholder is replaced only by the egress proxy of an isolated VM") }
+                guard config.engine == .vz else { throw Failure("VM \(name) is a Windows VM: harnesses run in isolated Linux VMs") }
                 let profile = try HarnessProfile.named(harness)
                 if let refusal = HarnessAddition.refusal(vm: name, harnesses: config.harnesses, harness: profile.name) { throw Failure(refusal) }
                 var names = config.harnesses ?? []

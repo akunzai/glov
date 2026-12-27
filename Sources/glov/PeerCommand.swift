@@ -14,10 +14,16 @@ struct PeerCommand: AsyncParsableCommand {
         subcommands: [List.self, Allow.self, Remove.self, Log.self])
 
     /// What a grant opens, said before it is given.
-    static func warning(_ vm: String, _ peer: String) -> String {
-        """
+    /// `egress` is the Windows VM's, when it is isolated.
+    static func warning(_ vm: String, _ peer: String, egress: Results.Egress?) -> String {
+        let network = switch egress {
+        case nil: "the network \(peer) has: the internet, and services on this Mac (at 10.0.2.2), those on 127.0.0.1 included"
+        case let e? where e.open == true: "any public host: \(peer) is isolated, with its egress open" + ((e.private ?? []).isEmpty ? "" : ", and private hosts: \(e.private!.joined(separator: ", "))")
+        case let e?: "the hosts \(peer) may reach: \(e.allow.isEmpty ? "none yet" : e.allow.joined(separator: ", ")) (glov egress list \(peer))"
+        }
+        return """
         This lets every program in \(vm) run any command on \(peer) as its signed-in user, and so reach, whatever \(vm)'s egress allowlist says:
-          - the network \(peer) has: the internet, and services on this Mac (at 10.0.2.2), those on 127.0.0.1 included
+          - \(network)
           - everything stored or signed in on \(peer)
         Running as the user is no security boundary: glov's own user on a Windows VM is an administrator. Use a VM you keep for tests.
 
@@ -44,8 +50,10 @@ struct PeerCommand: AsyncParsableCommand {
                 let client = daemonClient()
                 // Full names in the question, whatever prefix was typed.
                 let name = try await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self).name
-                let other = try await client.call(Method.vmStatus, Params.VM(vm: peer), as: Results.VMInfo.self).name
-                FileHandle.standardError.write(Data(PeerCommand.warning(name, other).utf8))
+                let target = try await client.call(Method.vmStatus, Params.VM(vm: peer), as: Results.VMInfo.self)
+                let other = target.name
+                let egress = target.egress == nil ? nil : try await client.call(Method.egressList, Params.Egress(vm: other), as: Results.Egress.self)
+                FileHandle.standardError.write(Data(PeerCommand.warning(name, other, egress: egress).utf8))
                 if !yes {
                     guard isatty(STDIN_FILENO) == 1 else { throw ValidationError("not allowed: confirm with --yes") }
                     FileHandle.standardError.write(Data("Allow \(name) to use \(other)? [y/N] ".utf8))

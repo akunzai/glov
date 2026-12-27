@@ -24,7 +24,9 @@ on the Windows VM as its signed-in user, and so reaches, whatever its own egress
 
 - the network of the Windows VM: the internet, and services on your Mac at `10.0.2.2`, those listening on `127.0.0.1`
   included ([networking.md](networking.md)); on a Windows PC, the PC's LAN and VPN and the services on it that Windows
-  Firewall lets in ([networking.md](networking.md#windows-vms-on-a-windows-host));
+  Firewall lets in ([networking.md](networking.md#windows-vms-on-a-windows-host)). On a Mac you can
+  [isolate the Windows VM](windows.md#limit-a-vm-to-an-allowlist-of-hosts), which is recommended: then only the hosts
+  of its own allowlist;
 - everything stored or signed in on the Windows VM.
 
 Commands never run as SYSTEM, but that is no security boundary: glov's own `glov` user is an administrator of the Windows
