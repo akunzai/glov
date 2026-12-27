@@ -20,6 +20,10 @@ import (
 	"github.com/akunzai/glov/windows/internal/store"
 )
 
+// trustPending is there from before the certificates change until the bundle
+// is made from them: the directory alone does not say whether it was.
+const trustPending = "/etc/glov/trust-pending"
+
 // trustDirectory is where the guest keeps glov vm trust certificates;
 // update-ca-certificates reads subdirectories too.
 const trustDirectory = "/usr/local/share/ca-certificates/glov-trust"
@@ -148,19 +152,24 @@ func (d *Daemon) trustEdit(caller string, p api.TrustParams, add bool) (api.Trus
 }
 
 // trustScript writes the certificates to a temporary directory and swaps it
-// in only when it differs. Names and PEM text are safe to embed:
+// in only when it differs, or when an earlier run was cut off (by an update of
+// the Guest Service, or the VM's end). Names and PEM text are safe to embed:
 // trustedCertificate allows only [A-Za-z0-9._-] names and re-encodes the PEM.
 func trustScript(list []egress.Trust) string {
 	var b strings.Builder
-	b.WriteString("set -e\nd=" + trustDirectory + "; t=$(mktemp -d)\n")
+	b.WriteString("set -e\nd=" + trustDirectory + "; p=" + trustPending + "; t=$(mktemp -d)\n")
 	for _, t := range list {
 		fmt.Fprintf(&b, "cat > \"$t/%s.crt\" <<'GLOV_PEM'\n%sGLOV_PEM\n", t.Name, t.Certificate)
 	}
-	b.WriteString(`if [ -z "$(ls -A "$t")" ] && [ ! -e "$d" ]; then rm -rf "$t"; exit 0; fi
+	b.WriteString(`if [ ! -e "$p" ]; then
+if [ -z "$(ls -A "$t")" ] && [ ! -e "$d" ]; then rm -rf "$t"; exit 0; fi
 if [ -d "$d" ] && diff -r -q "$t" "$d" >/dev/null 2>&1; then rm -rf "$t"; exit 0; fi
+fi
+mkdir -p "$(dirname "$p")"; : > "$p"
 rm -rf "$d"
 if [ -n "$(ls -A "$t")" ]; then chmod 755 "$t"; chmod 644 "$t"/*; mv "$t" "$d"; else rm -rf "$t"; fi
 update-ca-certificates --fresh >/dev/null
+rm -f "$p"
 echo changed
 `)
 	return b.String()

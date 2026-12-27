@@ -119,6 +119,10 @@ public actor GuestReconciler {
     /// Where the guest keeps `glov vm trust` certificates; update-ca-certificates reads subdirectories too.
     static let trustDirectory = "/usr/local/share/ca-certificates/glov-trust"
 
+    /// There from before the certificates change until the bundle is made from them: the directory alone does not say
+    /// whether it was.
+    static let trustPending = "/etc/glov/trust-pending"
+
     /// A VM made before Node read the system bundle has `NODE_EXTRA_CA_CERTS` naming the egress CA alone in
     /// /etc/environment, which first boot writes once: point it at the bundle, so login shells (ssh, a harness's tmux)
     /// trust `glov vm trust` certificates too. A VM without the line (no egress CA) is left alone.
@@ -131,17 +135,21 @@ public actor GuestReconciler {
             """# + "\n"
     }
 
-    /// One script that writes the certificates to a temporary directory and swaps it in only when it differs. Names
-    /// and PEM text are safe to embed: `TrustedCertificate` allows only `[A-Za-z0-9._-]` names and re-encodes the PEM.
+    /// One script that writes the certificates to a temporary directory and swaps it in only when it differs, or
+    /// when an earlier run was cut off (by an update of the Guest Service, or the VM's end). Names and PEM text are safe to embed: `TrustedCertificate` allows only `[A-Za-z0-9._-]` names and re-encodes the PEM.
     static func trustScript(_ list: [VMConfig.Egress.Trust]) -> String {
-        var s = "set -e\n" + nodeTrustFix() + #"d=\#(trustDirectory); t=$(mktemp -d)"# + "\n"
+        var s = "set -e\n" + nodeTrustFix() + #"d=\#(trustDirectory); p=\#(trustPending); t=$(mktemp -d)"# + "\n"
         for item in list { s += "cat > \"$t/\(item.name).crt\" <<'GLOV_PEM'\n\(item.certificate)GLOV_PEM\n" }
         s += #"""
+            if [ ! -e "$p" ]; then
             if [ -z "$(ls -A "$t")" ] && [ ! -e "$d" ]; then rm -rf "$t"; exit 0; fi
             if [ -d "$d" ] && diff -r -q "$t" "$d" >/dev/null 2>&1; then rm -rf "$t"; exit 0; fi
+            fi
+            mkdir -p "$(dirname "$p")"; : > "$p"
             rm -rf "$d"
             if [ -n "$(ls -A "$t")" ]; then chmod 755 "$t"; chmod 644 "$t"/*; mv "$t" "$d"; else rm -rf "$t"; fi
             update-ca-certificates --fresh >/dev/null
+            rm -f "$p"
             echo changed
             """#
         return s
