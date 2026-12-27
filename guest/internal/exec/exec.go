@@ -21,6 +21,14 @@ const chunkSize = 65536
 // descendants do not block exec.exit.
 const defaultPostExitDrain = 150 * time.Millisecond
 
+// A leased command ends once leaseTicks intervals of defaultLeaseInterval in a
+// row passed without a word from its host session. Ticks are counted, not time,
+// so that a clock that jumps, as after the host slept, ends nothing.
+const (
+	leaseTicks           = 12
+	defaultLeaseInterval = 5 * time.Second
+)
+
 // Notifier delivers a notification, blocking until it is written. It must be
 // done with params when it returns (the pump reuses its buffer).
 type Notifier func(method string, params any)
@@ -31,13 +39,18 @@ type StartParams struct {
 	Env   map[string]string `json:"env"`
 	As    string            `json:"as"`
 	Stdin bool              `json:"stdin"`
+	// Lease, if set, is the host session the command belongs to: it ends when
+	// that session does (Renew), or on Windows with the Guest Service.
+	Lease string `json:"lease"`
 }
 
 // StartResult is the exec.start result. Output starts flowing only after the
 // response carrying the pid is on the wire (see proto.Sender).
 type StartResult struct {
-	Pid   int `json:"pid"`
-	begin func(delivered bool)
+	Pid int `json:"pid"`
+	// Leased tells the host that this Guest Service knows StartParams.Lease.
+	Leased bool `json:"leased,omitzero"`
+	begin  func(delivered bool)
 }
 
 func (r StartResult) Sent(delivered bool) { r.begin(delivered) }
@@ -76,13 +89,17 @@ type child interface {
 type proc struct {
 	child
 	stdin *stdinQueue // nil unless requested
+	lease string
+	done  chan struct{} // closed once it left Manager.procs
 }
 
 type Manager struct {
 	notify        Notifier
 	postExitDrain time.Duration
+	leaseInterval time.Duration
 	mu            sync.Mutex
 	procs         map[int]*proc
+	renewals      int // calls of Renew
 }
 
 func NewManager(notify Notifier) *Manager {
@@ -109,14 +126,18 @@ func (m *Manager) Start(p StartParams) (StartResult, error) {
 	if err != nil {
 		return StartResult{}, proto.FromOS(err)
 	}
-	pr := &proc{child: c}
+	pr := &proc{child: c, lease: p.Lease, done: make(chan struct{})}
 	if in != nil {
 		pr.stdin = newStdinQueue(in)
 	}
 	m.mu.Lock()
 	m.procs[c.Pid()] = pr
+	seen := m.renewals
 	m.mu.Unlock()
-	return StartResult{Pid: c.Pid(), begin: func(delivered bool) {
+	if pr.lease != "" {
+		go m.watchLease(pr, seen)
+	}
+	return StartResult{Pid: c.Pid(), Leased: pr.lease != "", begin: func(delivered bool) {
 		if delivered {
 			go m.run(pr)
 		} else {
@@ -125,15 +146,66 @@ func (m *Manager) Start(p StartParams) (StartResult, error) {
 	}}, nil
 }
 
+// Renew records that the host session lease is alive, and ends the commands of
+// every other one: a new session never learns of them, so they would run on
+// unseen, beside whatever their caller starts next.
+func (m *Manager) Renew(lease string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.renewals++
+	for _, pr := range m.procs {
+		if pr.lease != "" && pr.lease != lease {
+			m.revoke(pr, "its host session was replaced")
+		}
+	}
+}
+
+// watchLease ends pr when its host session falls silent: glovd may be gone for
+// good, and virtio-serial does not say so.
+func (m *Manager) watchLease(pr *proc, seen int) {
+	t := time.NewTicker(cmp.Or(m.leaseInterval, defaultLeaseInterval))
+	defer t.Stop()
+	for quiet := 0; ; {
+		select {
+		case <-pr.done:
+			return
+		case <-t.C:
+		}
+		m.mu.Lock()
+		if m.renewals != seen {
+			seen, quiet = m.renewals, 0
+		} else if quiet++; quiet >= leaseTicks && m.procs[pr.Pid()] == pr {
+			m.revoke(pr, "its host session fell silent")
+			m.mu.Unlock()
+			return
+		}
+		m.mu.Unlock()
+	}
+}
+
+// revoke kills pr's tree; m.mu is held, so that pr's handles are still open.
+func (m *Manager) revoke(pr *proc, why string) {
+	slog.Info("ending a leased command", "pid", pr.Pid(), "why", why)
+	if err := pr.Kill(); err != nil {
+		slog.Warn("cannot end a leased command", "pid", pr.Pid(), "err", err)
+	}
+}
+
+// remove forgets pr, whose handles may be closed after that.
+func (m *Manager) remove(pr *proc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.procs, pr.Pid())
+	close(pr.done)
+}
+
 // discard ends a process whose exec.start reply never reached the host: with
 // no pid, the host can neither read its output nor kill it, so the tree is
 // killed here, and reaped in the background, without notifications for a pid
 // the host never saw.
 func (m *Manager) discard(pr *proc) {
 	pid := pr.Pid()
-	m.mu.Lock()
-	delete(m.procs, pid)
-	m.mu.Unlock()
+	m.remove(pr)
 	if err := pr.Kill(); err != nil {
 		slog.Warn("cannot kill a process whose start was not answered", "pid", pid, "err", err)
 	}
@@ -181,9 +253,7 @@ func (m *Manager) run(pr *proc) {
 	m.notify("exec.exit", exitParams{pid, code})
 	notifyMu.Unlock()
 
-	m.mu.Lock()
-	delete(m.procs, pid)
-	m.mu.Unlock()
+	m.remove(pr)
 	if pr.stdin != nil {
 		pr.stdin.close()
 	}

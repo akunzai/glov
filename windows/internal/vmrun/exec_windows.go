@@ -40,12 +40,19 @@ func (m *Manager) jobsOf(id string) (*jobs, error) {
 
 // ExecStart starts p in the VM's guest and returns the job's ID.
 func (m *Manager) ExecStart(ctx context.Context, id string, p ExecParams) (string, error) {
-	return m.execStart(ctx, id, p, nil)
+	job, _, err := m.execStart(ctx, id, p, nil)
+	return job, err
 }
 
 // ExecSpool is ExecStart with all output kept in spool, which ExecEnd closes;
-// on an error the caller does.
-func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool Spool) (string, error) {
+// on an error the caller does. The command ends with the connection to the Guest
+// Service, unless leased is false: that service is too old.
+func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool Spool) (job string, leased bool, err error) {
+	r, ok := m.get(id)
+	if !ok {
+		return "", false, ErrNotRunning
+	}
+	p.Lease = r.session.currentLease()
 	// A command that wrote too much is stopped at once, however slowly its
 	// output is read.
 	spool.full = func(job string) {
@@ -56,23 +63,24 @@ func (m *Manager) ExecSpool(ctx context.Context, id string, p ExecParams, spool 
 	return m.execStart(ctx, id, p, &spool)
 }
 
-func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool *Spool) (string, error) {
+func (m *Manager) execStart(ctx context.Context, id string, p ExecParams, spool *Spool) (job string, leased bool, err error) {
 	c, bootID, err := m.guest(id)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	j, err := m.jobsOf(id)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer j.begin()()
 	var res struct {
-		PID int `json:"pid"`
+		PID    int  `json:"pid"`
+		Leased bool `json:"leased"`
 	}
 	if err := c.Call(ctx, "exec.start", p, &res); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return j.started(res.PID, bootID, spool), nil
+	return j.started(res.PID, bootID, spool), res.Leased, nil
 }
 
 // ExecEnd ends a job of ExecSpool if it still runs, and forgets it. While the

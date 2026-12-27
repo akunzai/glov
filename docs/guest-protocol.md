@@ -60,9 +60,9 @@ change.
 
 | Method | Params | Result |
 |---|---|---|
-| `guest.info` | – | `{protocolVersion: 1, version, os: "windows"\|"linux", arch, hostname, user: <signed-in console user's bare account name, or null>, bootId}` |
+| `guest.info` | `{lease?}` | `{protocolVersion: 1, version, os: "windows"\|"linux", arch, hostname, user: <signed-in console user's bare account name, or null>, bootId}` |
 | `guest.stats` | – | `{memoryTotal, memoryAvailable, diskPath, diskTotal, diskUsed, diskAvailable, load: [1, 5, 15 min] \| null, cpuBusy}` |
-| `exec.start` | `{argv: [string], cwd?, env?: {K: V}, as?: "system"\|"user", stdin?: bool}` | `{pid}` |
+| `exec.start` | `{argv: [string], cwd?, env?: {K: V}, as?: "system"\|"user", stdin?: bool, lease?}` | `{pid, leased?: true}` |
 | `exec.stdin` | `{pid, data, eof?: bool}` | `{}` |
 | `exec.kill` | `{pid}` | `{}` (the `exec.exit` notification still follows) |
 | `file.stat` | `{path}` | `{exists, isDir, size, mtime}`; a missing path is `{exists: false, isDir: false, size: 0, mtime: null}`, not an error |
@@ -300,6 +300,23 @@ the Guest Service only has to answer `guest.info` while other requests run, whic
 - Recovery: the next `guest.info` answer with the same `bootId` continues the session (jobs keep reporting).
   A different `bootId`, from a heartbeat or after `guest.ready`, starts a new session: running jobs are marked lost.
 
+## Leases
+
+A command started for an isolated VM (`peer.exec`) must not outlive the session that follows it: nobody would see it, and
+a second run would work in the same folder beside it. So the host names each session with a random `lease`, sends it with
+every `guest.info`, and starts such a command with it. The Guest Service kills a leased command's process tree
+
+- when a `guest.info` carries another lease or none: `glovd` restarted or reconnected, or the guest was restored from a snapshot;
+- when no `guest.info` came for 12 intervals of 5 s, counted by a ticker so that a clock that jumps after the host slept ends nothing;
+- on Windows, when the Guest Service itself ends, however it ends: the command's job object has
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and the service holds its only handle.
+
+What a leased command left running in the background when it exited by itself stays. On Windows, a program the command
+had another service start for it (a scheduled task, WMI) is outside its process tree and stays too. `exec.start` answers
+`leased: true`; a Guest Service that knows no leases does not, and `glov-peer` then warns that the command may run on.
+An update stops such commands itself before it replaces the service, whichever version that is.
+Commands of `glov exec` have no lease: they keep running.
+
 ## Errors
 
 JSON-RPC error objects with these codes:
@@ -427,7 +444,7 @@ The calling guest, root included, is assumed hostile.
     `sync.apply {ops, commit}`, answered as in [Share sync](#share-sync). `commit: true` ends the sync; a connection that
     ends without it has its half-written files removed.
   - `peer.copy {vm, project}` returns the same; the connection then takes `sync.manifest {subdir, offset}` and `sync.read {path, offset}`.
-  - `peer.exec {vm, project, cwd, argv}` returns `{}` once the command started, then `glovd` sends `exec.output {data}`
+  - `peer.exec {vm, project, cwd, argv}` returns `{note?}` once the command started (`note`: a warning to print, see [Leases](#leases)), then `glovd` sends `exec.output {data}`
     (stdout and stderr as they come) and last `exec.exit {code}`, or `{error}` when the command was stopped or lost. The
     guest closing the connection stops the command.
   - Any other method is -32601. There is none for starting or stopping VMs, snapshots, screenshots, input, or grants.

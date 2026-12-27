@@ -50,7 +50,9 @@ What was synced stays in `C:\glov-peer` on the Windows VM. `glov peer list` show
   returns its exit code; Ctrl+C stops it. No shell is involved: name one (`-- pwsh -Command "..."`). A program given by a relative path is looked up from that folder. It has no
   standard input. It exits with 75 while nobody is signed in to Windows, which takes up to a minute after a boot, and with 125 when
   the command could not be run at all. At most 8 commands per isolated VM run at once, and one that writes more than
-  512 MiB of output is stopped.
+  512 MiB of output is stopped. When `glovd` or either VM's Guest Service restarts, the command is lost and `glov-peer`
+  exits with 125; the command is stopped on Windows, with everything it started, so it can simply be run again. If
+  `glovd` does not come back, that takes a minute.
 - **`glov-peer cp <vm>:<path> <destination>`** copies a file or folder back, by its path from the folder that matches the
   current directory. It cannot leave the project's folder, and never brings back a git repository (`.git`, or any folder
   with a `HEAD` file): its config could make git in the isolated VM run a program.

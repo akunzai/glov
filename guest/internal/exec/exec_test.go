@@ -109,6 +109,78 @@ func TestKillTakesTheWholeTree(t *testing.T) {
 	}
 }
 
+// startLeased starts a command of the host session "a" whose child holds its
+// output open, and returns its exit.
+func startLeased(t *testing.T, m *Manager, c *collector) (int, chan struct{}) {
+	t.Helper()
+	m.Renew("a")
+	p := sh("sleep 60 & wait")
+	p.Lease = "a"
+	res, err := m.Start(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Leased {
+		t.Fatal("the host is not told that the command is leased")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res.Sent(true)
+	return res.Pid, c.exitChan(res.Pid)
+}
+
+func TestAnotherHostSessionEndsLeasedCommandsOnly(t *testing.T) {
+	m, c := newManager()
+	free, err := m.Start(sh("sleep 60"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Kill(KillParams{Pid: free.Pid})
+	free.Sent(true)
+	pid, done := startLeased(t, m, c)
+	m.Renew("a")
+	select {
+	case <-done:
+		t.Fatal("ended by its own session")
+	case <-time.After(200 * time.Millisecond):
+	}
+	m.Renew("b")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still runs in another session")
+	}
+	// The killed child stays a zombie of the group until init reaps it.
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(-pid, 0) == nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
+	if syscall.Kill(-pid, 0) == nil {
+		t.Error("something of its tree is left")
+	}
+	if syscall.Kill(free.Pid, 0) != nil {
+		t.Error("a command without a lease was ended too")
+	}
+}
+
+func TestALeasedCommandEndsWhenItsSessionFallsSilent(t *testing.T) {
+	m, c := newManager()
+	m.leaseInterval = 20 * time.Millisecond
+	_, done := startLeased(t, m, c)
+	for range 30 { // well past leaseTicks
+		m.Renew("a")
+		time.Sleep(m.leaseInterval)
+	}
+	select {
+	case <-done:
+		t.Fatal("ended while its session was alive")
+	default:
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still runs without its session")
+	}
+}
+
 // The host lost the connection before the exec.start reply reached it: it has
 // no pid to read or kill, so the Guest Service ends the whole tree itself and
 // says nothing about it.

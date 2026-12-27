@@ -37,7 +37,7 @@ func (s *session) read() (message, error) {
 	var m message
 	body, err := proto.ReadFrame(s.rwc)
 	if err != nil {
-		return m, fmt.Errorf("the connection to glovd on the host ended (was the grant removed, or a VM stopped?): %w", err)
+		return m, fmt.Errorf("the connection to glovd on the host ended (did glovd restart, was the grant removed, a VM stopped, or its Guest Service updated?): %w", err)
 	}
 	return m, json.Unmarshal(body, &m)
 }

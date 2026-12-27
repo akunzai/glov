@@ -1,7 +1,9 @@
 package exec
 
 import (
+	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -98,6 +100,91 @@ func TestWindowsKillTakesTheWholeTree(t *testing.T) {
 	}
 	if ev, _ := windows.WaitForSingleObject(h, 5000); ev != windows.WAIT_OBJECT_0 {
 		t.Fatal("grandchild survived the kill")
+	}
+}
+
+// grandchildOf waits for the first child of pid, and opens it.
+func grandchildOf(t *testing.T, pid int) windows.Handle {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if child := childOf(uint32(pid)); child != 0 {
+			h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { windows.TerminateProcess(h, 1); windows.CloseHandle(h) })
+			return h
+		}
+	}
+	t.Fatal("cmd never started its child")
+	return 0
+}
+
+// serviceEnv makes the test binary a Guest Service that starts one command,
+// prints its pid and waits to be killed.
+const serviceEnv = "GLOV_TEST_SERVICE_LEASE"
+
+func TestWindowsALeasedCommandEndsWithTheGuestService(t *testing.T) {
+	if lease, ok := os.LookupEnv(serviceEnv); ok {
+		m, _ := newManager()
+		p := cmdc("ping -n 60 127.0.0.1 >nul")
+		p.Lease = lease
+		res, err := m.Start(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Printf("pid=%d\n", res.Pid)
+		time.Sleep(time.Minute)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lease := range []string{"a", ""} {
+		service := osexec.Command(self, "-test.run=^"+t.Name()+"$")
+		service.Env = append(os.Environ(), serviceEnv+"="+lease)
+		out, err := service.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var pid int
+		if _, err := fmt.Fscanf(out, "pid=%d\n", &pid); err != nil {
+			t.Fatal(err)
+		}
+		h := grandchildOf(t, pid)
+		service.Process.Kill()
+		service.Wait()
+		wait := uint32(5000)
+		if lease == "" {
+			wait = 500
+		}
+		ev, _ := windows.WaitForSingleObject(h, wait)
+		if ended := ev == windows.WAIT_OBJECT_0; ended != (lease != "") {
+			t.Errorf("lease %q: ended with the service = %v", lease, ended)
+		}
+	}
+}
+
+func TestWindowsWhatALeasedCommandLeftRunningStays(t *testing.T) {
+	m, c := newManager()
+	p := cmdc("start /b ping -n 60 127.0.0.1 >nul & ping -n 3 127.0.0.1 >nul")
+	p.Lease = "a"
+	res, err := m.Start(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := grandchildOf(t, res.Pid)
+	c.mu.Lock()
+	done := c.exitChan(res.Pid)
+	c.mu.Unlock()
+	res.Sent(true)
+	<-done
+	if ev, _ := windows.WaitForSingleObject(h, 1000); ev == windows.WAIT_OBJECT_0 {
+		t.Fatal("the background program ended with the command")
 	}
 }
 

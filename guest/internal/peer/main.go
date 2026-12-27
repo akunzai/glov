@@ -166,7 +166,7 @@ func run(dir, command string, args []string, dial func() (io.ReadWriteCloser, er
 			return 0, err
 		}
 		defer s.rwc.Close()
-		return execute(s, to, p.sub, argv, stdout)
+		return execute(s, to, p.sub, argv, stdout, stderr)
 
 	default: // cp
 		vm, from, ok := strings.Cut(args[0], ":")
@@ -245,14 +245,20 @@ func reportSync(res *syncResult, t *tree, stdout, stderr io.Writer) int {
 
 // execute runs argv and copies its output until it exits. Ending this process
 // (Ctrl+C) closes the connection, upon which glovd stops the command.
-func execute(s *session, to target, cwd string, argv []string, stdout io.Writer) (int, error) {
+func execute(s *session, to target, cwd string, argv []string, stdout, stderr io.Writer) (int, error) {
+	var started struct {
+		Note string `json:"note"`
+	}
 	err := s.call("peer.exec", struct {
 		target
 		Cwd  string   `json:"cwd"`
 		Argv []string `json:"argv"`
-	}{to, cwd, argv}, nil)
+	}{to, cwd, argv}, &started)
 	if err != nil {
 		return 0, err
+	}
+	if started.Note != "" {
+		fmt.Fprintf(stderr, "glov-peer: %s\n", printable(started.Note))
 	}
 	for {
 		m, err := s.read()

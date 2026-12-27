@@ -156,6 +156,9 @@ public actor GuestChannel {
     /// Bumped whenever `info` is cleared (`endSession` or `guest.ready`), so stale in-flight `guest.info` replies
     /// cannot reinstate the ended session.
     private var readyGeneration: UInt64 = 0
+    /// Names the session to the Guest Service, in every `guest.info`: one with another lease ends the commands started
+    /// under the last (`exec.start`'s `lease`). New whenever `readyGeneration` is.
+    public private(set) var lease = UUID().uuidString
     /// Frames received so far, and when the last one came: any frame counts as a heartbeat reply.
     private var received = 0
     private var lastFrame: ContinuousClock.Instant
@@ -346,13 +349,18 @@ public actor GuestChannel {
         protocolProblem = nil
         unresponsive = false
         misses = 0
+        nextGeneration()
+    }
+
+    private func nextGeneration() {
         readyGeneration &+= 1
+        lease = UUID().uuidString
     }
 
     /// Asks `guest.info` and adopts the answer: as a new session unless it continues the current one's boot.
     private func establish() async throws {
         let generation = readyGeneration
-        let result = try await send("guest.info", nil, timeout: heartbeatTimeout)
+        let result = try await send("guest.info", ["lease": .string(lease)], timeout: heartbeatTimeout)
         guard readyGeneration == generation else { return }
         let adopted = try JSONDecoder().decode(GuestInfo.self, from: JSONEncoder().encode(result))
         guard adopted.protocolVersion <= Self.protocolVersion else {
@@ -414,7 +422,7 @@ public actor GuestChannel {
                 log("Guest Service sent guest.ready")
                 info = nil
                 unresponsive = false
-                readyGeneration &+= 1
+                nextGeneration()
                 Task { try? await self.establish() }
             case "exec.output":
                 if case .int(let pid)? = params["pid"], case .string(let stream)? = params["stream"], case .string(let b64)? = params["data"],

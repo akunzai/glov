@@ -21,6 +21,7 @@ import (
 type userChild struct {
 	pid            int
 	process, job   windows.Handle
+	leased         bool
 	stdout, stderr *os.File
 }
 
@@ -45,7 +46,7 @@ func (c *userChild) Kill() error {
 func (c *userChild) Close() {
 	windows.CloseHandle(c.process)
 	if c.job != 0 {
-		windows.CloseHandle(c.job)
+		releaseJob(c.job, c.leased)
 	}
 }
 
@@ -149,20 +150,36 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	// Guest Service; the only ones are the three pipe ends above and starts are
 	// serialised by the request loop.
 	if err := windows.CreateProcessAsUser(tok, exePtr, cmdPtr, nil, nil, true,
-		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, &envBlock[0], dirPtr, &si, &pi); err != nil {
+		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED, &envBlock[0], dirPtr, &si, &pi); err != nil {
+		return fail(err)
+	}
+	defer windows.CloseHandle(pi.Thread)
+	// Suspended until it is in its job, so that nothing it starts escapes.
+	leased := p.Lease != ""
+	job, err := assignToNewJob(pi.Process, leased)
+	if err != nil && !leased {
+		job, err = 0, nil // Kill reaches the direct child only
+	}
+	if err == nil {
+		_, err = windows.ResumeThread(pi.Thread)
+	}
+	if err != nil {
+		windows.TerminateProcess(pi.Process, 1)
+		windows.CloseHandle(pi.Process)
+		if job != 0 {
+			windows.CloseHandle(job)
+		}
 		return fail(err)
 	}
 	closeChildEnds()
-	windows.CloseHandle(pi.Thread)
 
 	c := &userChild{
 		pid:     int(pi.ProcessId),
 		process: pi.Process,
+		job:     job,
+		leased:  leased,
 		stdout:  os.NewFile(uintptr(outR), "stdout"),
 		stderr:  os.NewFile(uintptr(errR), "stderr"),
-	}
-	if job, err := assignToNewJob(pi.Process); err == nil {
-		c.job = job
 	}
 	if p.Stdin {
 		return c, os.NewFile(uintptr(inW), "stdin"), nil

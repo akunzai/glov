@@ -148,12 +148,19 @@ struct GuestServiceClient: Sendable {
         var cwd: String?
         var env: [String: String]?
         var `as`: String?
+        /// The channel's `lease`, for a command that must end with the session.
+        var lease: String?
     }
 
-    /// Starts a process; answers its pid. Output and exit come as `GuestEvent`s on the channel.
-    func execStart(_ p: ExecStart) async throws -> Int {
-        struct R: Decodable { var pid: Int }
-        return try await call("exec.start", p, as: R.self).pid
+    struct Started: Decodable {
+        var pid: Int
+        /// Nil from a Guest Service that knows no leases.
+        var leased: Bool?
+    }
+
+    /// Starts a process. Output and exit come as `GuestEvent`s on the channel.
+    func execStart(_ p: ExecStart) async throws -> Started {
+        try await call("exec.start", p)
     }
 
     func execStdin(pid: Int, data: Data, eof: Bool) async throws {

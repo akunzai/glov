@@ -12,7 +12,7 @@ func TestSessionEnds(t *testing.T) {
 	s := newSession(newJobs(), nil)
 	s.end() // a Guest Service that never answered
 	for i := range 2 {
-		s.begin(&rpc.Client{})
+		s.begin(&rpc.Client{}, "l")
 		s.set("ready", &guestInfo{})
 		s.set("unresponsive", nil)
 		s.set("ready", nil)

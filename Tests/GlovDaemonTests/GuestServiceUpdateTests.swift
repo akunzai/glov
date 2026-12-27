@@ -278,6 +278,26 @@ import Testing
         #expect(await a.isUpdating == false)
     }
 
+    /// The old service may know no leases, and the new one does not know the command.
+    @Test(.timeLimit(.minutes(1)))
+    func aForcedUpdateStopsAnIsolatedVMsCommandFirst() async throws {
+        let f = try await GuestServiceFixture()
+        defer { f.cleanup() }
+        let u = try update(f, binary: pe(machine: 0xAA64))
+        guest(f, os: "windows", staged: try GuestServiceBinary.sha256(path: u.binary))
+        let script = f.fake.script
+        f.fake.script = { argv in argv == ["hold"] ? [.hold] : script(argv) }
+        let a = try #require(await f.dispatcher.guestServiceForTesting("win11"))
+        let own: Results.JobStarted = try await f.client.call(Method.execStart, Params.Exec(vm: "win11", argv: ["hold"]))
+        let peer = try await a.startPeerJob(argv: ["hold"], cwd: #"C:\"#)
+        _ = try await a.updateGuestService(.init(vm: "win11", binary: u.binary, force: true), home: f.home)
+        let sent = f.fake.requests.map { "\($0.method) \($0.params["argv"] ?? [])" }
+        let kill = try #require(sent.firstIndex { $0.hasPrefix("exec.kill") }), install = try #require(sent.firstIndex { $0.contains("schtasks") })
+        #expect(kill < install && f.fake.requests("exec.kill").count == 1, "the owner's own \(own.jobId) is left alone")
+        let state = await a.peerJobState(peer.id)
+        #expect(state.lost && state.code == nil)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func refusesABinaryForTheWrongOSOrCPUBeforeCopyingAnything() async throws {
         let f = try await GuestServiceFixture()

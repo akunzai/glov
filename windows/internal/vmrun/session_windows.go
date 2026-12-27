@@ -2,6 +2,7 @@ package vmrun
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -46,6 +47,7 @@ type session struct {
 	info   *guestInfo
 	silent time.Time   // when the last answer came, while unresponsive
 	client *rpc.Client // while connected
+	lease  string      // the connection's, sent with each heartbeat
 	conns  int         // connections established, for ConnectionID
 	ended  int         // those of them that ended
 	// onReady runs once each connection is ready.
@@ -142,10 +144,11 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 	defer s.end()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	if !s.heartbeat(ctx, c) {
+	lease := rand.Text()
+	if !s.heartbeat(ctx, c, lease) {
 		return
 	}
-	s.begin(c)
+	s.begin(c, lease)
 	if s.onReady != nil {
 		go s.onReady()
 	}
@@ -158,7 +161,7 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 			return
 		case <-t.C:
 		}
-		if s.heartbeat(ctx, c) {
+		if s.heartbeat(ctx, c, lease) {
 			misses = 0
 		} else if misses++; misses >= heartbeatMisses {
 			s.set("unresponsive", nil)
@@ -166,10 +169,10 @@ func (s *session) connect(ctx context.Context, vmID guid.GUID) {
 	}
 }
 
-func (s *session) begin(c *rpc.Client) {
+func (s *session) begin(c *rpc.Client, lease string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.client = c
+	s.client, s.lease = c, lease
 	s.conns++
 }
 
@@ -219,12 +222,19 @@ func (s *session) notify(method string, params jsontext.Value) {
 	}
 }
 
+// currentLease is the lease of the last connection.
+func (s *session) currentLease() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lease
+}
+
 // heartbeat calls guest.info and records the answer.
-func (s *session) heartbeat(ctx context.Context, c *rpc.Client) bool {
+func (s *session) heartbeat(ctx context.Context, c *rpc.Client, lease string) bool {
 	cctx, cancel := context.WithTimeout(ctx, heartbeatTimeout)
 	defer cancel()
 	var info guestInfo
-	if err := c.Call(cctx, "guest.info", nil, &info); err != nil {
+	if err := c.Call(cctx, "guest.info", map[string]string{"lease": lease}, &info); err != nil {
 		return false
 	}
 	s.set("ready", &info)

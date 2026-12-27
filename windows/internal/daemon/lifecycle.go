@@ -42,7 +42,7 @@ type Runner interface {
 	ExecKill(ctx context.Context, id, job string) error
 	// ExecSpool is ExecStart with all output kept in spool; ExecEnd stops the
 	// job if it still runs, and forgets it.
-	ExecSpool(ctx context.Context, id string, p vmrun.ExecParams, spool vmrun.Spool) (string, error)
+	ExecSpool(ctx context.Context, id string, p vmrun.ExecParams, spool vmrun.Spool) (job string, leased bool, err error)
 	ExecEnd(ctx context.Context, id, job string) error
 	GuestCall(ctx context.Context, id, method string, params, result any) error
 	// DialSSH connects to the guest's sshd through its SSH relay.

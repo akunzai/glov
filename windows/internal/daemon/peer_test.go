@@ -37,6 +37,8 @@ type peerRunner struct {
 	read []byte
 	// noUser: nobody is signed in.
 	noUser bool
+	// oldService: its Guest Service knows no leases.
+	oldService bool
 	// script writes a command's output to w; it holds until killed when it
 	// returns nil.
 	script func(argv []string, w io.Writer) *int
@@ -118,12 +120,12 @@ func (r *peerRunner) GuestCall(_ context.Context, id, method string, params, res
 	return json.Unmarshal([]byte(answer), result)
 }
 
-func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams, s vmrun.Spool) (string, error) {
+func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams, s vmrun.Spool) (string, bool, error) {
 	r.called("exec.start", p)
 	r.pmu.Lock()
 	defer r.pmu.Unlock()
 	if r.noUser {
-		return "", proto.Errorf(proto.CodeNoUser, "no user is signed in")
+		return "", false, proto.Errorf(proto.CodeNoUser, "no user is signed in")
 	}
 	j := &spooled{spool: s}
 	job := fmt.Sprint("job", len(r.jobs))
@@ -141,7 +143,7 @@ func (r *peerRunner) ExecSpool(_ context.Context, id string, p vmrun.ExecParams,
 		defer j.mu.Unlock()
 		j.code = code
 	}()
-	return job, nil
+	return job, !r.oldService, nil
 }
 
 func (r *peerRunner) ExecRead(id, job string, cursor, max int) (vmrun.Read, error) {
@@ -686,6 +688,14 @@ func TestAPeerCommandRunsAsTheUserWithItsOutputAndExitCode(t *testing.T) {
 	})
 }
 
+func TestAPeerCommandOnAnOldGuestServiceSaysItMayRunOn(t *testing.T) {
+	p := newPeerFixture(t)
+	p.r.oldService = true
+	if got := p.caller("box").ok("peer.exec", execOf("x")); !strings.Contains(got, "glov vm guest update win11") {
+		t.Errorf("peer.exec answered %s", got)
+	}
+}
+
 func TestARelativeProgramIsTheProjectsOwn(t *testing.T) {
 	p := newPeerFixture(t)
 	for i, c := range [][2]string{{`bin\x.exe`, peerRoot + `\bin\x.exe`}, {"bin/x.exe", peerRoot + `\bin\x.exe`}, {"dotnet", "dotnet"}, {`C:\x.exe`, `C:\x.exe`}, {`\x.exe`, `\x.exe`}} {
@@ -815,6 +825,21 @@ func TestNoPeerWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 	}
 	done()
 	p.caller("box").ok("peer.sync", app)
+}
+
+func TestAGuestServiceUpdateStopsPeerCommandsFirst(t *testing.T) {
+	p := newPeerFixture(t)
+	p.r.script = hold
+	c := p.caller("box")
+	c.ok("peer.exec", execOf("sleep"))
+	p.d.peers.endCommands("other")
+	if n := p.r.kills(); n != 0 {
+		t.Fatalf("%d kills for another VM's update", n)
+	}
+	p.d.peers.endCommands("win11")
+	if n := p.r.kills(); n != 1 {
+		t.Errorf("%d kills when endCommands returned", n)
+	}
 }
 
 func TestRemovingAGrantDoesNotWaitForTheVMsLockToStopACommand(t *testing.T) {
