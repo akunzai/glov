@@ -134,6 +134,9 @@ func put(t *testing.T, dir string, files map[string]string) {
 
 func repo(t *testing.T, files map[string]string) string {
 	t.Helper()
+	// The developer's own settings, such as core.safecrlf, would apply.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	dir := filepath.Join(t.TempDir(), "my proj")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

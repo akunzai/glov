@@ -115,7 +115,7 @@ func run(dir, command string, args []string, dial func() (io.ReadWriteCloser, er
 	open := func() (*session, error) {
 		c, err := dial()
 		if err != nil {
-			return nil, fmt.Errorf("no answer from glovd on the host: this VM is not an isolated VM on a Mac, or its glov is older than glov-peer (%w)", err)
+			return nil, fmt.Errorf("no answer from glovd on the host: this VM is not isolated, or glov on the host is older than glov-peer (%w)", err)
 		}
 		return &session{rwc: c}, nil
 	}
