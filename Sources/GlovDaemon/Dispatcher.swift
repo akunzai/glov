@@ -412,10 +412,12 @@ public actor Dispatcher {
         case Method.screenshot:
             let p = try params.decode(Params.Screenshot.self)
             let shot = try await console(p.vm, input: false).screenshot(
-                maxWidth: p.maxWidth, region: p.region.map { PixelRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+                maxWidth: p.maxWidth, region: p.region.map { PixelRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
+                separatePointer: p.separatePointer == true)
             return try JSONValue(encoding: Results.Screenshot(
                 png: shot.png.base64EncodedString(), width: shot.size.width, height: shot.size.height,
-                frameWidth: shot.frame.width, frameHeight: shot.frame.height))
+                frameWidth: shot.frame.width, frameHeight: shot.frame.height,
+                pointer: shot.pointer.map { .init(png: try $0.png().base64EncodedString(), hotX: $0.hotX, hotY: $0.hotY) }))
         case Method.screenFit:
             let p = try params.decode(Params.ScreenFit.self)
             let (name, agent) = try await agent(p.vm)

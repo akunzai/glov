@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import GlovDaemonAPI
 import Testing
 
@@ -185,15 +186,31 @@ import Testing
     }
 
     @Test func theMacsPointerHidesOnlyOverAPictureWhosePointerFollowsIt() {
-        func rect(shows: Bool = true, input: Bool = true, pressed: Bool = false) -> CGRect {
-            hiddenPointerRect(
-                frame: CGSize(width: 800, height: 600), viewSize: CGSize(width: 1000, height: 600), framesShowPointer: shows, takesInput: input,
-                pressed: pressed)
+        func look(shows: Bool = true, input: Bool = true, pressed: Bool = false) -> PointerLook {
+            pointerLook(shape: nil, framesShowPointer: shows, takesInput: input, pressed: pressed)
         }
-        #expect(rect() == CGRect(x: 100, y: 0, width: 800, height: 600))  // not over the black bars
-        #expect(rect(shows: false).isEmpty)
-        #expect(rect(input: false).isEmpty)
-        #expect(rect(pressed: true).isEmpty)
+        #expect(look() == .hidden)
+        #expect(look(shows: false) == .arrow)
+        #expect(look(input: false) == .arrow)
+        #expect(look(pressed: true) == .arrow)
+    }
+
+    @Test func theMacsPointerTakesTheShapeThatTheFramesLackWhileInputIsOn() {
+        let shape = Results.Screenshot.Pointer(png: "x", hotX: 1, hotY: 2)
+        #expect(pointerLook(shape: shape, framesShowPointer: true, takesInput: true, pressed: false) == .shape(shape))
+        #expect(pointerLook(shape: shape, framesShowPointer: false, takesInput: true, pressed: true) == .shape(shape), "also remote, and in a drag")
+        #expect(pointerLook(shape: shape, framesShowPointer: true, takesInput: false, pressed: false) == .arrow)
+    }
+
+    @Test func onlyASmallPointerThatPointsInsideItselfIsUsed() {
+        func usable(_ width: UInt8, _ height: UInt8, big: UInt8 = 0, hot: (Int, Int) = (0, 0)) -> Bool {
+            let header: [UInt8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13] + Array("IHDR".utf8) + [0, 0, big, width, 0, 0, 0, height]
+            return pointerImage(.init(png: Data(header).base64EncodedString(), hotX: hot.0, hotY: hot.1)) != nil
+        }
+        #expect(usable(64, 64, hot: (63, 63)) && usable(32, 48))
+        #expect(!usable(65, 64) && !usable(64, 65) && !usable(32, 32, big: 4))
+        #expect(!usable(32, 32, hot: (32, 0)) && !usable(32, 32, hot: (0, -1)))
+        #expect(pointerImage(.init(png: "bm90IGEgUE5H", hotX: 0, hotY: 0)) == nil)
     }
 
     @Test func theLatestMoveIsSentOnceEarlierInputIsDelivered() {

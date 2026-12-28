@@ -26,15 +26,17 @@ struct Frame: @unchecked Sendable {
     let connectionID: String?
     /// A Windows glovd's connection to the screen.
     let screen: String?
+    /// The guest's pointer shape, when `image` lacks the pointer.
+    let pointer: Results.Screenshot.Pointer?
     let payloadBytes: Int
     let roundTrip: Duration
 }
 
-/// Fetches and decodes one frame off the main thread.
-func fetchFrame(vm: String, client: DaemonClient) async throws -> Frame {
+/// Fetches and decodes one frame off the main thread. `separatePointer` asks for the guest's pointer apart from it.
+func fetchFrame(vm: String, client: DaemonClient, separatePointer: Bool) async throws -> Frame {
     let started = ContinuousClock.now
     // The guest's own pixels: the window scales them, and a full-screen guest is wider than the daemon's 1280 default.
-    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm, maxWidth: Relay.maxSide)),
+    let reply = try await client.callWithConnectionID(Method.screenshot, try JSONValue(encoding: Params.Screenshot(vm: vm, maxWidth: Relay.maxSide, separatePointer: separatePointer ? true : nil)),
         relayed: ["aside": true])  // a Windows glovd then keeps an agent's coordinates those of its own screenshot
     let shot = try reply.result.decode(Results.Screenshot.self)
     guard (1...Relay.maxSide).contains(shot.frameWidth), (1...Relay.maxSide).contains(shot.frameHeight) else {
@@ -44,7 +46,7 @@ func fetchFrame(vm: String, client: DaemonClient) async throws -> Frame {
         let image = CGImageSourceCreateImageAtIndex(src, 0, nil)
     else { throw DaemonClientError.badReply("screenshot is not a PNG") }
     return Frame(image: image, size: CGSize(width: shot.frameWidth, height: shot.frameHeight), connectionID: reply.connectionID,
-                 screen: shot.connectionID, payloadBytes: shot.png.utf8.count, roundTrip: ContinuousClock.now - started)
+                 screen: shot.connectionID, pointer: shot.pointer, payloadBytes: shot.png.utf8.count, roundTrip: ContinuousClock.now - started)
 }
 
 enum InputOp: Sendable {
@@ -65,7 +67,12 @@ final class ScreenView: NSView {
     /// The guest's pointer is in the frames, so the Mac's would be a second one.
     var framesShowPointer = false
     private var dragStart: (point: (Int, Int), ticket: ViewerInputState.Ticket)? { didSet { updatePointer() } }
-    private var hiddenRect = CGRect.zero
+    /// The guest's pointer shape, when the frames lack the pointer: the Mac's takes it.
+    var pointerShape: Results.Screenshot.Pointer?
+    /// What the Mac's pointer looks like now, and where in the view.
+    private var look = PointerLook.arrow
+    private var lookRect = CGRect.zero
+    private var cursor = NSCursor.arrow
     private static let noPointer = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: .zero)
     private var downButton = "left"
     private var downCount = 1
@@ -87,30 +94,53 @@ final class ScreenView: NSView {
         guestPoint(convert(e.locationInWindow, from: nil), viewSize: bounds.size, frame: frameSize, clamping: clamping)
     }
 
-    private func currentHiddenRect() -> CGRect {
-        hiddenPointerRect(
-            frame: frameSize, viewSize: bounds.size, framesShowPointer: framesShowPointer, takesInput: inputTicket() != nil, pressed: dragStart != nil)
+    /// Whether the Mac's pointer leads the guest's now: elsewhere the guest's own is to be seen, as when an agent moves it.
+    var leadsPointer: Bool {
+        guard inputTicket() != nil, let window, window.isKeyWindow else { return false }
+        return fittedRect(frame: frameSize, in: bounds.size).contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    /// Takes over what the pointer is to look like now; false when nothing changed.
+    private func refreshLook() -> Bool {
+        let newLook = pointerLook(shape: pointerShape, framesShowPointer: framesShowPointer, takesInput: inputTicket() != nil, pressed: dragStart != nil)
+        let newRect = newLook == .arrow ? .zero : fittedRect(frame: frameSize, in: bounds.size)
+        guard newLook != look || newRect != lookRect else { return false }
+        (look, lookRect) = (newLook, newRect)
+        cursor = switch newLook {
+        case .arrow: .arrow
+        case .hidden: Self.noPointer
+        case .shape(let shape): Self.cursor(shape, scale: newRect.width / max(1, frameSize.width)) ?? .arrow
+        }
+        return true
+    }
+
+    /// `shape` as a pointer for a picture drawn at `scale` points per guest pixel.
+    private static func cursor(_ shape: Results.Screenshot.Pointer, scale: CGFloat) -> NSCursor? {
+        guard scale > 0, let data = pointerImage(shape), let bitmap = NSBitmapImageRep(data: data) else { return nil }
+        let scale = min(scale, 4)  // a daemon that claims a tiny frame must not get a pointer that covers the screen
+        let image = NSImage(size: NSSize(width: CGFloat(bitmap.pixelsWide) * scale, height: CGFloat(bitmap.pixelsHigh) * scale))
+        bitmap.size = image.size
+        image.addRepresentation(bitmap)
+        return NSCursor(image: image, hotSpot: NSPoint(x: CGFloat(shape.hotX) * scale, y: CGFloat(shape.hotY) * scale))
     }
 
     // AppKit applies cursor rects only in the key window, the one whose pointer moves are forwarded.
     override func resetCursorRects() {
-        hiddenRect = currentHiddenRect()
-        if !hiddenRect.isEmpty { addCursorRect(hiddenRect, cursor: Self.noPointer) }
+        _ = refreshLook()
+        if !lookRect.isEmpty { addCursorRect(lookRect, cursor: cursor) }
     }
 
-    /// Hides or shows the Mac's pointer after a change that may decide it; cheap when nothing did.
+    /// Changes the Mac's pointer after a change that may decide it; cheap when nothing did.
     func updatePointer() {
-        let rect = currentHiddenRect()
-        guard rect != hiddenRect, let window else { return }
-        let appeared = hiddenRect.isEmpty
-        hiddenRect = rect
+        let wasArrow = look == .arrow
+        guard let window, refreshLook() else { return }
         window.invalidateCursorRects(for: self)
         // Cursor rects take effect as the pointer moves; one at rest is changed here.
         let at = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         guard window.isKeyWindow, bounds.contains(at) else { return }
-        guard rect.contains(at) else { NSCursor.arrow.set(); return }
-        Self.noPointer.set()
-        if appeared, let p = guestPoint(at, viewSize: bounds.size, frame: frameSize) { send(.move(p.x, p.y)) }
+        guard lookRect.contains(at) else { NSCursor.arrow.set(); return }
+        cursor.set()
+        if wasArrow, let p = guestPoint(at, viewSize: bounds.size, frame: frameSize) { send(.move(p.x, p.y)) }
     }
 
     override func mouseMoved(with e: NSEvent) { if let p = point(e) { send(.move(p.x, p.y)) } }
@@ -327,7 +357,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
                 pacer.inFlight = true
                 let started = ContinuousClock.now
                 do {
-                    let frame = try await fetchFrame(vm: vm, client: client)
+                    let frame = try await fetchFrame(vm: vm, client: client, separatePointer: screen.leadsPointer)
                     show(frame)
                     pacer.failing = false
                 } catch {
@@ -368,6 +398,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
             watchPointer()
         }
         screen.layer?.contents = frame.image
+        screen.pointerShape = frame.pointer
         problem = nil
         refreshBanner()
         frames += 1

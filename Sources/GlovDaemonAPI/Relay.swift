@@ -104,11 +104,15 @@ public enum Relay {
     }
 
     /// Whether `data` is a PNG of a size a screen can have, told from its header before anything decodes it.
-    public static func isPicture(_ data: Data) -> Bool {
+    public static func isPicture(_ data: Data) -> Bool { pictureSize(data) != nil }
+
+    /// The size in that header; nil for anything but such a PNG.
+    public static func pictureSize(_ data: Data) -> (width: Int, height: Int)? {
         let head = [UInt8](data.prefix(24))
-        guard head.count == 24, head.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), head[12..<16].elementsEqual("IHDR".utf8) else { return false }
+        guard head.count == 24, head.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), head[12..<16].elementsEqual("IHDR".utf8) else { return nil }
         func side(_ at: Int) -> Int { head[at..<(at + 4)].reduce(0) { $0 << 8 | Int($1) } }
-        return (1...maxSide).contains(side(16)) && (1...maxSide).contains(side(20))
+        let (width, height) = (side(16), side(20))
+        return (1...maxSide).contains(width) && (1...maxSide).contains(height) ? (width, height) : nil
     }
 
     struct LineTooLong: Error, CustomStringConvertible {

@@ -361,7 +361,12 @@ public enum Params {
         public var vm: String
         public var maxWidth: Int?
         public var region: Region?
-        public init(vm: String, maxWidth: Int? = nil, region: Region? = nil) { self.vm = vm; self.maxWidth = maxWidth; self.region = region }
+        /// Hand the guest's pointer over apart (`Results.Screenshot.pointer`) where glovd can, for a viewer that shows
+        /// the Mac's own in its shape; otherwise it is always in the picture.
+        public var separatePointer: Bool?
+        public init(vm: String, maxWidth: Int? = nil, region: Region? = nil, separatePointer: Bool? = nil) {
+            self.vm = vm; self.maxWidth = maxWidth; self.region = region; self.separatePointer = separatePointer
+        }
     }
 
     /// The picture that input was made on, for a glovd that gave it a `connectionID`: it refuses the input as
@@ -901,8 +906,21 @@ public enum Results {
         public var frameWidth: Int, frameHeight: Int
         /// A Windows glovd's name for its connection to the screen, for `Params.Seen`.
         public var connectionID: String?
-        public init(png: String, width: Int, height: Int, frameWidth: Int, frameHeight: Int) {
+        /// The guest's pointer, when `Params.Screenshot.separatePointer` asked for it and the picture lacks it. Without
+        /// one the guest hides its pointer, or the picture has it.
+        public var pointer: Pointer?
+        public init(png: String, width: Int, height: Int, frameWidth: Int, frameHeight: Int, pointer: Pointer? = nil) {
             self.png = png; self.width = width; self.height = height; self.frameWidth = frameWidth; self.frameHeight = frameHeight
+            self.pointer = pointer
+        }
+
+        /// A pointer's shape, in the guest's own pixels.
+        public struct Pointer: Codable, Sendable, Equatable {
+            /// Base64 PNG.
+            public var png: String
+            /// The point of the image that points.
+            public var hotX: Int, hotY: Int
+            public init(png: String, hotX: Int, hotY: Int) { self.png = png; self.hotX = hotX; self.hotY = hotY }
         }
     }
 

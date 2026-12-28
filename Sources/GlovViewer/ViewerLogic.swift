@@ -68,10 +68,30 @@ func framesShowPointer(engine: String?, guestOS: String?, remote: Bool) -> Bool?
     return guestOS.map { $0 == "windows" }
 }
 
-/// Where in the view to hide the Mac's pointer: over the picture, and only while the guest's own pointer follows it. A
-/// pressed button is sent on release, so the guest's pointer stands still until then.
-func hiddenPointerRect(frame: CGSize, viewSize: CGSize, framesShowPointer: Bool, takesInput: Bool, pressed: Bool) -> CGRect {
-    framesShowPointer && takesInput && !pressed ? fittedRect(frame: frame, in: viewSize) : .zero
+/// The PNG of a pointer fit to be the Mac's: a daemon, maybe on another host, must not cover the screen with one, or have
+/// it point elsewhere than where it shows. No guest's pointer on virtio-gpu is over 64 pixels.
+func pointerImage(_ shape: Results.Screenshot.Pointer) -> Data? {
+    guard let data = Data(base64Encoded: shape.png), let size = Relay.pictureSize(data), size.width <= 64, size.height <= 64,
+        (0..<size.width).contains(shape.hotX), (0..<size.height).contains(shape.hotY)
+    else { return nil }
+    return data
+}
+
+/// What the Mac's pointer looks like over the picture.
+enum PointerLook: Equatable {
+    case arrow
+    /// The guest's own pointer, in the picture, follows it.
+    case hidden
+    /// The guest's shape, which its frames lack.
+    case shape(Results.Screenshot.Pointer)
+}
+
+/// `shape` is what the last frame came with. Without one the guest's pointer may be in the picture (`framesShowPointer`),
+/// where it stands still while a button is held: that is sent on release.
+func pointerLook(shape: Results.Screenshot.Pointer?, framesShowPointer: Bool, takesInput: Bool, pressed: Bool) -> PointerLook {
+    guard takesInput else { return .arrow }
+    if let shape { return .shape(shape) }
+    return framesShowPointer && !pressed ? .hidden : .arrow
 }
 
 /// Input on its way to the daemon. While some is being delivered only the latest pointer move is kept, and it is sent
