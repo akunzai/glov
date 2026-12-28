@@ -39,6 +39,9 @@ type window struct {
 	hwnd windows.HWND
 	menu uintptr
 	v    *viewer.Viewer
+	// ico is the .ico file that icons, the small and the big one, are made of.
+	ico   []byte
+	icons [2]windows.Handle
 	// posted: a wmChanged is on its way.
 	posted atomic.Bool
 
@@ -58,17 +61,17 @@ type window struct {
 	fontDPI uintptr
 }
 
-// Run opens a window titled title for the Viewer that start makes, and
-// returns once it is closed or ctx ends. start is given what to call when the
-// Viewer changed.
-func Run(ctx context.Context, title string, start func(changed func()) *viewer.Viewer) error {
+// Run opens a window titled title, with the icon of the .ico file ico, for the
+// Viewer that start makes, and returns once it is closed or ctx ends. start is
+// given what to call when the Viewer changed.
+func Run(ctx context.Context, title string, ico []byte, start func(changed func()) *viewer.Viewer) error {
 	runtime.LockOSThread() // a window belongs to a thread
 	defer runtime.UnlockOSThread()
 	const perMonitorV2 = ^uintptr(3) // -4
 	if ok, _, err := procSetProcessDpiAwarenessContext.Call(perMonitorV2); ok == 0 {
 		return fmt.Errorf("make the window DPI-aware: %w", err)
 	}
-	w := &window{}
+	w := &window{ico: ico}
 	if err := w.create(title); err != nil {
 		return err
 	}
@@ -96,12 +99,11 @@ func (w *window) create(title string) error {
 	if err := windows.GetModuleHandleEx(0, nil, &instance); err != nil {
 		return err
 	}
-	const idcArrow, idiApplication = 32512, 32512
+	const idcArrow = 32512
 	cursor, _, _ := procLoadCursor.Call(0, idcArrow)
-	icon, _, _ := procLoadIcon.Call(0, idiApplication)
 	name := text("glov-view")
 	class := wndClassEx{Style: csDblClks, WndProc: windows.NewCallback(w.proc), Instance: instance,
-		Cursor: windows.Handle(cursor), Icon: windows.Handle(icon), ClassName: name}
+		Cursor: windows.Handle(cursor), ClassName: name}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if r, _, err := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&class))); r == 0 {
 		return fmt.Errorf("register the window class: %w", err)
@@ -114,6 +116,7 @@ func (w *window) create(title string) error {
 		return fmt.Errorf("open a window: %w", err)
 	}
 	w.hwnd = windows.HWND(hwnd)
+	w.setIcons()
 	// No input method composes here: the guest has its own, and only what a key
 	// types by itself can be sent.
 	procImmAssociateContext.Call(hwnd, 0)
@@ -243,6 +246,7 @@ func (w *window) proc(hwnd windows.HWND, message uint32, wParam, lParam uintptr)
 		w.resized()
 		return 0
 	case wmDpiChanged:
+		w.setIcons()
 		if w.full {
 			w.coverMonitor()
 			return 0

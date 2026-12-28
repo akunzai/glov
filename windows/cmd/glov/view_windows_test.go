@@ -22,9 +22,9 @@ func TestViewable(t *testing.T) {
 		f := &fakeGlovd{params: map[string]string{}, handlers: map[string]func(string) (any, error){
 			api.MethodVMStatus: func(string) (any, error) { return c.vm, c.err },
 		}}
-		name, err := viewable(t.Context(), f, "ref")
-		if name != c.name || c.want == "" && err != nil || c.want != "" && (err == nil || err.Error() != c.want) {
-			t.Errorf("%+v: %q, %v", c.vm, name, err)
+		vm, err := viewable(t.Context(), f, "ref")
+		if err == nil && vm.Name != c.name || c.want == "" && err != nil || c.want != "" && (err == nil || err.Error() != c.want) {
+			t.Errorf("%+v: %q, %v", c.vm, vm.Name, err)
 		}
 	}
 }
