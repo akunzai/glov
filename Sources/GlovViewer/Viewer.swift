@@ -156,8 +156,9 @@ final class ScreenView: NSView {
         if f.contains(.control) { m.insert(.control) }
         if f.contains(.option) { m.insert(.option) }
         if f.contains(.command) { m.insert(.command) }
-        let unmodified = e.charactersIgnoringModifiers
-        if let a = KeyMapper.action(keyCode: e.keyCode, characters: e.characters, unmodified: unmodified, modifiers: m) { send(.action(a)) }
+        let characters = KeyMapper.typeable(e.characters, keyCode: e.keyCode, shift: f.contains(.shift), capsLock: f.contains(.capsLock))
+        let unmodified = KeyMapper.typeable(e.charactersIgnoringModifiers, keyCode: e.keyCode)
+        if let a = KeyMapper.action(keyCode: e.keyCode, characters: characters, unmodified: unmodified, modifiers: m) { send(.action(a)) }
     }
     // Keys the system would otherwise beep for or treat as shortcuts.
     override func performKeyEquivalent(with e: NSEvent) -> Bool { false }

@@ -1,3 +1,4 @@
+import Carbon
 import CoreGraphics
 import Foundation
 import GlovCore
@@ -167,6 +168,29 @@ enum KeyMapper {
     ]
 
     static func isPrintableASCII(_ s: String) -> Bool { !s.isEmpty && s.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7f } }
+
+    /// `characters` of a key press, or, when the daemon cannot type those, what the key types on the Mac's Latin layout.
+    /// Under an input method such as Cangjie each key has a character of that method ("日" for A); the guest's own input
+    /// method wants the key.
+    @MainActor static func typeable(_ characters: String?, keyCode: UInt16, shift: Bool = false, capsLock: Bool = false) -> String? {
+        if let characters, isPrintableASCII(characters) { return characters }
+        return latin(keyCode: keyCode, shift: shift, capsLock: capsLock)
+    }
+
+    @MainActor private static func latin(keyCode: UInt16, shift: Bool, capsLock: Bool) -> String? {
+        guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+            let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+        else { return nil }
+        let layout = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        let modifiers = UInt32((shift ? shiftKey : 0) | (capsLock ? alphaLock : 0)) >> 8
+        var dead: UInt32 = 0, length = 0, characters = [UniChar](repeating: 0, count: 4)
+        let status = layout.withUnsafeBytes {
+            UCKeyTranslate(
+                $0.bindMemory(to: UCKeyboardLayout.self).baseAddress, keyCode, UInt16(kUCKeyActionDown), modifiers, UInt32(LMGetKbdType()),
+                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, characters.count, &length, &characters)
+        }
+        return status == noErr ? String(utf16CodeUnits: characters, count: length) : nil
+    }
 
     /// What to send for a key press, or nil when the daemon cannot express it (Command shortcuts, non-ASCII, bare modifiers).
     /// `unmodified` is the key's character ignoring Control and Option, so Option+F is "f", not "ƒ".
