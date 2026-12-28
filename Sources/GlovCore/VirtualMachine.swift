@@ -11,6 +11,10 @@ public actor VirtualMachine: DisplaySizeOffering {
     /// The D-Bus connection to QEMU's display, once opened; `displayRefused` once QEMU has none (started without it).
     private var display: DBusPeer?
     private var displayRefused = false
+    private var displayOpening: Task<DBusPeer?, any Error>?
+    private var pointerFeed: Task<PointerFeed?, Never>?
+    /// No feed is asked for before then, after one failed.
+    private var pointerRetry = ContinuousClock.now
     /// A qemu this actor did not spawn (found through `qemu.pid` after a daemon restart).
     private var attachedPid: Int32?
 
@@ -68,6 +72,15 @@ public actor VirtualMachine: DisplaySizeOffering {
 
     /// Whether the QEMU at `path` is glov-qemu, asked once per binary and remembered.
     public static func supportsBalloon(qemu path: String) -> Bool { isBalloonBuild(version: qemuVersion(of: path) ?? "") }
+
+    /// Whether the QEMU at `path` tells the host each new pointer image of a Windows guest: others tell the one before it
+    /// (https://github.com/virtio-win/kvm-guest-drivers-windows/issues/977). glov-qemu does from 11.1.3_2, whose
+    /// `--version` is that of 11.1.3_1, so this goes by the Homebrew keg the binary is in.
+    public static func sendsPointerImage(qemu path: String) -> Bool {
+        let parts = URL(fileURLWithPath: path).resolvingSymlinksInPath().pathComponents
+        guard let keg = parts.firstIndex(of: "glov-qemu"), keg > 0, parts[keg - 1] == "Cellar", keg + 1 < parts.count else { return false }
+        return parts[keg + 1].compare("11.1.3_2", options: .numeric) != .orderedAscending
+    }
 
     /// The first line of `qemu-system-aarch64 --version` at `path` ("QEMU emulator version 11.1.3 (glov-balloon)"),
     /// asked once per binary and remembered; nil when it cannot be run.
@@ -176,23 +189,77 @@ public actor VirtualMachine: DisplaySizeOffering {
     /// A console bound to the live QMP connection.
     public func console(maxWidth: Int = 1280) throws -> Console {
         guard isRunning, let qmp else { throw GlovError.notRunning }
-        return Console(qmp: qmp, scratchPath: URL(fileURLWithPath: config.directory).appendingPathComponent("screen.ppm").path, maxWidth: maxWidth)
+        return Console(qmp: qmp, scratchPath: URL(fileURLWithPath: config.directory).appendingPathComponent("screen.ppm").path, maxWidth: maxWidth,
+            pointer: { [weak self] in await self?.pointer() })
+    }
+
+    /// The guest's pointer when it shows and its driver leaves it to the host (`VMConfig.hostPointer`); nil otherwise. The first
+    /// call connects a listener to QEMU's display, which ends when no one has asked for a while.
+    func pointer() async -> GuestPointer? {
+        if let feed = await pointerFeed?.value, let state = feed.pointer() { return state.visible }
+        guard isRunning, !displayRefused, ContinuousClock.now >= pointerRetry else { return nil }
+        // Set before anything waits, so that two screenshots at once share one feed.
+        pointerRetry = .now + .seconds(30)
+        let opening = Task { () -> PointerFeed? in
+            do {
+                let feed = try await self.openPointerFeed()
+                // QEMU answers before the listener's connection is up, which can still fail.
+                if feed?.pointer()?.told == true { self.pointerRetry = .now }
+                return feed
+            } catch {
+                DaemonLog.write("\(self.config.name): cannot follow the guest's pointer: \(error)")
+                return nil
+            }
+        }
+        pointerFeed = opening
+        return await opening.value?.pointer()?.visible
+    }
+
+    private func openPointerFeed() async throws -> PointerFeed? {
+        guard let peer = try await displayPeer() else { return nil }
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw GlovError.startFailed("socketpair: \(String(cString: strerror(errno)))") }
+        let (mine, theirs) = (pair[0], pair[1])
+        // It answers QEMU's side of the new connection, which QEMU may wait for before it answers the call.
+        let feed = PointerFeed(fd: mine)
+        do {
+            defer { close(theirs) }
+            try await Blocking.run {
+                try peer.call(path: Self.displayConsole, interface: "org.qemu.Display1.Console", member: "RegisterListener", arguments: [.descriptor], passing: theirs)
+            }
+        } catch {
+            feed.end()
+            peer.close()
+            if display === peer { display = nil }
+            throw error
+        }
+        await feed.ready()
+        return feed
+    }
+
+    private static let displayConsole = "/org/qemu/Display1/Console_0"
+
+    /// The connection to QEMU's display, opened when there is none; nil when this QEMU has no D-Bus display.
+    private func displayPeer() async throws -> DBusPeer? {
+        if let display { return display }
+        // A viewer that connects asks for a size and for the pointer at once: both wait for one connection.
+        if let displayOpening { return try await displayOpening.value }
+        guard !displayRefused else { return nil }
+        let opening = Task { try await self.openDisplay() }
+        displayOpening = opening
+        defer { displayOpening = nil }
+        return try await opening.value
     }
 
     /// Tells the guest's virtio-gpu display the size of the window showing it (QEMU's D-Bus display, `SetUIInfo`), which
     /// adds that size to the modes the guest's driver offers. False when this QEMU has no D-Bus display: one started
     /// before glovd asked for it, whose guest offers only its fixed modes.
     public func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
-        guard !displayRefused else { return false }
-        let peer: DBusPeer
-        if let display { peer = display } else {
-            guard let opened = try await openDisplay() else { return false }
-            peer = opened
-        }
+        guard let peer = try await displayPeer() else { return false }
         do {
             try await Blocking.run {
                 try peer.call(
-                    path: "/org/qemu/Display1/Console_0", interface: "org.qemu.Display1.Console", member: "SetUIInfo",
+                    path: Self.displayConsole, interface: "org.qemu.Display1.Console", member: "SetUIInfo",
                     arguments: [.uint16(0), .uint16(0), .int32(0), .int32(0), .uint32(UInt32(width)), .uint32(UInt32(height))])
             }
         } catch {
@@ -325,6 +392,8 @@ public actor VirtualMachine: DisplaySizeOffering {
         display?.close()
         display = nil
         displayRefused = false
+        pointerFeed = nil  // its connection ended with qemu
+        pointerRetry = .now
         if let t = swtpm, t.isRunning {
             t.terminate()
             let deadline = ContinuousClock.now + .seconds(5)

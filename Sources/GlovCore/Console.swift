@@ -20,9 +20,24 @@ public struct Screenshot: Sendable {
     public var size: PixelSize
     /// Size of the whole scaled screen; click/move/drag coordinates are relative to this.
     public var frame: PixelSize
+    /// The guest's pointer, when it was asked for apart and is not in `png`.
+    public var pointer: GuestPointer?
 }
 
 enum ImageProcessing {
+    /// `image` with `pointer` drawn where the guest has it.
+    static func draw(_ pointer: GuestPointer, on image: CGImage) throws -> CGImage {
+        guard let shape = pointer.image, let ctx = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw GlovError.screenshotFailed("cannot draw the pointer") }
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        ctx.draw(shape, in: CGRect(x: pointer.x, y: image.height - pointer.y - pointer.height, width: pointer.width, height: pointer.height))
+        guard let drawn = ctx.makeImage() else { throw GlovError.screenshotFailed("cannot draw the pointer") }
+        return drawn
+    }
+
     /// A binary PPM (P6, maxval 255) as QEMU's `screendump` writes it, or nil if `data` is not one.
     /// QEMU writes it in a few milliseconds where its PNG encoder takes hundreds on a busy desktop.
     static func decodePPM(_ data: Data) throws -> CGImage? {
@@ -84,13 +99,17 @@ enum ImageProcessing {
             }
             image = cropped
         }
+        return Screenshot(png: try png(image), size: PixelSize(width: image.width, height: image.height), frame: frame)
+    }
+
+    static func png(_ image: CGImage) throws -> Data {
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
             throw GlovError.screenshotFailed("cannot encode PNG")
         }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw GlovError.screenshotFailed("cannot encode PNG") }
-        return Screenshot(png: out as Data, size: PixelSize(width: image.width, height: image.height), frame: frame)
+        return out as Data
     }
 }
 
@@ -98,6 +117,8 @@ enum ImageProcessing {
 protocol ScreenDevice: Sendable {
     /// The guest screen at its own resolution.
     func capture() async throws -> CGImage
+    /// The guest's pointer when it shows and `capture` lacks it; nil when the frame has it, or it is hidden.
+    func pointer() async -> GuestPointer?
     /// Moves the pointer to pixel (x, y) of a screenshot `frame` big.
     func move(x: Int, y: Int, frame: PixelSize) async throws
     /// `name`: left, right, middle, wheel-up, wheel-down, wheel-left or wheel-right.
@@ -106,10 +127,17 @@ protocol ScreenDevice: Sendable {
     func keys(_ qcodes: [String]) async throws
 }
 
+extension ScreenDevice {
+    func pointer() async -> GuestPointer? { nil }
+}
+
 /// QEMU's screen over QMP: `screendump` for frames, `input-send-event` and `send-key` for input.
 struct QMPScreen: ScreenDevice {
     let qmp: QMPClient
     let scratchPath: String
+    var guestPointer: @Sendable () async -> GuestPointer? = { nil }
+
+    func pointer() async -> GuestPointer? { await guestPointer() }
 
     func capture() async throws -> CGImage {
         _ = try await qmp.execute("screendump", ["filename": .string(scratchPath), "format": "ppm"])
@@ -137,9 +165,10 @@ public actor Console {
     private let maxWidth: Int
     private var frame: PixelSize?
 
-    /// `scratchPath` is a file QEMU may write, ideally inside the VM directory.
-    public init(qmp: QMPClient, scratchPath: String, maxWidth: Int = 1280) {
-        self.init(device: QMPScreen(qmp: qmp, scratchPath: scratchPath), maxWidth: maxWidth)
+    /// `scratchPath` is a file QEMU may write, ideally inside the VM directory. `pointer` tells the guest's pointer
+    /// when QEMU's frames lack it.
+    public init(qmp: QMPClient, scratchPath: String, maxWidth: Int = 1280, pointer: @escaping @Sendable () async -> GuestPointer? = { nil }) {
+        self.init(device: QMPScreen(qmp: qmp, scratchPath: scratchPath, guestPointer: pointer), maxWidth: maxWidth)
     }
 
     init(device: any ScreenDevice, maxWidth: Int = 1280) {
@@ -147,8 +176,14 @@ public actor Console {
         self.maxWidth = maxWidth
     }
 
-    public func screenshot(maxWidth: Int? = nil, region: PixelRect? = nil) async throws -> Screenshot {
-        let shot = try ImageProcessing.process(image: try await device.capture(), maxWidth: maxWidth ?? self.maxWidth, region: region)
+    /// The guest's pointer is always in the picture, except that `separatePointer` hands over one the device tells apart
+    /// (`Screenshot.pointer`) instead of drawing it.
+    public func screenshot(maxWidth: Int? = nil, region: PixelRect? = nil, separatePointer: Bool = false) async throws -> Screenshot {
+        var image = try await device.capture()
+        let pointer = await device.pointer()
+        if let pointer, !separatePointer { image = try ImageProcessing.draw(pointer, on: image) }
+        var shot = try ImageProcessing.process(image: image, maxWidth: maxWidth ?? self.maxWidth, region: region)
+        if separatePointer { shot.pointer = pointer }
         frame = shot.frame
         return shot
     }
