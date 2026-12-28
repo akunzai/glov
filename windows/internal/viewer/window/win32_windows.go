@@ -55,6 +55,11 @@ var (
 	procVkKeyScanEx                   = user32.NewProc("VkKeyScanExW")
 	procLoadCursor                    = user32.NewProc("LoadCursorW")
 	procCreateIconFromResourceEx      = user32.NewProc("CreateIconFromResourceEx")
+	procDestroyCursor                 = user32.NewProc("DestroyCursor")
+	procSetCursor                     = user32.NewProc("SetCursor")
+	procGetCursorPos                  = user32.NewProc("GetCursorPos")
+	procWindowFromPoint               = user32.NewProc("WindowFromPoint")
+	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procDestroyIcon                   = user32.NewProc("DestroyIcon")
 	procGetSystemMetricsForDpi        = user32.NewProc("GetSystemMetricsForDpi")
 	procSendMessage                   = user32.NewProc("SendMessageW")
@@ -98,6 +103,7 @@ const (
 	wmPaint         = 0x000f
 	wmClose         = 0x0010
 	wmEraseBkgnd    = 0x0014
+	wmSetCursor     = 0x0020
 	wmDisplayChange = 0x007e
 	wmSetIcon       = 0x0080
 	wmKeyDown       = 0x0100

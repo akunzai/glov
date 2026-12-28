@@ -239,6 +239,9 @@ screen, so use `glov vm console` for it.
   Only printable US-ASCII can be typed, and the guest needs a US keyboard layout ([above](#screen-and-input)); the
   window turns your input method off for itself. A click or drag reaches the guest when you release the button.
 - **Full screen.** Ctrl+Alt+Enter, or View > Full Screen, enters it, and Ctrl+Alt+Enter leaves it.
+- **Pointer.** Over a Windows VM on a Mac (`--remote`) that leaves its pointer to the host
+  ([the pointer](windows.md#the-pointer)), this PC's pointer takes the guest's shape. Where Windows draws a pointer into
+  its screen itself, such as over text, that one shows beside this PC's.
 - **When the VM or `glovd` is away**, the last picture stays, dimmed, with the reason above it, and the window recovers by
   itself. What you typed before or meanwhile is dropped, never sent to the VM that comes back. An open window does not
   start `glovd`; the next `glov` command does.

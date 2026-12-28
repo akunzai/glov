@@ -42,6 +42,10 @@ type window struct {
 	// ico is the .ico file that icons, the small and the big one, are made of.
 	ico   []byte
 	icons [2]windows.Handle
+	// arrow is Windows' own. cursor is what view.Pointer looks like at
+	// cursorScale, or 0.
+	arrow, cursor uintptr
+	cursorScale   float64
 	// posted: a wmChanged is on its way.
 	posted atomic.Bool
 
@@ -83,6 +87,7 @@ func Run(ctx context.Context, title string, ico []byte, start func(changed func(
 			procPostMessage.Call(uintptr(w.hwnd), wmChanged, 0, 0)
 		}
 	})
+	w.v.PointerAt = w.pointerAt
 	w.changed()
 	w.resized()
 	stop := context.AfterFunc(ctx, func() { procPostMessage.Call(uintptr(w.hwnd), wmClose, 0, 0) })
@@ -101,10 +106,10 @@ func (w *window) create(title string) error {
 		return err
 	}
 	const idcArrow = 32512
-	cursor, _, _ := procLoadCursor.Call(0, idcArrow)
+	w.arrow, _, _ = procLoadCursor.Call(0, idcArrow)
 	name := text("glov-view")
 	class := wndClassEx{Style: csDblClks, WndProc: windows.NewCallback(w.proc), Instance: instance,
-		Cursor: windows.Handle(cursor), ClassName: name}
+		Cursor: windows.Handle(w.arrow), ClassName: name}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if r, _, err := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&class))); r == 0 {
 		return fmt.Errorf("register the window class: %w", err)
@@ -246,6 +251,12 @@ func (w *window) proc(hwnd windows.HWND, message uint32, wParam, lParam uintptr)
 	case wmSize:
 		w.resized()
 		return 0
+	case wmSetCursor:
+		const htClient = 1
+		if lParam&0xffff == htClient && w.overPicture() {
+			w.showCursor()
+			return 1
+		}
 	case wmEnterSizeMove:
 		w.sizing = true
 	case wmExitSizeMove:
@@ -314,6 +325,11 @@ func (w *window) proc(hwnd windows.HWND, message uint32, wParam, lParam uintptr)
 			procDestroyMenu.Call(w.menu) // which is not the window's now
 		}
 		w.back.free()
+		if w.cursor != 0 {
+			procSetCursor.Call(w.arrow)
+			procDestroyCursor.Call(w.cursor)
+			w.cursor = 0
+		}
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -350,6 +366,7 @@ func (w *window) resized() {
 	if size := w.client(); visible && size.X > 0 {
 		w.v.Resized(size)
 	}
+	w.setCursor()
 	w.invalidate()
 }
 
@@ -373,6 +390,9 @@ func (w *window) changed() {
 		if zoomed, _, _ := procIsZoomed.Call(uintptr(w.hwnd)); zoomed == 0 && !w.full && w.visible() {
 			w.setClient(w.view.Size, false)
 		}
+	}
+	if w.view.Pointer != old.Pointer || w.view.Size != old.Size {
+		w.setCursor()
 	}
 	if w.view.Fit != old.Fit {
 		w.snug()
