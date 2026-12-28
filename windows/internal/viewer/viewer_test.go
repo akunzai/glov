@@ -78,6 +78,7 @@ func (f *fakeConn) Call(ctx context.Context, on, method string, params, result a
 	case api.MethodScreenFit:
 		p := params.(api.ScreenFitParams)
 		f.fitted = append(f.fitted, image.Pt(p.Width, p.Height))
+		*result.(*api.ScreenSize) = api.ScreenSize{Width: 800, Height: 600}
 		return connection, f.fitErr
 	default:
 		b, err := json.Marshal(params)
@@ -416,8 +417,14 @@ func TestTheScreenFollowsTheView(t *testing.T) {
 		if !slices.Equal(c.fitted, []image.Point{{X: 909, Y: 600}}) || !v.View().Fits {
 			t.Errorf("asked for %v", c.fitted)
 		}
+		if got, want := v.View().Fit, (Fit{View: image.Pt(909, 600), Screen: image.Pt(800, 600)}); got != want {
+			t.Errorf("tells %v, want %v", got, want)
+		}
 		c.set(func() { c.screen, c.fitErr, c.fitted = "c", errors.New("nobody signed in"), nil })
 		time.Sleep(3 * time.Second)
+		if got := v.View().Fit; got != (Fit{}) {
+			t.Errorf("tells %v of the screen before", got)
+		}
 		c.set(func() { c.fitErr = nil })
 		time.Sleep(time.Minute)
 		if want := (image.Point{X: 909, Y: 600}); len(c.fitted) != 3 || c.fitted[2] != want {

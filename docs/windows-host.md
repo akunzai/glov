@@ -244,7 +244,8 @@ screen, so use `glov vm console` for it.
   start `glovd`; the next `glov` command does.
 - **Screen size.** The guest takes the largest of its screen modes that fits in the window: 640x480, 800x600, 1024x768,
   1152x864, 1280x720, 1280x800, 1280x1024, 1366x768, 1440x900, 1600x900, 1600x1200, 1680x1050, 1920x1080 or 2560x1600.
-  Black bars fill the rest. This needs somebody signed in to the guest, and a VM started by a glov-broker that offers
+  Once you let go of its edge, the window shrinks to the guest's picture; maximized, snapped to a side or in full
+  screen it keeps its size, and black bars fill the rest. This needs somebody signed in to the guest, and a VM started by a glov-broker that offers
   these modes; an older one offers 1280x800 alone, which the window then scales. Run `glov host install-broker`
   elevated, then `glov vm stop` and `glov vm start` the VM. An existing VM still starts at 1280x800 after that, as it does
   each time, whatever size a window gave it before.
