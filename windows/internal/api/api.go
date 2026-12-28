@@ -413,6 +413,9 @@ type ScreenshotParams struct {
 	// goes on to refer to the screenshot before. Its picture lacks the guest's
 	// pointer, which every other one has.
 	Aside bool `json:"aside,omitzero"`
+	// SeparatePointer asks a Mac's glovd to hand the guest's pointer over apart
+	// (Screenshot.Pointer) where it can; otherwise its pictures have it.
+	SeparatePointer bool `json:"separatePointer,omitzero"`
 }
 
 // Region is a part of a screenshot.
@@ -437,6 +440,17 @@ type Screenshot struct {
 	// glovd had to connect to the screen again. Input that names one no longer the VM's is
 	// refused with CodeStaleInput; input that names none is always taken.
 	ConnectionID string `json:"connectionID,omitzero"`
+	// Pointer is the guest's, when ScreenshotParams.SeparatePointer asked for
+	// it and the picture lacks it.
+	Pointer *Pointer `json:"pointer,omitzero"`
+}
+
+// Pointer is a pointer's shape, in the guest's own pixels. HotX and HotY are
+// the point of the image that points.
+type Pointer struct {
+	PNG  []byte `json:"png"`
+	HotX int    `json:"hotX"`
+	HotY int    `json:"hotY"`
 }
 
 // ScreenFitParams are screen.fit's: the size in pixels a viewer would like

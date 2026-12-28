@@ -73,12 +73,22 @@ type Options struct {
 	Changed func()
 }
 
+// PointerShape is what the guest's pointer looks like. Hot is the point of Image
+// that points.
+type PointerShape struct {
+	Image *image.NRGBA
+	Hot   image.Point
+}
+
 // View is what the window shows.
 type View struct {
 	// Frame is the latest, not to be changed, or nil before the first. Size is
 	// the whole screen's.
 	Frame *image.RGBA
 	Size  image.Point
+	// Pointer is the shape this PC's own pointer is to take over Frame, not to
+	// be changed, or nil: then Frame may have the guest's.
+	Pointer *PointerShape
 	// Away: the VM or glovd is away; Frame is out of date.
 	Away bool
 	// Banner is what to tell the user, or empty.
@@ -100,6 +110,10 @@ type Fit struct{ View, Screen image.Point }
 
 // Viewer shows one VM. Its methods return at once and may be called on any goroutine.
 type Viewer struct {
+	// PointerAt, if set before Run, tells where in a view of what size this PC's
+	// pointer is, if it is over the view and moves the guest's. Any goroutine calls it.
+	PointerAt func() (at, view image.Point, ok bool)
+
 	opt  Options
 	conn Conn
 
@@ -116,6 +130,7 @@ type Viewer struct {
 	fit      fitter
 	stats    stats
 	png      []byte      // of shown.Frame
+	shape    api.Pointer // of shown.Pointer
 	lines    chan string // for Log
 	resumed  chan struct{}
 	pending  chan struct{}
@@ -181,6 +196,9 @@ func (v *Viewer) View() View {
 	s.Forwards = !s.ReadOnly && !v.refused
 	s.Ticket, s.Live = v.ticket()
 	s.Fits = s.Fits && !s.ReadOnly
+	if !s.Live {
+		s.Pointer = nil
+	}
 	switch {
 	case v.problem != "":
 		s.Banner = v.problem
@@ -277,7 +295,8 @@ func (v *Viewer) poll(ctx context.Context, start time.Time) error {
 	// The guest's own pixels: the window scales them.
 	width := maxSide
 	var shot api.Screenshot
-	connection, err := v.call(ctx, "", api.MethodScreenshot, api.ScreenshotParams{VM: v.opt.VM, MaxWidth: &width, Plain: v.opt.Local, Aside: true}, &shot)
+	params := api.ScreenshotParams{VM: v.opt.VM, MaxWidth: &width, Plain: v.opt.Local, Aside: true, SeparatePointer: v.leadsPointer()}
+	connection, err := v.call(ctx, "", api.MethodScreenshot, params, &shot)
 	if err != nil {
 		return err
 	}
@@ -298,6 +317,7 @@ func (v *Viewer) poll(ctx context.Context, start time.Time) error {
 	first := v.input.frameReceived(connection, shot.ConnectionID)
 	v.shown.Frame, v.shown.Size, v.shown.Away = frame, image.Pt(shot.FrameWidth, shot.FrameHeight), false
 	v.png, v.problem = shot.PNG, ""
+	v.takePointer(shot.Pointer)
 	line := ""
 	if s := &v.stats; v.opt.LogFPS {
 		s.frames++
@@ -317,6 +337,51 @@ func (v *Viewer) poll(ctx context.Context, start time.Time) error {
 		go v.updateFitting(ctx)
 	}
 	return nil
+}
+
+// leadsPointer reports whether this PC's pointer leads the guest's now. Elsewhere
+// the guest's own is to be seen, as when an agent moves it.
+func (v *Viewer) leadsPointer() bool {
+	s := v.View()
+	if v.PointerAt == nil || !s.Live {
+		return false
+	}
+	at, view, ok := v.PointerAt()
+	if ok {
+		_, ok = GuestPoint(at, view, s.Size, false)
+	}
+	return ok
+}
+
+// takePointer keeps shown.Pointer the same while p is.
+func (v *Viewer) takePointer(p *api.Pointer) {
+	if p == nil {
+		v.shown.Pointer, v.shape = nil, api.Pointer{}
+		return
+	}
+	if p.HotX == v.shape.HotX && p.HotY == v.shape.HotY && bytes.Equal(p.PNG, v.shape.PNG) {
+		return
+	}
+	v.shown.Pointer, v.shape = decodePointer(*p), *p
+}
+
+// decodePointer returns nil for one unfit to be this PC's: a glovd, maybe on
+// another host, must not cover the screen with one, or have it point elsewhere
+// than where it shows. No guest's pointer on virtio-gpu is over 64 pixels.
+func decodePointer(p api.Pointer) *PointerShape {
+	const maxShape = 64
+	c, err := png.DecodeConfig(bytes.NewReader(p.PNG))
+	hot := image.Pt(p.HotX, p.HotY)
+	if err != nil || c.Width > maxShape || c.Height > maxShape || !hot.In(image.Rect(0, 0, c.Width, c.Height)) {
+		return nil
+	}
+	im, err := png.Decode(bytes.NewReader(p.PNG))
+	if err != nil {
+		return nil
+	}
+	shape := image.NewNRGBA(image.Rectangle{Max: im.Bounds().Size()})
+	draw.Draw(shape, shape.Rect, im, im.Bounds().Min, draw.Src)
+	return &PointerShape{Image: shape, Hot: hot}
 }
 
 func (s stats) line(since time.Duration, size image.Point) string {

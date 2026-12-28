@@ -37,6 +37,7 @@ type fakeConn struct {
 	shots      int
 	asked      api.ScreenshotParams // the last
 	size       image.Point
+	pointer    *api.Pointer // handed over when asked for apart
 	sent       []string
 	fitted     []image.Point
 }
@@ -73,6 +74,9 @@ func (f *fakeConn) Call(ctx context.Context, on, method string, params, result a
 			return "", err
 		}
 		*result.(*api.Screenshot) = api.Screenshot{PNG: b.Bytes(), FrameWidth: f.size.X, FrameHeight: f.size.Y, ConnectionID: f.screen}
+		if f.asked.SeparatePointer {
+			result.(*api.Screenshot).Pointer = f.pointer
+		}
 	case api.MethodVMStatus:
 		*result.(*api.VMInfo) = api.VMInfo{ScreenFits: f.fits}
 	case api.MethodScreenFit:
@@ -281,6 +285,70 @@ func TestHowAFrameIsAskedFor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Mac hands the guest's pointer over while this PC's leads it, and otherwise
+// draws it: never both, and never neither.
+func TestTheGuestsPointer(t *testing.T) {
+	shape := func(w, h, hot int) *api.Pointer {
+		var b bytes.Buffer
+		if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		return &api.Pointer{PNG: b.Bytes(), HotX: hot, HotY: hot}
+	}
+	run(t, Options{}, func(v *Viewer, c *fakeConn, _ *logBuffer) {
+		if c.asked.SeparatePointer {
+			t.Error("asked for without a pointer of this PC's")
+		}
+		over := true
+		at := image.Pt(320, 200)
+		c.set(func() { c.pointer = shape(32, 32, 3) })
+		v.mu.Lock() // which poll takes before it asks
+		v.PointerAt = func() (image.Point, image.Point, bool) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return at, image.Pt(640, 440), over
+		}
+		v.mu.Unlock()
+		next := func() (bool, *PointerShape) {
+			time.Sleep(time.Second)
+			synctest.Wait()
+			return c.asked.SeparatePointer, v.View().Pointer
+		}
+		asked, first := next()
+		if !asked || first == nil || first.Hot != image.Pt(3, 3) || first.Image.Rect.Dx() != 32 {
+			t.Fatalf("asked %v, got %+v", asked, first)
+		}
+		if _, p := next(); p != first {
+			t.Error("the same shape is another pointer")
+		}
+		for name, bad := range map[string]*api.Pointer{"large": shape(65, 1, 0), "hot spot outside": shape(8, 8, 8), "no PNG": {PNG: []byte("MZ")}} {
+			c.set(func() { c.pointer = bad })
+			if _, p := next(); p != nil {
+				t.Errorf("%s: taken", name)
+			}
+		}
+		c.set(func() { c.pointer = shape(32, 32, 3) })
+		next()
+		v.SetReadOnly(true)
+		if v.View().Pointer != nil {
+			t.Error("kept while no input is forwarded")
+		}
+		if asked, _ := next(); asked {
+			t.Error("asked for while no input is forwarded")
+		}
+		v.SetReadOnly(false)
+		next()
+		c.set(func() { at = image.Pt(320, 10) }) // on the bar above the picture
+		if asked, p := next(); asked || p != nil {
+			t.Errorf("beside the picture: asked %v, got %v", asked, p)
+		}
+		c.set(func() { at, over = image.Pt(320, 200), false })
+		if asked, p := next(); asked || p != nil {
+			t.Errorf("in another window: asked %v, got %v", asked, p)
+		}
+	})
 }
 
 func TestReadOnly(t *testing.T) {
