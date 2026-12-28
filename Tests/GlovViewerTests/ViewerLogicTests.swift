@@ -78,6 +78,15 @@ import Testing
 }
 
 @Suite struct KeyMapperTests {
+    /// On a Mac whose Latin layout is US, as in CI.
+    @Test @MainActor func aKeyOfAnInputMethodTypesItsLatinCharacter() {
+        #expect(KeyMapper.typeable("日", keyCode: 0) == "a")
+        #expect(KeyMapper.typeable("日", keyCode: 0, shift: true) == "A")
+        #expect(KeyMapper.typeable("日", keyCode: 0, capsLock: true) == "A")
+        #expect(KeyMapper.typeable("，", keyCode: 43) == ",")
+        #expect(KeyMapper.typeable("q", keyCode: 0) == "q", "a Latin layout's own character stays")
+    }
+
     func act(_ code: UInt16, _ chars: String?, _ unmod: String? = nil, _ m: KeyModifiers = []) -> KeyAction? {
         KeyMapper.action(keyCode: code, characters: chars, unmodified: unmod ?? chars, modifiers: m)
     }
