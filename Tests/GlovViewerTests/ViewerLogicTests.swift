@@ -165,3 +165,43 @@ import Testing
         #expect(f.request(for: CGSize(width: 1280, height: 800))! == (1280, 800))
     }
 }
+
+@Suite struct ViewerPointerTests {
+    @Test func onlyAWindowsGuestOnThisMacsQEMUIsKnownToDrawItsPointer() {
+        #expect(framesShowPointer(engine: "qemu", guestOS: "windows", remote: false) == true)
+        #expect(framesShowPointer(engine: "qemu", guestOS: "linux", remote: false) == false)
+        #expect(framesShowPointer(engine: "qemu", guestOS: nil, remote: false) == nil)
+        #expect(framesShowPointer(engine: "vz", guestOS: "linux", remote: false) == false)
+        #expect(framesShowPointer(engine: "qemu", guestOS: "windows", remote: true) == false)
+    }
+
+    @Test func theMacsPointerHidesOnlyOverAPictureWhosePointerFollowsIt() {
+        func rect(shows: Bool = true, input: Bool = true, pressed: Bool = false) -> CGRect {
+            hiddenPointerRect(
+                frame: CGSize(width: 800, height: 600), viewSize: CGSize(width: 1000, height: 600), framesShowPointer: shows, takesInput: input,
+                pressed: pressed)
+        }
+        #expect(rect() == CGRect(x: 100, y: 0, width: 800, height: 600))  // not over the black bars
+        #expect(rect(shows: false).isEmpty)
+        #expect(rect(input: false).isEmpty)
+        #expect(rect(pressed: true).isEmpty)
+    }
+
+    @Test func theLatestMoveIsSentOnceEarlierInputIsDelivered() {
+        var backlog = InputBacklog<String>()
+        #expect(backlog.add("move 1", isMove: true) == ["move 1"])
+        #expect(backlog.add("move 2", isMove: true) == [])
+        #expect(backlog.add("move 3", isMove: true) == [])
+        #expect(backlog.finished() == "move 3")
+        #expect(backlog.finished() == nil)
+        #expect(backlog.add("move 4", isMove: true) == ["move 4"])
+    }
+
+    @Test func aWaitingMoveGoesBeforeTheInputAfterIt() {
+        var backlog = InputBacklog<String>()
+        #expect(backlog.add("click", isMove: false) == ["click"])
+        #expect(backlog.add("move", isMove: true) == [])
+        #expect(backlog.add("key", isMove: false) == ["move", "key"])
+        #expect(backlog.finished() == nil && backlog.finished() == nil && backlog.finished() == nil)
+    }
+}

@@ -62,7 +62,11 @@ final class ScreenView: NSView {
     /// Called with an operation to forward; the controller decides whether input is allowed.
     var send: (InputOp) -> Void = { _ in }
     var inputTicket: () -> ViewerInputState.Ticket? = { nil }
-    private var dragStart: (point: (Int, Int), ticket: ViewerInputState.Ticket)?
+    /// The guest's pointer is in the frames, so the Mac's would be a second one.
+    var framesShowPointer = false
+    private var dragStart: (point: (Int, Int), ticket: ViewerInputState.Ticket)? { didSet { updatePointer() } }
+    private var hiddenRect = CGRect.zero
+    private static let noPointer = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: .zero)
     private var downButton = "left"
     private var downCount = 1
 
@@ -81,6 +85,32 @@ final class ScreenView: NSView {
 
     private func point(_ e: NSEvent, clamping: Bool = false) -> (x: Int, y: Int)? {
         guestPoint(convert(e.locationInWindow, from: nil), viewSize: bounds.size, frame: frameSize, clamping: clamping)
+    }
+
+    private func currentHiddenRect() -> CGRect {
+        hiddenPointerRect(
+            frame: frameSize, viewSize: bounds.size, framesShowPointer: framesShowPointer, takesInput: inputTicket() != nil, pressed: dragStart != nil)
+    }
+
+    // AppKit applies cursor rects only in the key window, the one whose pointer moves are forwarded.
+    override func resetCursorRects() {
+        hiddenRect = currentHiddenRect()
+        if !hiddenRect.isEmpty { addCursorRect(hiddenRect, cursor: Self.noPointer) }
+    }
+
+    /// Hides or shows the Mac's pointer after a change that may decide it; cheap when nothing did.
+    func updatePointer() {
+        let rect = currentHiddenRect()
+        guard rect != hiddenRect, let window else { return }
+        let appeared = hiddenRect.isEmpty
+        hiddenRect = rect
+        window.invalidateCursorRects(for: self)
+        // Cursor rects take effect as the pointer moves; one at rest is changed here.
+        let at = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard window.isKeyWindow, bounds.contains(at) else { return }
+        guard rect.contains(at) else { NSCursor.arrow.set(); return }
+        Self.noPointer.set()
+        if appeared, let p = guestPoint(at, viewSize: bounds.size, frame: frameSize) { send(.move(p.x, p.y)) }
     }
 
     override func mouseMoved(with e: NSEvent) { if let p = point(e) { send(.move(p.x, p.y)) } }
@@ -103,12 +133,12 @@ final class ScreenView: NSView {
     private func end(_ e: NSEvent) {
         guard let start = dragStart, start.ticket == inputTicket(), let p = point(e, clamping: true) else { dragStart = nil; return }
         let s = start.point
-        dragStart = nil
         if abs(p.x - s.0) + abs(p.y - s.1) < 4 {
             send(.click(x: s.0, y: s.1, button: downButton, count: downCount))
         } else {
             send(.drag(from: s, to: (p.x, p.y)))
         }
+        dragStart = nil  // after the input above: hiding the pointer again sends a move
     }
 
     override func scrollWheel(with e: NSEvent) {
@@ -147,7 +177,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     var readOnlyItem: NSMenuItem?
     var frames = 0
     var lastLog = ContinuousClock.now
-    var queued = 0
+    var backlog = InputBacklog<(ViewerInputState.Ticket, InputOp)>()
     var inputState = ViewerInputState()
     var payloadBytes = 0
     var frameTime = Duration.zero
@@ -157,6 +187,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
     var fitsGuest = false
     var fitter = DisplayFitter()
     var fitTask: Task<Void, Never>?
+    var pointerTask: Task<Void, Never>?
     let ops: AsyncStream<(ViewerInputState.Ticket, InputOp)>
     let opsIn: AsyncStream<(ViewerInputState.Ticket, InputOp)>.Continuation
 
@@ -226,6 +257,26 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         fitter.reset()
         scheduleFit()
+    }
+
+    /// Finds out, on each new connection, whether the frames show the guest's pointer, asking again until its Guest
+    /// Service tells its OS; until then the Mac's pointer stays.
+    func watchPointer() {
+        pointerTask?.cancel()
+        screen.framesShowPointer = false
+        let remote = client.remoteHost != nil
+        pointerTask = Task { [weak self, client, vm] in
+            while !Task.isCancelled {
+                let info = try? await client.call(Method.vmStatus, Params.VM(vm: vm), as: Results.VMInfo.self)
+                guard !Task.isCancelled else { return }
+                if let info, let shows = framesShowPointer(engine: info.engine, guestOS: info.agent?.os, remote: remote) {
+                    self?.screen.framesShowPointer = shows
+                    self?.screen.updatePointer()
+                    return
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
     }
 
     // MARK: Guest screen size
@@ -311,7 +362,10 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
             }
         }
         // A new connection may be a rebooted guest, back at its old size.
-        if firstOfConnection { Task { await updateFitting() } }
+        if firstOfConnection {
+            Task { await updateFitting() }
+            watchPointer()
+        }
         screen.layer?.contents = frame.image
         problem = nil
         refreshBanner()
@@ -340,22 +394,21 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         let text = problem ?? (inputRefused ? "Input refused: agent control is off for this VM (view only)" : readOnly ? "Read-only: input is not forwarded" : nil)
         banner.stringValue = text.map { " \($0) " } ?? ""
         banner.isHidden = text == nil
+        screen.updatePointer()  // what the banner tells also decides whether input is taken
     }
 
     // MARK: Input
 
     func forward(_ op: InputOp) {
         guard !readOnly, !inputRefused, let ticket = inputState.ticket else { return }
-        // Pointer moves are only hints: drop them while earlier input is still being delivered.
-        if case .move = op, queued > 0 { return }
-        queued += 1
-        opsIn.yield((ticket, op))
+        let isMove = if case .move = op { true } else { false }
+        for next in backlog.add((ticket, op), isMove: isMove) { opsIn.yield(next) }
     }
 
     /// Delivers input in order, one call at a time.
     func sendLoop() async {
         for await (ticket, op) in ops {
-            defer { queued -= 1 }
+            defer { if let move = backlog.finished() { opsIn.yield(move) } }
             guard !readOnly, !inputRefused, inputState.accepts(ticket) else { continue }
             let started = ContinuousClock.now
             do {
