@@ -30,6 +30,8 @@ func FuzzReceive(f *testing.F) {
 	f.Add(append([]byte{0, byte(len(bitmap) + 5), 0x21, byte(len(bitmap)), 0}, bitmap...))
 	pointer := *new(writer).le16(32, 1, 1, 0, 2, 1, 2, 8).bytes(1, 2, 3, 4, 5, 6, 7, 8, 0x80, 0)
 	f.Add(append([]byte{0, byte(len(pointer) + 5), cursorNew, byte(len(pointer)), 0}, pointer...))
+	masked := *new(writer).le16(0, 0, 0, 2, 1, 2, 6).bytes(0, 0, 0xff, 0, 0, 0, 0x40, 0)
+	f.Add(append([]byte{0, byte(len(masked) + 5), cursorColour, byte(len(masked)), 0}, masked...))
 	f.Add([]byte{0, 7, cursorCached, 2, 0, 1, 0})
 	demand := new(writer).le32(1).le16(4, 32).bytes('R', 'D', 'P', 0).le16(1, 0).le16(2, 28).zero(8).le16(64, 48).zero(12)
 	f.Add(message(shareDemandActive, *demand))

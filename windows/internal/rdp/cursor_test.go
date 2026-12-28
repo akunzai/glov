@@ -82,6 +82,8 @@ func TestPointerShapes(t *testing.T) {
 		// The AND mask makes the right pixel transparent.
 		"32 bits without alpha": {pointer, rdptest.Shape(32, 0, hot, 2, 1, []byte{0, 0, 0xff, 0, 0, 0, 0, 0}, []byte{0x40, 0}),
 			map[image.Point]color.RGBA{left: red, right: green}},
+		"24 bits, unpadded and masked at the end": {colour, rdptest.Shape(24, 0, hot, 2, 1, []byte{0, 0, 0xff, 0, 0, 0}, []byte{0x40, 0})[2:],
+			map[image.Point]color.RGBA{left: red, right: green}},
 		"24 bits, padded": {colour, rdptest.Shape(24, 0, hot, 3, 1, []byte{0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0}, []byte{0x60, 0})[2:],
 			map[image.Point]color.RGBA{left: red, right: white, {X: 21, Y: 10}: green}},
 		// Top row first: white and black, then one that inverts and a transparent one.

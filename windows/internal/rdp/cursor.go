@@ -173,13 +173,15 @@ func decodeShape(r *reader, bpp int) (*shape, error) {
 			} else {
 				from := xor[row*stride(bpp)+x*bpp/8:]
 				red, green, blue = from[2], from[1], from[0]
-				// The colours are multiplied by it already. Opaque black and white under
-				// the AND mask are transparent and inverting all the same.
-				masked := bit(and, x, row) && from[3] == 0xff && red == green && green == blue && (red == 0 || red == 0xff)
-				if alpha && !masked {
+				if alpha { // which the colours are multiplied by already
 					a := from[3]
-					to[0], to[1], to[2], to[3] = min(red, a), min(green, a), min(blue, a), a
-					continue
+					// Opaque black and white under the AND mask are transparent and
+					// inverting all the same.
+					masked := bit(and, x, row) && a == 0xff && red == green && green == blue && (red == 0 || red == 0xff)
+					if !masked {
+						to[0], to[1], to[2], to[3] = min(red, a), min(green, a), min(blue, a), a
+						continue
+					}
 				}
 			}
 			if bit(and, x, row) {
