@@ -81,6 +81,10 @@ public actor Dispatcher {
     private var harnessProfiles = HarnessProfile.all
     /// viogpudo's files for `vm.display`, from the media cache.
     private var displayDriverFiles: @Sendable () throws -> [String: Data] = { try WindowsMedia().displayDriver() }
+    private var sendsPointerImage: @Sendable (String) -> Bool = { VirtualMachine.sendsPointerImage(qemu: $0) }
+    private var installedQEMU: @Sendable () -> String? = { try? VirtualMachine.findQEMU() }
+    func setInstalledQEMUForTesting(_ path: String?) { installedQEMU = { path } }
+    func setSendsPointerImageForTesting(_ sends: @escaping @Sendable (String) -> Bool) { sendsPointerImage = sends }
     func setHarnessProfilesForTesting(_ profiles: [HarnessProfile]) { harnessProfiles = profiles }
     func attachMachineForTesting(_ machine: any Machine) async { await runtime(machine.config.name).attachForTesting(machine) }
     func setDisplayDriverForTesting(_ files: @escaping @Sendable () throws -> [String: Data]) { displayDriverFiles = files }
@@ -140,6 +144,10 @@ public actor Dispatcher {
             let p = try params.decode(Params.Display.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) { try JSONValue(encoding: try await self.display(self.home.loadConfig(name)).configure(p.display, guest: self.guestService(name)) { try self.requireControl(name) }) }
+        case Method.vmHostPointer:
+            let p = try params.decode(Params.HostPointer.self)
+            let name = try resolve(p.vm)
+            return try await exclusive(name) { try JSONValue(encoding: try await self.setHostPointer(name, on: p.on)) }
         case Method.vmBalloon:
             let p = try params.decode(Params.Balloon.self)
             let name = try resolve(p.vm)
@@ -412,10 +420,12 @@ public actor Dispatcher {
         case Method.screenshot:
             let p = try params.decode(Params.Screenshot.self)
             let shot = try await console(p.vm, input: false).screenshot(
-                maxWidth: p.maxWidth, region: p.region.map { PixelRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+                maxWidth: p.maxWidth, region: p.region.map { PixelRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) },
+                separatePointer: p.separatePointer == true)
             return try JSONValue(encoding: Results.Screenshot(
                 png: shot.png.base64EncodedString(), width: shot.size.width, height: shot.size.height,
-                frameWidth: shot.frame.width, frameHeight: shot.frame.height))
+                frameWidth: shot.frame.width, frameHeight: shot.frame.height,
+                pointer: shot.pointer.map { .init(png: try $0.png().base64EncodedString(), hotX: $0.hotX, hotY: $0.hotY) }))
         case Method.screenFit:
             let p = try params.decode(Params.ScreenFit.self)
             let (name, agent) = try await agent(p.vm)
@@ -529,6 +539,29 @@ public actor Dispatcher {
         }
         let applied = try await guestFollows([(name, before, after)], requests: [.dnsAgain])
         return Results.DNS(vm: name, servers: canonical, applied: applied)
+    }
+
+    private func setHostPointer(_ name: String, on: Bool) async throws -> Results.HostPointer {
+        let current = try home.loadConfig(name)
+        if let refusal = engine(current).refusal(.display, vm: name) { throw refusal }
+        try WindowsInstall.requireFinished(current)
+        if on { try await display(current).requireHostPointer(qemu: installedQEMU(), sendsPointerImage: sendsPointerImage) }
+        let (before, after) = try await Blocking.run { [self] in
+            try updateConfig(name, requests: [.hostPointerAgain]) { $0.hostPointer = on }
+        }
+        let applied = try await guestFollows([(name, before, after)], requests: [.hostPointerAgain])
+        let restartRequired = if on, await machineIfRunning(name) != nil { await hostPointer(name) != true } else { false }
+        return .init(vm: name, on: on, applied: applied, restartRequired: restartRequired)
+    }
+
+    /// Whether VM `name`'s Windows is to leave its pointer to the host now: only while its QEMU can tell its shape. Nil,
+    /// to leave it alone, also while it runs with ramfb, as during Windows Setup: glovd cannot follow the pointer there,
+    /// and the first session on virtio-gpu alone applies the setting.
+    private func hostPointer(_ name: String) async -> Bool? {
+        guard let on = (try? home.loadConfig(name))?.hostPointer, let vm = await runtime(name).running() as? any DisplaySizeOffering,
+            vm.config.displayDevices == [.virtioGPU], let qemu = await vm.runningQEMUPath()
+        else { return nil }
+        return on && sendsPointerImage(qemu)
     }
 
     private func configureSSH(_ name: String, port requestedPort: Int?) async throws -> Results.SSH {
@@ -924,7 +957,10 @@ public actor Dispatcher {
                 return config.dns
             }
         }
-        if config.engine == .qemu { desired.egressProxy = { (try? home.loadConfig(name))?.isolated } }
+        if config.engine == .qemu {
+            desired.egressProxy = { (try? home.loadConfig(name))?.isolated }
+            desired.hostPointer = { [weak self] in await self?.hostPointer(name) }
+        }
         return desired
     }
 

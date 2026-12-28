@@ -66,7 +66,7 @@ struct VMCommand: AsyncParsableCommand {
 
     struct Configure: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, isolate a stopped Windows VM, or enable SSH, guest DNS, egress mode or the display device.",
+            abstract: "Reconfigure a stopped VM's CPU count, memory, disk size (only grows), balloon device or port forwards, isolate a stopped Windows VM, or enable SSH, guest DNS, egress mode, the display device or the host pointer.",
             aliases: ["config"])
         enum State: String, ExpressibleByArgument, CaseIterable { case on, off }
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -93,15 +93,20 @@ struct VMCommand: AsyncParsableCommand {
         var dns: [String] = []
         @Option(help: "QEMU (Windows): the display device from the next start. virtio-gpu lets glov view fit the guest's screen to its window and the Mac's screen; switching to it needs the VM running with its Guest Service ready, to install the driver first. ramfb is fixed at 800x600 and needs no driver. Pass on its own.")
         var display: VMConfig.Display?
+        @Option(help: "QEMU (Windows) on virtio-gpu, running or stopped: on lets glov view show the Mac's own pointer in the guest's shape, so it follows the hand without waiting for a frame (needs glov-qemu 11.1.3_2 or later); off has Windows draw its pointer into the screen. A running guest's screen goes black for a moment. Pass on its own.")
+        var hostPointer: State?
 
         func validate() throws {
             if sshPort != nil && !ssh { throw ValidationError("--ssh-port needs --ssh") }
             let hasStoppedEdits = cpus != nil || memory != nil || diskSize != nil || balloon != nil || !forward.isEmpty || !removeForward.isEmpty
+            if hostPointer != nil, hasStoppedEdits || isolated != nil || egress != nil || !dns.isEmpty || ssh || display != nil {
+                throw ValidationError("pass --host-pointer on its own")
+            }
             if isolated != nil, hasStoppedEdits || egress != nil || !dns.isEmpty || ssh || display != nil {
                 throw ValidationError("pass --isolated or --no-isolated on its own")
             }
-            if !hasStoppedEdits && isolated == nil && egress == nil && dns.isEmpty && !ssh && display == nil {
-                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --isolated, --egress, --dns, --ssh or --display")
+            if !hasStoppedEdits && isolated == nil && egress == nil && dns.isEmpty && !ssh && display == nil && hostPointer == nil {
+                throw ValidationError("pass at least one of --cpus, --memory, --disk-size, --balloon, --forward, --remove-forward, --isolated, --egress, --dns, --ssh, --display or --host-pointer")
             }
             if display != nil, hasStoppedEdits || egress != nil || !dns.isEmpty || ssh {
                 throw ValidationError("pass --display on its own")
@@ -153,6 +158,14 @@ struct VMCommand: AsyncParsableCommand {
                 if let display {
                     let r = try await client.call(Method.vmDisplay, Params.Display(vm: vm, display: display.rawValue), as: Results.Display.self)
                     print("\(r.vm): display set to \(r.display)" + (r.restartRequired ? "; applies from the next start (glov vm stop \(r.vm) && glov vm start \(r.vm))" : ""))
+                    return
+                }
+                if let hostPointer {
+                    let r = try await client.call(Method.vmHostPointer, Params.HostPointer(vm: vm, on: hostPointer == .on), as: Results.HostPointer.self)
+                    let when = r.restartRequired
+                        ? "; applies once the VM is stopped and started (glov vm stop \(r.vm) && glov vm start \(r.vm))"
+                        : r.applied ? "" : "; applies on the next Guest Service session"
+                    print("\(r.vm): host pointer \(r.on ? "on" : "off")\(when)")
                     return
                 }
                 if !dns.isEmpty {

@@ -21,6 +21,7 @@ import Testing
                 firmwareCode: home.path + "/code.fd")
             p.diskSize = 64 << 20
             p.balloonSupported = { false }
+            p.hostPointerSupported = { false }
         }
 
         func cleanup() { try? FileManager.default.removeItem(atPath: home.path) }
@@ -75,9 +76,11 @@ import Testing
         var f = try Fixture()
         defer { f.cleanup() }
         f.p.balloonSupported = { true }
+        f.p.hostPointerSupported = { true }
         f.p.dns = ["1.1.1.1", "8.8.8.8"]
         let c = try await offPool { try f.p.create(in: f.home) }
         #expect(c.balloon && c.balloonAuto && c.balloonTarget == nil)
+        #expect(c.hostPointer == true)
         #expect(c.dns == ["1.1.1.1", "8.8.8.8"])
     }
 

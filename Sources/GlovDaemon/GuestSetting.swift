@@ -11,12 +11,13 @@ enum GuestSetting: Sendable, Equatable, CaseIterable {
     case dns
     case ssh
     case passwordNeverExpires
+    case hostPointer
 
     /// The guests that have it, by `guest.info`'s `os`.
     var guestOS: String {
         switch self {
         case .tmpfsSecrets, .harnessMode, .gitSignIns, .trust: "linux"
-        case .egressProxy, .partitionResize, .dns, .ssh, .passwordNeverExpires: "windows"
+        case .egressProxy, .partitionResize, .dns, .ssh, .passwordNeverExpires, .hostPointer: "windows"
         }
     }
 

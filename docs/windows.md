@@ -138,6 +138,28 @@ the restart, `glov vm configure win11 --display ramfb` and a restart bring back 
 devices: Windows Setup has no virtio-gpu driver and shows on ramfb, and the VM drops ramfb once the install is done. A
 live snapshot taken with the other display device is refused on revert until the setting is put back.
 
+### The pointer
+
+A VM made by `glov vm create` while `glov-qemu` 11.1.3_2 or later is installed leaves its pointer to the host: over its
+screen `glov view` shows the Mac's own pointer in the shape Windows asks for, so it follows the hand without waiting for
+a frame. `glovd` follows the guest's pointer over QEMU's D-Bus display and draws it into `glov vm screenshot` and MCP
+screenshots, and into the viewer's picture while input is off or the Mac's pointer is elsewhere. Windows still draws some
+pointers into its screen itself, such as the text pointer and ones over 64 pixels; the viewer then hides the Mac's, and
+the pointer moves with the frames.
+
+An older VM is left as it is, with Windows drawing its pointer. Turn it on, or off again:
+
+```sh
+brew upgrade glov-qemu                          # 11.1.3_2 or later; then glov vm stop and start the VM
+glov vm configure win11 --host-pointer on       # sets the driver's HWCursor in the guest
+```
+
+The guest's display device restarts for it, so the screen goes black for a moment. The setting is applied again at each
+Guest Service session, and turned off in the guest when the VM starts on another QEMU.
+
+Before going back to a glov older than 0.9.1, turn it off while the VM runs: the setting stays in the guest, and an older
+glov does not draw the pointer that is then missing from the screen.
+
 ## Give memory back to macOS
 
 A Windows guest keeps every page it ever touched, so a VM with 12G holds close to 12G on the Mac even when Windows uses

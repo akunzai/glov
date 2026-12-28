@@ -18,6 +18,8 @@ public protocol Machine: Actor {
 public protocol DisplaySizeOffering: Machine {
     /// False when this machine cannot, and the guest has only its fixed modes.
     func offerDisplaySize(width: Int, height: Int) async throws -> Bool
+    /// The QEMU binary its process runs; nil when it is not running.
+    func runningQEMUPath() async -> String?
 }
 
 /// A machine that tells when its guest resets it (QEMU), which a guest does at the end of a restart's shutdown.

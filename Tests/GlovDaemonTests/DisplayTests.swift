@@ -103,6 +103,71 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func theHostPointerNeedsVirtioGPUAndAPatchedQEMU() async throws {
+        let f = try await GuestServiceFixture(running: true)
+        defer { f.cleanup() }
+        let on = try JSONValue(encoding: Params.HostPointer(vm: "win11", on: true))
+        await f.dispatcher.setInstalledQEMUForTesting("/fake/installed")
+        await f.dispatcher.setSendsPointerImageForTesting { _ in true }
+        let ramfb = await f.failure(Method.vmHostPointer, on)
+        #expect(ramfb?.message.contains("--display virtio-gpu") == true, "\(String(describing: ramfb))")
+
+        _ = try f.home.update("win11") { $0.display = .virtioGPU }
+        await f.dispatcher.setSendsPointerImageForTesting { _ in false }
+        let plain = await f.failure(Method.vmHostPointer, on)
+        #expect(plain?.message.contains("glov-qemu 11.1.3_2") == true, "\(String(describing: plain))")
+        await f.dispatcher.setSendsPointerImageForTesting { _ in true }
+        await f.dispatcher.setInstalledQEMUForTesting(nil)
+        let none = await f.failure(Method.vmHostPointer, on)
+        #expect(none?.message.contains("no QEMU is installed") == true, "\(String(describing: none))")
+        #expect(try f.home.loadConfig("win11").hostPointer == nil)
+        await f.dispatcher.setInstalledQEMUForTesting("/fake/installed")
+
+        let machine = OfferingMachine(config: try f.home.loadConfig("win11"), fake: f.fake)
+        await f.dispatcher.attachMachineForTesting(machine)
+        let scripts = Mutex<[String]>([])
+        f.fake.script = { argv in
+            if let cmd = argv.last, cmd.contains("HWCursor") { scripts.withLock { $0.append(cmd) } }
+            return [.exit(0)]
+        }
+        func want() -> String? { scripts.withLock { $0.last }.flatMap { s in ["$want = 0", "$want = 1"].first { s.contains($0) } } }
+
+        // The QEMU installed can, the one the VM runs on cannot yet.
+        await f.dispatcher.setSendsPointerImageForTesting { $0 != OfferingMachine.qemu }
+        let later = try await f.client.call(Method.vmHostPointer, Params.HostPointer(vm: "win11", on: true), as: Results.HostPointer.self)
+        #expect(later == .init(vm: "win11", on: true, applied: true, restartRequired: true))
+        #expect(want() == "$want = 0")
+
+        await f.dispatcher.setSendsPointerImageForTesting { _ in true }
+        let now = try await f.client.call(Method.vmHostPointer, Params.HostPointer(vm: "win11", on: true), as: Results.HostPointer.self)
+        #expect(now == .init(vm: "win11", on: true, applied: true, restartRequired: false))
+        #expect(want() == "$want = 1")
+
+        // Switched to virtio-gpu, but still running on ramfb: nothing to set yet.
+        let count = scripts.withLock { $0.count }
+        var ramfbConfig = machine.config
+        ramfbConfig.display = .ramfb
+        await f.dispatcher.attachMachineForTesting(OfferingMachine(config: ramfbConfig, fake: f.fake))
+        let waits = try await f.client.call(Method.vmHostPointer, Params.HostPointer(vm: "win11", on: true), as: Results.HostPointer.self)
+        #expect(waits.restartRequired && scripts.withLock { $0.count } == count)
+
+        // Off goes to the guest on any QEMU.
+        await f.dispatcher.attachMachineForTesting(machine)
+        await f.dispatcher.setSendsPointerImageForTesting { _ in false }
+        let off = try await f.client.call(Method.vmHostPointer, Params.HostPointer(vm: "win11", on: false), as: Results.HostPointer.self)
+        #expect(off == .init(vm: "win11", on: false, applied: true, restartRequired: false))
+        #expect(try f.home.loadConfig("win11").hostPointer == false)
+        #expect(want() == "$want = 0" && scripts.withLock { $0.count } == count + 1)
+    }
+
+    @Test func theHostPointerScriptRestartsTheDeviceOnlyForAChange() throws {
+        let script = VMDisplay.hostPointerScript(on: true)
+        #expect(script.contains("$want = 1") && !script.contains("#("))
+        let same = try #require(script.range(of: "$was -eq $want) { exit 0 }")), restart = try #require(script.range(of: "pnputil /restart-device"))
+        #expect(same.upperBound < restart.lowerBound)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func aMachineThatOffersSizesGetsTheWindowsSizeExactly() async throws {
         let f = try await GuestServiceFixture(running: true)
         defer { f.cleanup() }
@@ -165,6 +230,8 @@ actor OfferingMachine: DisplaySizeOffering {
     func guestIsRunning() async -> Bool { true }
     func stop(timeout: Duration) async { isRunning = false }
     func refuse() { refusing = true }
+    static let qemu = "/fake/qemu-system-aarch64"
+    func runningQEMUPath() -> String? { Self.qemu }
     func offerDisplaySize(width: Int, height: Int) async throws -> Bool {
         guard !refusing else { return false }
         offers.append("\(width)x\(height)")

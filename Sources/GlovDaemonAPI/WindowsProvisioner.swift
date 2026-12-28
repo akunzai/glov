@@ -45,6 +45,10 @@ public struct WindowsProvisioner {
     var balloonSupported: () -> Bool = {
         (try? VirtualMachine.findQEMU()).map { VirtualMachine.supportsBalloon(qemu: $0) } ?? false
     }
+    /// Whether that QEMU lets `glov view` show the Mac's pointer in the guest's shape (`VMConfig.hostPointer`).
+    var hostPointerSupported: () -> Bool = {
+        (try? VirtualMachine.findQEMU()).map { VirtualMachine.sendsPointerImage(qemu: $0) } ?? false
+    }
 
     public init(name: String, iso: String, virtio: String, guestServiceBinary: String, firmwareCode: String) {
         self.name = name
@@ -227,7 +231,8 @@ public struct WindowsProvisioner {
                 macAddress: VMConfig.randomMACAddress(), install: .init(drives: installDrives.map(\.path)), isolated: egress != nil, egress: egress,
                 balloon: balloon, balloonAuto: balloon, uuid: UUID().uuidString.lowercased(), diskSerial: VMConfig.randomDiskSerial(),
                 // setup.ps1 installs viogpudo with the other virtio-win drivers while ramfb still shows the install.
-                dns: dns.isEmpty ? nil : dns, display: .virtioGPU)
+                dns: dns.isEmpty ? nil : dns, display: .virtioGPU,
+                hostPointer: hostPointerSupported() ? true : nil)
             try home.create(config)
             return try home.loadConfig(name)
         } catch {

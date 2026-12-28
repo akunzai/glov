@@ -121,6 +121,42 @@ struct VMDisplay {
         }
     }
 
+    /// Sets viogpudo's `HWCursor`, which decides whether Windows leaves its pointer to the display device, and restarts the
+    /// device to apply it (the screen goes black for a moment). Prints `changed` when it did; without a virtio-gpu
+    /// device, or with the value already set, it does nothing. When the device does not restart, the old value goes
+    /// back, so that the next try does not take the setting for applied.
+    static func hostPointerScript(on: Bool) -> String {
+        #"""
+        $ErrorActionPreference = 'Stop'; $want = \#(on ? 1 : 0)
+        $gpu = Get-PnpDevice -Class Display -PresentOnly -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'PCI\VEN_1AF4&DEV_1050*' | Select-Object -First 1
+        if (-not $gpu) { exit 0 }
+        $driver = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Driver).Data
+        if (-not $driver) { exit 0 }
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
+        $was = [int](Get-ItemProperty $key).HWCursor
+        if ($was -eq $want) { exit 0 }
+        Set-ItemProperty $key HWCursor $want -Type DWord
+        pnputil /restart-device $gpu.InstanceId | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            Set-ItemProperty $key HWCursor $was -Type DWord
+            Write-Output 'the display device did not restart: try again after glov vm reboot'; exit 1
+        }
+        Write-Output 'changed'; exit 0
+        """#
+    }
+
+    /// Throws unless the VM can leave its pointer to the host (`VMConfig.hostPointer`) on the QEMU at `qemu`.
+    func requireHostPointer(qemu: String?, sendsPointerImage: (String) -> Bool) throws {
+        guard saved.displayDevices == [.virtioGPU] else {
+            throw ProvisionError("the host pointer needs a virtio-gpu display: glov vm configure \(name) --display virtio-gpu")
+        }
+        guard let qemu, sendsPointerImage(qemu) else {
+            throw ProvisionError(
+                "the host pointer needs glov-qemu 11.1.3_2 or later, and \(qemu.map { "\($0) is not that" } ?? "no QEMU is installed"): brew install akunzai/tap/glov-qemu "
+                    + "(or brew upgrade glov-qemu), then stop and start VM \(name)")
+        }
+    }
+
     /// `pnputil /add-driver` answers "already exists" and odd exit codes for a package it has, or one no device present
     /// uses yet, so success is the package being in the store afterwards.
     static func driverScript(_ dir: String) -> String {

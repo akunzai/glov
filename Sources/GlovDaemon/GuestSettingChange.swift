@@ -15,6 +15,8 @@ struct GuestSettingChange: Equatable, Sendable {
         case dnsAgain
         /// `vm configure --ssh` again, even with the port unchanged: it sets the guest's OpenSSH up again.
         case sshAgain
+        /// `vm configure --host-pointer` again, even unchanged.
+        case hostPointerAgain
         /// A harness signed in to, or out of, its subscription: its mode is written again even if it looks unchanged.
         case harnessSignIn
     }
@@ -54,6 +56,7 @@ struct GuestSettingChange: Equatable, Sendable {
             settings.insert(.ssh)
             change.mark.insert(.sshSetup)
         }
+        if requests.contains(.hostPointerAgain) || old.hostPointer != new.hostPointer { settings.insert(.hostPointer) }
         if requests.contains(.diskGrew) {
             settings.insert(.partitionResize)
             change.mark.insert(.partitionResize)

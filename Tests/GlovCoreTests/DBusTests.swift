@@ -41,6 +41,8 @@ import Testing
             }
             readUntil("\r\n")
             _ = UnixSocket.write(fd: server, Data("OK 0123456789abcdef\r\n".utf8))
+            readUntil("NEGOTIATE_UNIX_FD\r\n")
+            _ = UnixSocket.write(fd: server, Data("AGREE_UNIX_FD\r\n".utf8))
             readUntil("BEGIN\r\n")
             for (serial, answer) in [(UInt32(1), [Self.message(type: 4, replySerial: nil), Self.message(type: 2, replySerial: 1)]),
                                      (2, [Self.message(type: 3, replySerial: 2, error: ("org.qemu.Failed", "bad size"))])] {
@@ -61,6 +63,24 @@ import Testing
         let auth = await seen.value
         #expect(auth.hasPrefix("\0AUTH EXTERNAL \(uid)\r\n") && auth.hasSuffix("BEGIN\r\n"))
         peer.close()
+    }
+
+    @Test func aPassedDescriptorIsCountedInTheHeader() throws {
+        let m = try DBus.message(DBus.methodCall(serial: 1, path: "/a", interface: "b.C", member: "RegisterListener", arguments: [.descriptor]))
+        #expect(m.member == "RegisterListener" && m.signature == "h" && m.body == [0, 0, 0, 0])
+        let raw = DBus.methodCall(serial: 1, path: "/a", interface: "b.C", member: "M", arguments: [.descriptor])
+        #expect(raw.indices.dropLast(7).contains { Array(raw[$0..<($0 + 8)]) == [9, 1, UInt8(ascii: "u"), 0, 1, 0, 0, 0] }, "unix_fds = 1")
+    }
+
+    @Test func aReturnListsTheInterfacesOfTheObject() throws {
+        let m = try DBus.message(DBus.methodReturn(serial: 2, to: 9, interfaces: ["a.B"]))
+        #expect(m.type == 2 && m.replySerial == 9 && m.signature == "a{sv}")
+        // The array's length, padding to its 8-aligned entry, then "Interfaces": <["a.B"]>.
+        #expect(DBus.u32(m.body, 0) == 32 && m.body.count == 40)
+        #expect(DBus.u32(m.body, 8) == 10 && String(decoding: m.body[12..<22], as: UTF8.self) == "Interfaces")
+        #expect(Array(m.body[23..<27]) == [2, UInt8(ascii: "a"), UInt8(ascii: "s"), 0])
+        #expect(DBus.u32(m.body, 28) == 8 && DBus.u32(m.body, 32) == 3 && Array(m.body[36...]) == Array("a.B".utf8) + [0])
+        #expect(try DBus.message(DBus.methodReturn(serial: 2, to: 9)).body.isEmpty)
     }
 
     /// A reply (2), error (3) or signal (4) as a peer would send it.

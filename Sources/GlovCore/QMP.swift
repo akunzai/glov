@@ -264,8 +264,10 @@ public enum UnixSocket {
     /// socket is at EOF but the wakeup is lost. `poll` and kqueue do not miss it. Use this wherever a peer may end a
     /// stream with `shutdown`: every socket read goes through here (`UnixSocketTests` checks the sources for others).
     /// With `timeout`, nothing readable by then returns -1 with `errno` EAGAIN, as `SO_RCVTIMEO` would.
+    /// `closingDescriptors` is for a peer that passes descriptors nobody here wants: a plain read would leave each one
+    /// open in this process.
     @available(*, noasync, message: "blocks on the socket; run it on a thread of its own")
-    public static func readWhenReadable(_ fd: Int32, _ buffer: UnsafeMutableRawBufferPointer, timeout: Duration? = nil) -> Int {
+    public static func readWhenReadable(_ fd: Int32, _ buffer: UnsafeMutableRawBufferPointer, timeout: Duration? = nil, closingDescriptors: Bool = false) -> Int {
         let deadline = timeout.map { ContinuousClock.now + $0 }
         var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         while true {
@@ -279,7 +281,36 @@ public enum UnixSocket {
             if r == 0 { errno = EAGAIN; return -1 }
             break
         }
+        if closingDescriptors { return receiveClosingDescriptors(fd, buffer) }
         return Foundation.read(fd, buffer.baseAddress, buffer.count)  // the socket read
+    }
+
+    private static func receiveClosingDescriptors(_ fd: Int32, _ buffer: UnsafeMutableRawBufferPointer) -> Int {
+        let headerSize = MemoryLayout<cmsghdr>.size, slot = MemoryLayout<Int32>.size
+        var control = [UInt8](repeating: 0, count: 256)
+        var iov = iovec(iov_base: buffer.baseAddress, iov_len: buffer.count)
+        return control.withUnsafeMutableBytes { c in
+            withUnsafeMutablePointer(to: &iov) { iovp in
+                var msg = msghdr(
+                    msg_name: nil, msg_namelen: 0, msg_iov: iovp, msg_iovlen: 1, msg_control: c.baseAddress,
+                    msg_controllen: socklen_t(c.count), msg_flags: 0)
+                let n = recvmsg(fd, &msg, 0)
+                guard n >= 0 else { return n }
+                var at = 0
+                while at + headerSize <= Int(msg.msg_controllen) {
+                    let h = c.loadUnaligned(fromByteOffset: at, as: cmsghdr.self)
+                    let length = Int(h.cmsg_len)
+                    guard length >= headerSize, at + length <= Int(msg.msg_controllen) else { break }
+                    if h.cmsg_level == SOL_SOCKET, h.cmsg_type == SCM_RIGHTS {
+                        for i in stride(from: at + headerSize, to: at + length - slot + 1, by: slot) {
+                            Foundation.close(c.loadUnaligned(fromByteOffset: i, as: Int32.self))
+                        }
+                    }
+                    at += (length + slot - 1) / slot * slot
+                }
+                return n
+            }
+        }
     }
 
     /// Blocks until all of `data` is written; async code goes through `Handle.send` or `Blocking.run`.
