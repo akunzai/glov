@@ -157,7 +157,7 @@ glov vm configure win11 --host-pointer on       # sets the driver's HWCursor in 
 The guest's display device restarts for it, so the screen goes black for a moment. The setting is applied again at each
 Guest Service session, and turned off in the guest when the VM starts on another QEMU.
 
-Before going back to a glov older than 0.9.1, turn it off while the VM runs: the setting stays in the guest, and an older
+Before going back to a glov older than 0.10.0, turn it off while the VM runs: the setting stays in the guest, and an older
 glov does not draw the pointer that is then missing from the screen.
 
 ## Give memory back to macOS
