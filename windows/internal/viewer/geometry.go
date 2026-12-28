@@ -17,6 +17,16 @@ func Fitted(frame, view image.Point) image.Rectangle {
 	return image.Rectangle{Max: size}.Add(view.Sub(size).Div(2))
 }
 
+// Snug is the size of the view without the black bars beside the frame. A
+// pixel of rounding stays, or the view could go on changing its size.
+func Snug(frame, view image.Point) image.Point {
+	size := Fitted(frame, view).Size()
+	if bars := view.Sub(size); size == (image.Point{}) || bars.X <= 1 && bars.Y <= 1 {
+		return view
+	}
+	return size
+}
+
 // GuestPoint is the frame's pixel under pixel p of a view. Outside the
 // picture there is none, or with clamp the nearest.
 func GuestPoint(p, view, frame image.Point, clamp bool) (at image.Point, ok bool) {

@@ -79,3 +79,34 @@ func TestViewSize(t *testing.T) {
 		}
 	}
 }
+
+func TestSnug(t *testing.T) {
+	for _, c := range []struct{ frame, view, want image.Point }{
+		{image.Pt(1280, 720), image.Pt(1300, 900), image.Pt(1300, 731)},
+		{image.Pt(1366, 768), image.Pt(1500, 800), image.Pt(1423, 800)},
+		{image.Pt(640, 480), image.Pt(500, 330), image.Pt(440, 330)}, // the smallest screen, scaled down
+		{image.Pt(1280, 800), image.Pt(1280, 801), image.Pt(1280, 801)},
+		{image.Point{}, image.Pt(500, 330), image.Pt(500, 330)},
+	} {
+		if got := Snug(c.frame, c.view); got != c.want {
+			t.Errorf("Snug(%v, %v) = %v, want %v", c.frame, c.view, got, c.want)
+		}
+	}
+}
+
+// The guest must choose the same screen again for the snug view, and the view then stay.
+func TestASnugViewStays(t *testing.T) {
+	for _, frame := range []image.Point{{X: 640, Y: 480}, {X: 1280, Y: 720}, {X: 1366, Y: 768}, {X: 1680, Y: 1050}} {
+		for x := frame.X; x < frame.X+300; x += 7 {
+			for y := frame.Y; y < frame.Y+300; y += 11 {
+				size := Snug(frame, image.Pt(x, y))
+				if size.X < frame.X || size.Y < frame.Y {
+					t.Fatalf("%v no longer fits in %v, of %d,%d", frame, size, x, y)
+				}
+				if again := Snug(frame, size); again != size {
+					t.Fatalf("%v goes from %v on to %v", frame, size, again)
+				}
+			}
+		}
+	}
+}

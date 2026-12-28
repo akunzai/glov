@@ -53,6 +53,7 @@ type window struct {
 	layout uintptr
 	altGr  bool // layout has one
 
+	sizing  bool // the user is dragging the window or its edge
 	full    bool
 	hinting bool
 	restore windowPlacement // to when full screen is left
@@ -245,6 +246,11 @@ func (w *window) proc(hwnd windows.HWND, message uint32, wParam, lParam uintptr)
 	case wmSize:
 		w.resized()
 		return 0
+	case wmEnterSizeMove:
+		w.sizing = true
+	case wmExitSizeMove:
+		w.sizing = false
+		w.snug()
 	case wmDpiChanged:
 		w.setIcons()
 		if w.full {
@@ -368,7 +374,34 @@ func (w *window) changed() {
 			w.setClient(w.view.Size, false)
 		}
 	}
+	if w.view.Fit != old.Fit {
+		w.snug()
+	}
 	w.invalidate()
+}
+
+// snug takes the black bars off the window: a guest has only some screen
+// sizes, and so rarely the window's. Its size is the user's while they drag it, and
+// Windows' while it is maximized or snapped to a side of the screen.
+func (w *window) snug() {
+	arranged := uintptr(0)
+	if procIsWindowArranged.Find() == nil { // since Windows 10 1903
+		arranged, _, _ = procIsWindowArranged.Call(uintptr(w.hwnd))
+	}
+	zoomed, _, _ := procIsZoomed.Call(uintptr(w.hwnd))
+	if w.sizing || w.full || zoomed != 0 || arranged != 0 || !w.visible() {
+		return
+	}
+	view, screen := w.client(), w.view.Size
+	if w.view.Fits && !w.view.ReadOnly {
+		if w.view.Fit.View != view {
+			return // the guest has yet to answer for this size
+		}
+		screen = w.view.Fit.Screen
+	}
+	if size := viewer.Snug(screen, view); size != view {
+		w.place(size, false)
+	}
 }
 
 func (w *window) monitor() monitorInfo {
@@ -387,10 +420,20 @@ func (w *window) dpi() uintptr {
 // setClient sizes the window for a frame. It stays where it is as far as it fits
 // on its monitor, or is centred there.
 func (w *window) setClient(frame image.Point, centre bool) {
+	w.place(viewer.ViewSize(frame, w.monitor().Work.size().Sub(w.border())), centre)
+}
+
+// border is how much larger the window is than what it shows.
+func (w *window) border() image.Point {
 	var border rect
 	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&border)), wsOverlappedWindow, 1, 0, w.dpi())
+	return border.size()
+}
+
+// place gives the window room for a view of this size, as setClient does.
+func (w *window) place(view image.Point, centre bool) {
 	work := w.monitor().Work
-	size := viewer.ViewSize(frame, work.size().Sub(border.size())).Add(border.size())
+	size := view.Add(w.border())
 	var at rect
 	procGetWindowRect.Call(uintptr(w.hwnd), uintptr(unsafe.Pointer(&at)))
 	x, y := int(at.Left), int(at.Top)

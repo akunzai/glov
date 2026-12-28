@@ -42,6 +42,7 @@ var (
 	procGetMonitorInfo                = user32.NewProc("GetMonitorInfoW")
 	procIsIconic                      = user32.NewProc("IsIconic")
 	procIsZoomed                      = user32.NewProc("IsZoomed")
+	procIsWindowArranged              = user32.NewProc("IsWindowArranged")
 	procIsWindowVisible               = user32.NewProc("IsWindowVisible")
 	procGetFocus                      = user32.NewProc("GetFocus")
 	procSetCapture                    = user32.NewProc("SetCapture")
@@ -120,6 +121,8 @@ const (
 	wmMouseWheel    = 0x020a
 	wmMouseHWheel   = 0x020e
 	wmCaptureChange = 0x0215
+	wmEnterSizeMove = 0x0231
+	wmExitSizeMove  = 0x0232
 	wmDpiChanged    = 0x02e0
 	wmApp           = 0x8000
 

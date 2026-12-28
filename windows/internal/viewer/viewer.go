@@ -85,6 +85,8 @@ type View struct {
 	Banner string
 	// Fits: the guest's screen follows the view, as it does while input is on.
 	Fits bool
+	// Fit is what the guest last made of the view's size.
+	Fit Fit
 	// ReadOnly: the user turned input off. Forwards: input may be sent, if not now
 	// then once the VM is back.
 	ReadOnly, Forwards bool
@@ -92,6 +94,9 @@ type View struct {
 	Ticket Ticket
 	Live   bool
 }
+
+// Fit is a size of the view and the screen size the guest switched to for it.
+type Fit struct{ View, Screen image.Point }
 
 // Viewer shows one VM. Its methods return at once and may be called on any goroutine.
 type Viewer struct {
@@ -479,7 +484,7 @@ func (v *Viewer) updateFitting(ctx context.Context) {
 		return
 	}
 	v.mu.Lock()
-	v.shown.Fits = info.ScreenFits
+	v.shown.Fits, v.shown.Fit = info.ScreenFits, Fit{}
 	v.fit = fitter{}
 	v.mu.Unlock()
 	v.changed()
@@ -526,7 +531,8 @@ func (v *Viewer) fitScreen(ctx context.Context) (retry time.Duration) {
 	if !ok {
 		return 0
 	}
-	_, err := v.call(ctx, "", api.MethodScreenFit, api.ScreenFitParams{VM: v.opt.VM, Width: want.X, Height: want.Y}, nil)
+	var got api.ScreenSize
+	_, err := v.call(ctx, "", api.MethodScreenFit, api.ScreenFitParams{VM: v.opt.VM, Width: want.X, Height: want.Y}, &got)
 	if ctx.Err() != nil {
 		return 0
 	}
@@ -534,10 +540,12 @@ func (v *Viewer) fitScreen(ctx context.Context) (retry time.Duration) {
 	v.mu.Lock()
 	if err == nil {
 		v.fit.succeeded()
+		v.shown.Fit = Fit{want, image.Pt(got.Width, got.Height)}
 	} else {
 		retry, first = v.fit.failed()
 	}
 	v.mu.Unlock()
+	v.changed()
 	if first {
 		v.logf("cannot fit the guest's screen to %dx%d, retrying: %s", want.X, want.Y, message(err))
 	}
