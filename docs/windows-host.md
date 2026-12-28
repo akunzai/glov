@@ -203,7 +203,9 @@ This works from the VM's first second, without the Guest Service: during Windows
 and with a UAC prompt on the secure desktop. No window opens and nothing needs elevation. Clicks, keys and scrolling go
 through the MCP tools `click`, `move`, `drag`, `type`, `key` and `scroll` ([MCP](install.md)), whose coordinates are
 pixels of the latest screenshot of that VM, whoever took it. A new VM's screen is 1280x800; screenshots show whatever
-size the guest sets it to, and an open `glov view` window sets it to its own.
+size the guest sets it to, and an open `glov view` window sets it to its own. They show the guest's pointer in its
+current shape, where glov last moved it; one that a program in the guest moved by itself still shows there.
+After `glovd` connected anew it is an arrow until its shape next changes.
 
 `type` and `key` press the keys of a US keyboard. Characters outside printable US-ASCII, newline and tab are refused
 before anything is typed, and a guest set to another keyboard layout or input method types what that makes of those

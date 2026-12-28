@@ -216,6 +216,14 @@ func (s *Server) UpdateInParts(p []byte, size int) error {
 	return s.fast(1|1<<4, p)
 }
 
+// Pointer sends an update of the pointer of a kind of MS-RDPBCGR 2.2.9.1.2.1.
+func (s *Server) Pointer(kind byte, p []byte) error { return s.fast(kind, p) }
+
+// Shape is a new pointer's update, for the place cache of the client's cache.
+func Shape(bpp, cache int, hot image.Point, w, h int, xor, and []byte) []byte {
+	return pack(uint16(bpp), uint16(cache), uint16(hot.X), uint16(hot.Y), uint16(w), uint16(h), uint16(len(and)), uint16(len(xor)), xor, and)
+}
+
 func (s *Server) fast(head byte, p []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

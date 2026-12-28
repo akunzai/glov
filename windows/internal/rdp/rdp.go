@@ -52,6 +52,7 @@ type Client struct {
 	r    *bufio.Reader
 
 	screen screen
+	cursor cursor
 	share  uint32 // of the read loop, and of senders once active
 	user   int    // the MCS user and I/O channels
 	io     int
@@ -233,8 +234,9 @@ func (c *Client) pointer() image.Point {
 	return image.Pt(min(c.ptr.X, size.X-1), min(c.ptr.Y, size.Y-1))
 }
 
-// Frame returns a copy of the screen, waiting while the server still paints
-// it for the first time or at a new size.
+// Frame returns a copy of the screen, which lacks the pointer (see
+// DrawPointer), waiting while the server still paints it for the first time or
+// at a new size.
 func (c *Client) Frame(ctx context.Context) (*image.RGBA, error) {
 	if err := c.awaitActive(ctx); err != nil {
 		return nil, err
@@ -497,10 +499,14 @@ func (c *Client) fastPath(p []byte) error {
 			}
 			data, c.frags = c.frags, nil
 		}
-		if head&0x0f == bitmaps {
-			if err := c.screen.update(data); err != nil {
-				return err
-			}
+		var err error
+		if kind := head & 0x0f; kind == bitmaps {
+			err = c.screen.update(data)
+		} else {
+			err = c.cursor.update(kind, data)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

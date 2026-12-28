@@ -229,7 +229,8 @@ func (c *Client) activate(p []byte) error {
 		capability(1, w16(1, 3, 0x200, 0, 0, 0x0405, 0, 0, 0).bytes(1, 1)), // general: fast-path output
 		capability(bitmap, w16(32, 1, 1, 1, w, h, 0, 1, 1).bytes(0, 8).le16(1, 0)),
 		capability(3, new(writer).zero(16).le32(0).le16(1, 20, 0, 1, 0, 0x0a).zero(32).le16(0, 0).le32(0, 0x38400).le16(0, 0, 0, 0)), // no drawing orders: bitmaps only
-		capability(8, w16(1, 20, 20)),                                 // pointer
+
+		capability(8, w16(1, cursorCache, cursorCache)),               // pointer
 		capability(13, w16(0x0115, 0).le32(0x409, 4, 0, 12).zero(64)), // input: scan codes, both wheels
 		capability(15, new(writer).le32(0)),
 		capability(16, new(writer).zero(48)),

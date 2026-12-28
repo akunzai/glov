@@ -680,3 +680,25 @@ func TestTheMenuKeyIsNotReleasedUnasked(t *testing.T) {
 		t.Errorf("%d keys: %x", len(allKeys), allKeys)
 	}
 }
+
+func TestAScreenshotHasThePointerUnlessAside(t *testing.T) {
+	d, h := newDisplay(t, 200, 100)
+	_, err := d.Screenshot(t.Context(), 0, nil)
+	must(t, err)
+	must(t, d.Move(t.Context(), 20, 30))
+	red := color.RGBA{0xff, 0, 0, 0xff}
+	must(t, h.server(0).Pointer(11, rdptest.Shape(32, 0, image.Point{}, 1, 1, []byte{0, 0, 0xff, 0xff}, []byte{0, 0})))
+	at := func(how How) color.Color {
+		shot, err := d.ScreenshotFor(t.Context(), 0, nil, how)
+		must(t, err)
+		return color.RGBAModel.Convert(decode(t, shot).At(20, 30))
+	}
+	for deadline := time.Now().Add(5 * time.Second); at(How{}) != red; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no pointer but %v", at(How{}))
+		}
+	}
+	if got := at(How{Aside: true}); got != blue {
+		t.Errorf("a frame for a viewer has %v where the pointer is", got)
+	}
+}
