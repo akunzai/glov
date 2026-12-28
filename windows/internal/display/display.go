@@ -225,7 +225,8 @@ type How struct {
 	// Plain leaves out compression, which takes most of the time.
 	Plain bool
 	// Aside keeps the coordinates of input without a frame (see InFrame) those of
-	// the screenshot before.
+	// the screenshot before, and leaves the guest's pointer out: whoever shows
+	// every frame has a pointer over them.
 	Aside bool
 }
 
@@ -244,6 +245,9 @@ func (d *Display) ScreenshotFor(ctx context.Context, maxWidth int, region *Rect,
 		defer cancel()
 		connection = c.ID
 		screen, err = c.Frame(ctx)
+		if err == nil && !how.Aside {
+			c.DrawPointer(screen)
+		}
 		return cause(ctx, err)
 	}
 	err := d.with(ctx, func(c *rdp.Client) error {

@@ -28,6 +28,9 @@ func FuzzReceive(f *testing.F) {
 	bitmap := *new(writer).le16(1, 1, 0, 0, 1, 0, 2, 1, 32, 0x401, 10).bytes(0x30, 0x20, 1, 2, 0x20, 3, 4, 0x20, 5, 6)
 	f.Add(append([]byte{0, byte(len(bitmap) + 5), 1, byte(len(bitmap)), 0}, bitmap...))
 	f.Add(append([]byte{0, byte(len(bitmap) + 5), 0x21, byte(len(bitmap)), 0}, bitmap...))
+	pointer := *new(writer).le16(32, 1, 1, 0, 2, 1, 2, 8).bytes(1, 2, 3, 4, 5, 6, 7, 8, 0x80, 0)
+	f.Add(append([]byte{0, byte(len(pointer) + 5), cursorNew, byte(len(pointer)), 0}, pointer...))
+	f.Add([]byte{0, 7, cursorCached, 2, 0, 1, 0})
 	demand := new(writer).le32(1).le16(4, 32).bytes('R', 'D', 'P', 0).le16(1, 0).le16(2, 28).zero(8).le16(64, 48).zero(12)
 	f.Add(message(shareDemandActive, *demand))
 	f.Add(message(shareDeactivate, nil))
@@ -46,6 +49,9 @@ func FuzzReceive(f *testing.F) {
 		}
 		if err := c.receive(); err == nil || err == io.EOF {
 			t.Fatalf("the end of the data was not reported: %v", err)
+		}
+		if img := c.screen.img; img != nil {
+			c.DrawPointer(img)
 		}
 		if len(c.frags) > maxUpdate {
 			t.Fatal("too much was kept")

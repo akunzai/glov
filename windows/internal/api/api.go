@@ -410,7 +410,8 @@ type ScreenshotParams struct {
 	// larger, and ready much sooner.
 	Plain bool `json:"plain,omitzero"`
 	// Aside is for a caller whose input names its frame: input that names none
-	// goes on to refer to the screenshot before.
+	// goes on to refer to the screenshot before. Its picture lacks the guest's
+	// pointer, which every other one has.
 	Aside bool `json:"aside,omitzero"`
 }
 
