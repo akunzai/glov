@@ -12,6 +12,10 @@ How an agent cuts a `v<VERSION>` release.
    publishes the release.
 4. Optional: edit the published release with `gh release edit v<VERSION> --notes-file <file>` only when adding highlights
    or unusual migration notes.
+5. Close the release's milestone and open the next patch version's, so new issues have one to go in:
+   `gh api -X PATCH repos/{owner}/{repo}/milestones/<number> -f state=closed`, then
+   `gh api repos/{owner}/{repo}/milestones -f title=<next version>`. Once it holds a new feature, rename it to the next
+   minor version, before the release pull request.
 
 ## Release notes
 
