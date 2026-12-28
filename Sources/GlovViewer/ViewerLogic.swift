@@ -59,6 +59,48 @@ func guestPoint(_ p: CGPoint, viewSize: CGSize, frame: CGSize, clamping: Bool = 
     return (min(Int(frame.width) - 1, Int(fx * frame.width)), min(Int(frame.height) - 1, Int(fy * frame.height)))
 }
 
+/// Whether the guest's own pointer is part of its frames, so that the Mac's can be hidden over them; nil while the guest
+/// has not told its OS. Known only for a Windows guest on this Mac's QEMU, whose display drivers draw the pointer into
+/// the picture (viogpudo without its HWCursor setting, and ramfb).
+func framesShowPointer(engine: String?, guestOS: String?, remote: Bool) -> Bool? {
+    guard !remote, engine == "qemu" else { return false }
+    return guestOS.map { $0 == "windows" }
+}
+
+/// Where in the view to hide the Mac's pointer: over the picture, and only while the guest's own pointer follows it. A
+/// pressed button is sent on release, so the guest's pointer stands still until then.
+func hiddenPointerRect(frame: CGSize, viewSize: CGSize, framesShowPointer: Bool, takesInput: Bool, pressed: Bool) -> CGRect {
+    framesShowPointer && takesInput && !pressed ? fittedRect(frame: frame, in: viewSize) : .zero
+}
+
+/// Input on its way to the daemon. While some is being delivered only the latest pointer move is kept, and it is sent
+/// before whatever input follows it, so the guest's pointer always ends up where the Mac's is.
+struct InputBacklog<Op> {
+    private var queued = 0
+    private var move: Op?
+
+    /// Takes new input; returns what to queue now, in order.
+    mutating func add(_ op: Op, isMove: Bool) -> [Op] {
+        if isMove, queued > 0 {
+            move = op
+            return []
+        }
+        let ready = [isMove ? nil : move, op].compactMap { $0 }
+        move = nil
+        queued += ready.count
+        return ready
+    }
+
+    /// Records that one queued input was delivered or dropped; returns the move to queue now, if one waited.
+    mutating func finished() -> Op? {
+        queued -= 1
+        guard queued == 0, let next = move else { return nil }
+        move = nil
+        queued = 1
+        return next
+    }
+}
+
 /// Which screen size to ask a resizable guest for, from the view's size in points: one request per size, and the same
 /// size again once a request failed (a guest still booting, or no one signed in yet), after a growing wait. Sizes are
 /// guest screens (`PixelSize.screen(fitting:)`), as the full-screen mode glovd gives the guest is
