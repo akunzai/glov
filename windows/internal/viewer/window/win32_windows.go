@@ -53,7 +53,10 @@ var (
 	procMapVirtualKeyEx               = user32.NewProc("MapVirtualKeyExW")
 	procVkKeyScanEx                   = user32.NewProc("VkKeyScanExW")
 	procLoadCursor                    = user32.NewProc("LoadCursorW")
-	procLoadIcon                      = user32.NewProc("LoadIconW")
+	procCreateIconFromResourceEx      = user32.NewProc("CreateIconFromResourceEx")
+	procDestroyIcon                   = user32.NewProc("DestroyIcon")
+	procGetSystemMetricsForDpi        = user32.NewProc("GetSystemMetricsForDpi")
+	procSendMessage                   = user32.NewProc("SendMessageW")
 	procCreateMenu                    = user32.NewProc("CreateMenu")
 	procCreatePopupMenu               = user32.NewProc("CreatePopupMenu")
 	procAppendMenu                    = user32.NewProc("AppendMenuW")
@@ -95,6 +98,7 @@ const (
 	wmClose         = 0x0010
 	wmEraseBkgnd    = 0x0014
 	wmDisplayChange = 0x007e
+	wmSetIcon       = 0x0080
 	wmKeyDown       = 0x0100
 	wmKeyUp         = 0x0101
 	wmChar          = 0x0102

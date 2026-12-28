@@ -132,7 +132,7 @@ func viewRemote(ctx, callCtx context.Context, c *relay.Conn, o relay.Options, cm
 		return again, nil
 	}}
 	defer conn.Close()
-	return window.Run(ctx, viewer.Title(relay.Clean(vm.Name), o.Host), func(changed func()) *viewer.Viewer {
+	return window.Run(ctx, viewer.Title(relay.Clean(vm.Name), o.Host), window.Icon(vm), func(changed func()) *viewer.Viewer {
 		fmt.Fprintln(os.Stderr, viewer.Hint(relay.Clean(vm.Name), o.Host, cmd.readOnly))
 		return viewer.New(conn, viewer.Options{VM: vm.Name, ReadOnly: cmd.readOnly, LogFPS: cmd.logFPS, Log: os.Stderr, Changed: changed})
 	})

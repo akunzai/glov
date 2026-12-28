@@ -44,21 +44,20 @@ func runView(cmd command) error {
 		return c, nil
 	}}
 	defer conn.Close()
-	return window.Run(ctx, viewer.Title(vm, ""), func(changed func()) *viewer.Viewer {
-		fmt.Fprintln(os.Stderr, viewer.Hint(vm, "", cmd.readOnly))
-		return viewer.New(conn, viewer.Options{VM: vm, ReadOnly: cmd.readOnly, Local: true, LogFPS: cmd.logFPS, Log: os.Stderr, Changed: changed})
+	return window.Run(ctx, viewer.Title(vm.Name, ""), window.Icon(vm), func(changed func()) *viewer.Viewer {
+		fmt.Fprintln(os.Stderr, viewer.Hint(vm.Name, "", cmd.readOnly))
+		return viewer.New(conn, viewer.Options{VM: vm.Name, ReadOnly: cmd.readOnly, Local: true, LogFPS: cmd.logFPS, Log: os.Stderr, Changed: changed})
 	})
 }
 
-// viewable returns the name of the VM ref, which need not run yet, and refuses
-// a Linux VM.
-func viewable(ctx context.Context, c caller, ref string) (string, error) {
+// viewable returns the VM ref, which need not run yet, and refuses a Linux VM.
+func viewable(ctx context.Context, c caller, ref string) (api.VMInfo, error) {
 	var vm api.VMInfo
 	if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: ref}, &vm); err != nil {
-		return "", err
+		return vm, err
 	}
 	if vm.OS != api.Windows {
-		return "", fmt.Errorf("VM %s runs Linux and has no screen: see its console with glov vm console %s", vm.Name, vm.Name)
+		return vm, fmt.Errorf("VM %s runs Linux and has no screen: see its console with glov vm console %s", vm.Name, vm.Name)
 	}
-	return vm.Name, nil
+	return vm, nil
 }
