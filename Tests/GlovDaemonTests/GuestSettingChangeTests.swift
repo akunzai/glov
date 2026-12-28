@@ -55,6 +55,8 @@ import Testing
             new: edit(isolated) { $0.egress?.subscriptions = ["claude"]; $0.egress?.secrets = ["v.claude.token"] },
             requests: [.harnessSignIn, .secretValues],
             expected: .init(settings: [.tmpfsSecrets, .harnessMode, .gitSignIns])),
+        Case(name: "host pointer on", old: base, new: edit(base) { $0.hostPointer = true }, expected: .init(settings: [.hostPointer])),
+        Case(name: "host pointer again", old: base, new: base, requests: [.hostPointerAgain], expected: .init(settings: [.hostPointer])),
         Case(
             name: "DNS servers set", old: base, new: edit(base) { $0.dns = ["1.1.1.1"] }, requests: [.dnsAgain],
             expected: .init(settings: [.dns], clear: [.dnsReset])),

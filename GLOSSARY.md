@@ -16,8 +16,11 @@ A VM's virtual display device, ramfb or virtio-gpu: set per VM, it takes effect 
 
 **Guest setting**:
 A state the host wants a guest to hold, which the Guest Service applies in the guest: tmpfs secrets, harness mode,
-git sign-ins, trust, the egress proxy of Windows, DNS, SSH, the Windows system partition's size, a password that never expires. Applied at every
-Guest Service session and whenever a change affects it.
+git sign-ins, trust, the egress proxy of Windows, DNS, SSH, the Windows system partition's size, a password that never expires,
+the host pointer. Applied at every Guest Service session and whenever a change affects it.
+
+**Host pointer**:
+The Mac's own pointer in `glov view` in the shape a Windows guest asks for, instead of one the guest draws into its screen.
 
 **Guest Service**:
 The resident glov service inside a guest that carries out requests from the host.

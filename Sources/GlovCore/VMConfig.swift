@@ -202,6 +202,10 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var install: Install?
     /// QEMU: the display device; nil is ramfb, for VMs made before virtio-gpu.
     public var display: Display?
+    /// QEMU on virtio-gpu: Windows hands its pointer to the display device instead of drawing it into the screen, so
+    /// `glov view` can show the Mac's own in its shape. Needs a QEMU that `sendsPointerImage`; elsewhere glovd turns it
+    /// off in the guest. Nil leaves the guest as it is, for VMs made before this.
+    public var hostPointer: Bool?
     /// Host folders shared with the guest (`Share`); none unless added.
     public var shares: [Share]
     /// VZ: no network device; the guest gets out only through the egress proxy (docs/guest-protocol.md).
@@ -262,7 +266,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         macAddress: String? = nil, install: Install? = nil, shares: [Share] = [], isolated: Bool = false, egress: Egress? = nil,
         harnesses: [String]? = nil, balloon: Bool = false, balloonAuto: Bool = false, balloonTarget: UInt64? = nil,
         project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil, display: Display? = nil,
-        peers: [Peer]? = nil
+        peers: [Peer]? = nil, hostPointer: Bool? = nil
     ) {
         self.name = name
         self.directory = directory
@@ -295,6 +299,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         self.dns = dns
         self.display = display
         self.peers = peers
+        self.hostPointer = hostPointer
     }
 
     /// Keys added after the first release are optional, so older `vm.json` files still load.
@@ -325,7 +330,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
             diskSerial: try c.decodeIfPresent(String.self, forKey: .diskSerial),
             dns: try c.decodeIfPresent([String].self, forKey: .dns),
             display: try c.decodeIfPresent(Display.self, forKey: .display),
-            peers: try c.decodeIfPresent([Peer].self, forKey: .peers))
+            peers: try c.decodeIfPresent([Peer].self, forKey: .peers),
+            hostPointer: try c.decodeIfPresent(Bool.self, forKey: .hostPointer))
     }
 
     /// Canonical numeric IPv4 or IPv6 address (brackets stripped), or nil for anything else.
@@ -539,8 +545,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
                 + (d.bootIndex.map { ",bootindex=\($0)" } ?? "")]
         }
         // cocoa would make QEMU a GUI app, and App Nap throttles it. There is deliberately no option for it.
-        // A guest on virtio-gpu alone gets the D-Bus display, peer to peer (no bus): glovd connects to it only to tell
-        // the guest a window's size (`VirtualMachine.offerDisplaySize`). It draws nothing for anyone else.
+        // A guest on virtio-gpu alone gets the D-Bus display, peer to peer (no bus): glovd connects to it to tell the
+        // guest a window's size (`VirtualMachine.offerDisplaySize`) and to follow its pointer (`PointerFeed`). It draws nothing for anyone else.
         a += [
             "-display", displayDevices == [.virtioGPU] ? "dbus,p2p=yes" : "none",
             "-qmp", "unix:\(e(qmpSocketPath)),server,wait=off",

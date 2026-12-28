@@ -75,6 +75,8 @@ public enum Method {
     public static let vmSSH = "vm.ssh"
     /// Takes `Params.Display`, returns `Results.Display`.
     public static let vmDisplay = "vm.display"
+    /// Takes `Params.HostPointer`, returns `Results.HostPointer`.
+    public static let vmHostPointer = "vm.hostPointer"
     public static let vmStart = "vm.start"
     public static let vmStop = "vm.stop"
     public static let vmReboot = "vm.reboot"
@@ -306,6 +308,13 @@ public enum Params {
         public var vm: String
         public var display: String
         public init(vm: String, display: String) { self.vm = vm; self.display = display }
+    }
+
+    /// `vm.hostPointer`: whether a Windows guest leaves its pointer to the host (`VMConfig.hostPointer`).
+    public struct HostPointer: Codable, Sendable {
+        public var vm: String
+        public var on: Bool
+        public init(vm: String, on: Bool) { self.vm = vm; self.on = on }
     }
 
     /// `screen.fit`: the size, in pixels, the viewer would like the guest's screen to be.
@@ -890,6 +899,18 @@ public enum Results {
         /// The VM runs with another display device until it is stopped and started.
         public var restartRequired: Bool
         public init(vm: String, display: String, restartRequired: Bool) { self.vm = vm; self.display = display; self.restartRequired = restartRequired }
+    }
+
+    public struct HostPointer: Codable, Sendable, Equatable {
+        public var vm: String
+        public var on: Bool
+        /// False when it waits for the next Guest Service session.
+        public var applied: Bool
+        /// The VM runs on a QEMU or a display that cannot do it, until it is stopped and started.
+        public var restartRequired: Bool
+        public init(vm: String, on: Bool, applied: Bool, restartRequired: Bool) {
+            self.vm = vm; self.on = on; self.applied = applied; self.restartRequired = restartRequired
+        }
     }
 
     /// The mode the guest switched to: the size asked for when its driver has it, else the largest that fits.

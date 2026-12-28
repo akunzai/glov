@@ -85,6 +85,8 @@ public actor GuestReconciler {
         public var dns: (@Sendable () async -> [String]?)?
         /// Windows: whether programs are to go out through the egress proxy; nil when vm.json cannot be read.
         public var egressProxy: (@Sendable () async -> Bool?)?
+        /// Windows: whether its pointer is to be the host's to show (`VMConfig.hostPointer`); nil leaves it as it is.
+        public var hostPointer: (@Sendable () async -> Bool?)?
         public var allowWindowsSetup: @Sendable () async -> Bool
 
         public init(
@@ -311,6 +313,7 @@ public actor GuestReconciler {
         case .dns: await applyDNS()
         case .ssh: await applySSH()
         case .passwordNeverExpires: await applyPasswordNeverExpires()
+        case .hostPointer: await applyHostPointer()
         }
     }
 
@@ -446,6 +449,14 @@ public actor GuestReconciler {
                 r.tail.contains("expired")
                     ? "the glov account's password had expired, so Windows could not sign in by itself; it no longer expires, and signing in works again from the next start"
                     : "the glov account's password no longer expires")
+        }
+    }
+
+    private func applyHostPointer() async -> String? {
+        guard let on = await desired.hostPointer?() else { return nil }
+        return await attempt("turn the host pointer \(on ? "on" : "off")") {
+            let r = try await powershell("set the display driver's HWCursor", VMDisplay.hostPointerScript(on: on), timeout: 60)
+            if r.tail.contains("changed") { log("Windows \(on ? "leaves its pointer to the host" : "draws its pointer itself")") }
         }
     }
 
