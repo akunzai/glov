@@ -270,6 +270,20 @@ import Testing
         }
     }
 
+    @Test func theGuestsTextIsShownPlain() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        try Data("c\n".utf8).write(to: URL(fileURLWithPath: f.guest + "/c.txt"))
+        try await Fixture.git(["-C", f.guest, "add", "c.txt"])
+        try await Fixture.git(["-C", f.guest, "-c", "user.name=a\u{1b}[2Jgent", "-c", "user.email=a@t.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "ok\u{1b}[1A\u{202e}\rdone"])
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(f.log.text.contains("ok[1Adone (a[2Jgent)"))
+        #expect(!f.log.text.unicodeScalars.contains { "\u{1b}\r\u{202e}".unicodeScalars.contains($0) }, "\(f.log.text.debugDescription)")
+        #expect("\(ProjectRepo.Failure("a\u{1b}[2J\tb\nc"))" == "a[2J\tb\nc")
+    }
+
     @Test func aReviewLandsOnlyTheCommitReviewed() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }
