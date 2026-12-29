@@ -472,3 +472,58 @@ func TestNoShareReachesAVMsStorage(t *testing.T) {
 		t.Errorf("share.list = %+v, %v", list, err)
 	}
 }
+
+// Where the disks of a VM with an unreadable vm.json are is not known, so no
+// share can be told to stay clear of them.
+func TestAnUnreadableVMRefusesEveryShare(t *testing.T) {
+	_, f, call := stored(t)
+	r, err := f.st.Load(testOwner, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Shares = []share.Share{
+		{Name: "copy", HostPath: `C:\src`, Mode: share.RW},
+		{Name: "live", HostPath: `C:\live`, Mode: share.Live},
+	}
+	if err := f.st.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(f.st.Dir("broken"), "vm.json")
+	if err := os.Mkdir(filepath.Dir(broken), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refusals := func() []string {
+		t.Helper()
+		var list []api.ShareInfo
+		if err := call(api.MethodShareList, api.VMParams{VM: "dev"}, &list); err != nil || len(list) != 2 {
+			t.Fatalf("share.list = %+v, %v", list, err)
+		}
+		return []string{list[0].Refused, list[1].Refused}
+	}
+	for _, msg := range refusals() {
+		if !strings.Contains(msg, "VM broken") {
+			t.Fatalf("share.list refuses with %q, want the VM named", msg)
+		}
+	}
+	for method, p := range map[string]any{
+		api.MethodShareSyncBegin: api.ShareSyncBeginParams{VM: "dev", Name: "copy"},
+		api.MethodShareLiveBegin: api.ShareParams{VM: "dev", Name: "live"},
+	} {
+		if err := call(method, p, nil); err == nil || !strings.Contains(err.Error(), "VM broken") {
+			t.Errorf("%s = %v, want a refusal that names the VM", method, err)
+		}
+	}
+
+	if err := os.RemoveAll(filepath.Dir(broken)); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusals(); got[0] != "" || got[1] != "" {
+		t.Errorf("still refused once every VM can be read: %q", got)
+	}
+}

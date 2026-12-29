@@ -341,11 +341,13 @@ func (d *Daemon) storages(recs []store.Record) []share.Protected {
 }
 
 // exposes refuses a share that holds or lies in a VM's disk folder: one that
-// was fine when it was added may do so since a drive letter changed.
+// was fine when it was added may do so since a drive letter changed. A VM
+// whose record cannot be read refuses every share, as in shareAdd: where its
+// disks are is not known.
 func (d *Daemon) exposes(s share.Share) error {
-	recs, err := d.Store.Records()
+	recs, err := d.Store.AllRecords()
 	if err != nil {
-		return err
+		return fmt.Errorf("share %s is refused until every VM's vm.json can be read: %w", s.Name, err)
 	}
 	for _, p := range d.storages(recs) {
 		if share.Within(p.Path, s.HostPath) || share.Within(s.HostPath, p.Path) {

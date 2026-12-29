@@ -179,7 +179,8 @@ base image from the cache there. It is chosen when the VM is created; without it
   links, or whose disks are not as glov left them is refused with the reason.
 - `glov vm delete` removes the VM's disks and `<DIR>\<vm>`, or keeps that folder if it holds other files. If the drive is lost for good, stop `glovd` and delete the VM's folder
   `vms\<vm>` in the glov home by hand.
-- No share may hold a VM's folder in `<DIR>`, or lie inside one.
+- No share may hold a VM's folder in `<DIR>`, or lie inside one. While a VM's `vm.json` cannot be read, glov does not
+  know where its disks are, so no VM's shares sync, stay live or mount; the error names that VM.
 - It needs the glov-broker of 0.11.0 or later: run `glov host install-broker` in an elevated shell. VMs without
   `--storage` do not need that.
 
