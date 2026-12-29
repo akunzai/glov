@@ -136,6 +136,9 @@ func (d *Daemon) serveMount(owner, vm string, c net.Conn) error {
 	if err != nil || !s.Mount {
 		return fmt.Errorf("the guest asked for %s, which is no mounted share of its VM", name)
 	}
+	if err := d.exposes(s); err != nil {
+		return err
+	}
 	slog.Info("mounted share connected", "vm", vm, "share", name)
 	return d.ServeMount(c, s, uid)
 }

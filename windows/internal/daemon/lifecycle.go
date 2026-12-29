@@ -37,6 +37,9 @@ type Runner interface {
 	Release(spec vmrun.Spec) error
 	// CheckWindows fails if glov-broker is too old to make Windows VMs.
 	CheckWindows(ctx context.Context) error
+	// CheckStorage fails if glov-broker is too old for disks outside the
+	// data directory.
+	CheckStorage(ctx context.Context) error
 	ExecStart(ctx context.Context, id string, p vmrun.ExecParams) (string, error)
 	ExecRead(id, job string, cursor, max int) (vmrun.Read, error)
 	ExecKill(ctx context.Context, id, job string) error
@@ -63,10 +66,13 @@ func (d *Daemon) lock(name string) (unlock func()) {
 
 // spec is what starting r's VM takes.
 func (d *Daemon) spec(r store.Record) vmrun.Spec {
-	dir := d.Store.Dir(r.Name)
-	s := vmrun.Spec{ID: r.ID, Name: r.Name, OS: r.OS, Dir: dir, Disk: filepath.Join(dir, DiskFile),
+	dir := d.diskDir(r)
+	s := vmrun.Spec{ID: r.ID, Name: r.Name, OS: r.OS, Dir: d.Store.Dir(r.Name), Disk: filepath.Join(dir, DiskFile), Storage: storageRoot(r),
 		BaseDisk: r.BaseDisk, CPUs: r.CPUs, MemoryMiB: r.MemoryMiB, SecureBoot: api.SecureBoot(r.Distro)}
-	s.OnStopped = func() { d.displays.Forget(r.ID) }
+	s.OnStopped = func() {
+		d.displays.Forget(r.ID)
+		d.endStorageWatch(r.ID)
+	}
 	owner, name := r.Owner, r.Name
 	s.OnReady = func() { d.liveReady(name) }
 	s.OnNotify = func(method string, params jsontext.Value) { d.guestNotify(name, method, params) }
@@ -109,6 +115,9 @@ func (d *Daemon) Adopt() {
 		}
 		if r.ID != "" {
 			d.VMs.Adopt(d.spec(r))
+			if d.VMs.Running(r.ID) {
+				d.watchStorage(r)
+			}
 		}
 	}
 }
@@ -122,7 +131,14 @@ func (d *Daemon) info(r store.Record) api.VMInfo {
 			state = api.StateInstallFailed
 		}
 	}
-	return api.VMInfo{Name: r.Name, State: state, OS: r.OS, InstallFailure: failure, Engine: "hcs", Isolated: r.Isolated, Harnesses: r.Harnesses, Template: r.Template != nil, Disk: r.Disk, Project: r.Project, GuestService: gs}
+	storage := ""
+	if r.Storage != nil {
+		var ok bool
+		if storage, ok = d.storagePath(r); !ok {
+			state = api.StateStorageUnavailable
+		}
+	}
+	return api.VMInfo{Name: r.Name, Storage: storage, State: state, OS: r.OS, InstallFailure: failure, Engine: "hcs", Isolated: r.Isolated, Harnesses: r.Harnesses, Template: r.Template != nil, Disk: r.Disk, Project: r.Project, GuestService: gs}
 }
 
 // load resolves ref to one of caller's VMs and reads its record.
@@ -182,10 +198,26 @@ func (d *Daemon) start(caller, ref string) (api.VMInfo, error) {
 	if d.VMs.Running(r.ID) {
 		return api.VMInfo{}, fmt.Errorf("VM %s is already running", r.Name)
 	}
-	if err := d.VMs.Start(d.spec(r)); err != nil {
+	if err := d.startVM(r, d.spec(r)); err != nil {
 		return api.VMInfo{}, err
 	}
 	return d.info(r), nil
+}
+
+// startVM starts r's VM as spec says, and watches over its storage.
+func (d *Daemon) startVM(r store.Record, spec vmrun.Spec) error {
+	release, err := d.holdStorage(r)
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = d.VMs.Start(spec)
+	// Even one that failed may have found the VM running, as after glovd
+	// restarted.
+	if d.VMs.Running(r.ID) {
+		d.watchStorage(r)
+	}
+	return err
 }
 
 // stop stops the VM. A forced stop does not take the VM's lock: it changes
@@ -234,7 +266,7 @@ func (d *Daemon) reboot(ctx context.Context, caller string, p api.RebootParams) 
 	}
 	err = d.VMs.Stop(ctx, r.ID, false)
 	if err == nil || errors.Is(err, vmrun.ErrNotRunning) {
-		err = d.VMs.Start(d.spec(r))
+		err = d.startVM(r, d.spec(r))
 	}
 	unlock()
 	if err != nil {

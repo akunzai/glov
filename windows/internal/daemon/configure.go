@@ -41,6 +41,11 @@ func (d *Daemon) configure(caller string, p api.ConfigureParams) (api.VMInfo, er
 	if d.VMs.Running(r.ID) {
 		return api.VMInfo{}, fmt.Errorf("VM %s is running: glov vm stop %s first", r.Name, r.Name)
 	}
+	releaseStorage, err := d.holdStorage(r)
+	if err != nil {
+		return api.VMInfo{}, err
+	}
+	defer releaseStorage()
 	if r.OS == api.Windows && p.CPUs != 0 && p.CPUs < api.MinWindowsCPUs {
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "a Windows VM needs at least %d cpus", api.MinWindowsCPUs)
 	}
@@ -51,7 +56,7 @@ func (d *Daemon) configure(caller string, p api.ConfigureParams) (api.VMInfo, er
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "the disk of VM %s is %d GiB and cannot shrink", r.Name, r.DiskGiB)
 	}
 	if p.DiskGiB > r.DiskGiB {
-		if err := d.ResizeDisk(filepath.Join(d.Store.Dir(r.Name), DiskFile), uint64(p.DiskGiB)<<30); err != nil {
+		if err := d.ResizeDisk(filepath.Join(d.diskDir(r), DiskFile), uint64(p.DiskGiB)<<30); err != nil {
 			return api.VMInfo{}, fmt.Errorf("grow the disk: %w", err)
 		}
 		r.DiskGiB = p.DiskGiB
@@ -112,6 +117,9 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 	if err != nil {
 		return api.VMDeleted{}, err
 	}
+	if err := d.deletable(r); err != nil {
+		return api.VMDeleted{}, err
+	}
 	if r.ID != "" && d.VMs.Running(r.ID) {
 		if !p.Force {
 			return api.VMDeleted{}, fmt.Errorf("VM %s is running: glov vm stop %s first, or pass --force", r.Name, r.Name)
@@ -119,6 +127,11 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 		if err := d.VMs.Stop(ctx, r.ID, true); err != nil && !errors.Is(err, vmrun.ErrNotRunning) {
 			return api.VMDeleted{}, err
 		}
+	}
+	// Before the record, which a delete that failed is tried again by.
+	left, err := d.removeStorage(r)
+	if err != nil {
+		return api.VMDeleted{}, err
 	}
 	if r.ID != "" {
 		// The base image is shared and stays; drop the deleted VM's grant.
@@ -130,7 +143,7 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 		return api.VMDeleted{}, err
 	}
 	d.dropPeersOf(r)
-	var res api.VMDeleted
+	res := api.VMDeleted{LeftStorage: left}
 	res.RemovedTokens, res.LeftTokens = d.dropTokensOf(r)
 	slog.Info("VM deleted", "vm", r.Name)
 	return res, nil

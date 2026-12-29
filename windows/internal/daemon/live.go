@@ -32,6 +32,9 @@ func (d *Daemon) liveBegin(conn *syncConn, notify func(string, any) error, calle
 	if s.Mode != share.Live {
 		return api.ShareSyncBegun{}, fmt.Errorf("share %s of VM %s is not live (mode %s): glov share sync %s %s copies it into the guest", s.Name, r.Name, s.Mode, r.Name, s.Name)
 	}
+	if err := d.exposes(s); err != nil {
+		return api.ShareSyncBegun{}, err
+	}
 	if !d.VMs.Running(r.ID) {
 		return api.ShareSyncBegun{}, fmt.Errorf("VM %s is not running: glov vm start %s", r.Name, r.Name)
 	}

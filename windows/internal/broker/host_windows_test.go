@@ -70,9 +70,14 @@ func TestOpenDiskAcceptsTheCallersDiskAndPinsItsFolder(t *testing.T) {
 	os.WriteFile(disk, []byte("x"), 0o600)
 	ownBy(t, me, root, filepath.Dir(disk), disk)
 	c := selfPipe(t)
-	release, err := openDisk(c, me, root, disk, diskExts)
+	real, release, err := openDisk(c, me, root, disk, diskExts)
 	if err != nil {
 		t.Fatalf("openDisk: %v", err)
+	}
+	if fi, err := os.Stat(disk); err != nil {
+		t.Error(err)
+	} else if got, err := os.Stat(real); err != nil || !winsec.IsVolumePath(real) || !os.SameFile(fi, got) {
+		t.Errorf("real path = %q (%v), want the disk on its volume's GUID", real, err)
 	}
 	if err := os.Rename(filepath.Join(root, "dev"), filepath.Join(root, "moved")); err == nil {
 		t.Error("renamed a pinned folder")
@@ -81,7 +86,7 @@ func TestOpenDiskAcceptsTheCallersDiskAndPinsItsFolder(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "dev"), filepath.Join(root, "moved")); err != nil {
 		t.Errorf("rename after release: %v", err)
 	}
-	if _, err := openDisk(c, "S-1-5-21-1-2-3-4", root, filepath.Join(root, "moved", "disk.vhdx"), diskExts); err == nil {
+	if _, _, err := openDisk(c, "S-1-5-21-1-2-3-4", root, filepath.Join(root, "moved", "disk.vhdx"), diskExts); err == nil {
 		t.Error("accepted a disk owned by someone else")
 	}
 }
@@ -100,7 +105,64 @@ func TestOpenDiskRefusesAJunction(t *testing.T) {
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(root, "dev"), target).CombinedOutput(); err != nil {
 		t.Skipf("mklink /J: %v %s", err, out)
 	}
-	if _, err := openDisk(selfPipe(t), me, root, filepath.Join(root, "dev", "disk.vhdx"), diskExts); err == nil || !strings.Contains(err.Error(), "junction") {
+	if _, _, err := openDisk(selfPipe(t), me, root, filepath.Join(root, "dev", "disk.vhdx"), diskExts); err == nil || !strings.Contains(err.Error(), "junction") {
 		t.Fatalf("openDisk through a junction = %v", err)
+	}
+}
+
+func TestOpenStorageDisk(t *testing.T) {
+	me, err := winsec.CurrentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	disk := filepath.Join(base, "store", "dev", "disk.vhdx")
+	outside := filepath.Join(base, "outside.vhdx")
+	os.MkdirAll(filepath.Dir(disk), 0o700)
+	os.WriteFile(disk, []byte("x"), 0o600)
+	os.WriteFile(outside, []byte("x"), 0o600)
+	ownBy(t, me, disk, outside)
+	byVolume := func(path string, file bool) string {
+		t.Helper()
+		pins, err := winsec.PinPath(path, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pins.Close()
+		p, err := pins.VolumePath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	store, c := byVolume(filepath.Join(base, "store"), false), selfPipe(t)
+	real, release, err := openStorageDisk(c, me, store, store+`\dev\disk.vhdx`, diskExts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real != byVolume(disk, true) {
+		t.Errorf("real path = %q", real)
+	}
+	if err := os.Rename(filepath.Join(base, "store"), filepath.Join(base, "moved")); err == nil {
+		t.Error("renamed a pinned folder")
+	}
+	if err := os.Rename(disk, disk+"2"); err == nil {
+		t.Error("renamed a pinned disk")
+	}
+	release()
+	for name, p := range map[string][2]string{
+		"a drive letter":       {filepath.Join(base, "store"), disk},
+		"a disk elsewhere":     {store, byVolume(outside, true)},
+		"a way out":            {store, store + `\..\outside.vhdx`},
+		"a stream":             {store, store + `\dev\disk.vhdx:x.vhdx`},
+		"no disk":              {store, store + `\dev\none.vhdx`},
+		"another kind of file": {store, store + `\dev\vm.json`},
+	} {
+		if _, _, err := openStorageDisk(c, me, p[0], p[1], diskExts); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, _, err := openStorageDisk(c, "S-1-5-21-1-2-3-4", store, store+`\dev\disk.vhdx`, diskExts); err == nil {
+		t.Error("accepted a disk owned by someone else")
 	}
 }

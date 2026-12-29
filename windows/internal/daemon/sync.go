@@ -88,6 +88,9 @@ func (d *Daemon) syncBegin(conn *syncConn, caller string, p api.ShareSyncBeginPa
 		// A one-way mirror would delete what only the guest has.
 		return api.ShareSyncBegun{}, fmt.Errorf("share %s of VM %s is live: its glov share agent keeps it in step, and glov share sync %s %s asks it for a full round", s.Name, r.Name, r.Name, s.Name)
 	}
+	if err := d.exposes(s); err != nil {
+		return api.ShareSyncBegun{}, err
+	}
 	if !d.VMs.Running(r.ID) {
 		return api.ShareSyncBegun{}, fmt.Errorf("VM %s is not running: glov vm start %s", r.Name, r.Name)
 	}

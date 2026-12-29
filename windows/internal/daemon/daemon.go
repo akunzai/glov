@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"uuid"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -66,6 +67,12 @@ type Daemon struct {
 	GuestBinary func(os string) ([]byte, error)
 	// Windows is what creating a Windows VM takes.
 	Windows WindowsSetup
+	// Storage keeps VMs' disks outside the data directory; nil refuses it.
+	Storage Storage
+	// storageWatches are the *storageWatch of running VMs, by ID;
+	// storagePoll is shortened by tests.
+	storageWatches sync.Map
+	storagePoll    time.Duration
 	// HostMemory measures the host for vm.stats.
 	HostMemory func() (api.HostMemory, error)
 
@@ -453,6 +460,10 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	if err := d.nameFree(p.VM); err != nil {
 		return store.Record{}, err
 	}
+	st, err := d.newStorage(ctx, p, progress)
+	if err != nil {
+		return store.Record{}, err
+	}
 	img, err := d.Prepare(ctx, p.Distro, progress)
 	if err != nil {
 		return store.Record{}, err
@@ -467,7 +478,7 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	rec := store.Record{
 		Name: p.VM, ID: id, Owner: caller, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB, DiskGiB: p.DiskGiB,
 		Distro: p.Distro, Release: img.Release, BaseDisk: img.BaseDisk, Isolated: p.Isolated,
-		Project: p.Project,
+		Project: p.Project, Storage: st,
 	}
 	if p.Isolated {
 		rec.Egress = &store.Egress{Allow: []string{}, Open: p.Open}
@@ -499,31 +510,48 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 		return store.Record{}, d.notCreated(rec, err)
 	}
 	dir := d.Store.Dir(p.VM)
-	disk := filepath.Join(dir, DiskFile)
+	release, undoStorage, err := d.createStorage(rec)
+	disk := filepath.Join(d.diskDir(rec), DiskFile)
 	// undo removes a VM that never provisioned, and what it was granted.
-	undo := func() {
+	undo := func(why error) error {
+		release()
+		if left := undoStorage(); left != nil {
+			why = fmt.Errorf("%w; %w", why, left)
+		}
 		if err := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: p.VM, BaseDisk: img.BaseDisk}); err != nil {
 			slog.Warn("releasing a VM that was not created", "vm", p.VM, "err", err)
 		}
 		d.Store.Remove(p.VM)
+		return why
 	}
+	if err != nil {
+		return store.Record{}, undo(err)
+	}
+	defer release()
 	if err := d.NewDisk(disk, img.BaseDisk, uint64(p.DiskGiB)<<30); err != nil {
-		undo()
-		return store.Record{}, err
+		return store.Record{}, undo(err)
 	}
 	// A VM that never provisioned has no Guest Service and cannot be
 	// repaired from the host: undo it, and the user creates it again.
-	err = d.Provision(ctx, provision.VM{
+	pctx, stopWatch, err := d.whileStored(ctx, rec)
+	if err != nil {
+		return store.Record{}, undo(err)
+	}
+	defer stopWatch()
+	err = d.Provision(pctx, provision.VM{
 		ID: rec.ID, Name: p.VM, Distro: p.Distro, Dir: dir, Disk: disk, BaseDisk: img.BaseDisk, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
-		Isolated: p.Isolated, Harnesses: harnesses, EgressCA: ca,
+		Isolated: p.Isolated, Harnesses: harnesses, EgressCA: ca, Storage: storageRoot(rec),
 	}, func(step string) { progress("provisioning: " + step) })
+	if err != nil && context.Cause(pctx) == errStorageLost {
+		err = errStorageLost
+	}
+	stopWatch()
 	if err == nil {
 		rec.Provisioned = true
 		err = d.Store.Save(rec)
 	}
 	if err != nil {
-		undo()
-		return store.Record{}, err
+		return store.Record{}, undo(err)
 	}
 	slog.Info("VM created", "vm", p.VM, "isolated", p.Isolated, "harnesses", rec.Harnesses, "distro", p.Distro, "release", img.Release, "cpus", p.CPUs, "memoryMiB", p.MemoryMiB, "diskGiB", p.DiskGiB)
 	return rec, nil

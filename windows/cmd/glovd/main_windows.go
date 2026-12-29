@@ -31,6 +31,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/service"
+	"github.com/akunzai/glov/windows/internal/storage"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/unattend"
 	"github.com/akunzai/glov/windows/internal/vhdx"
@@ -105,6 +106,7 @@ func main() {
 			TimeZone: unattend.TimeZone,
 		},
 		HostMemory: vmrun.HostMemory,
+		Storage:    storage.Host{},
 		Secrets:    &secret.Store{Dir: filepath.Join(*data, "secrets"), Values: &secret.Files{Dir: filepath.Join(*data, "secrets")}},
 		CADir:      filepath.Join(*data, egress.CADir),
 	}

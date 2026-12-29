@@ -86,7 +86,7 @@ func Run(ctx context.Context, b Broker, vm VM, guest []byte, report func(string)
 	}()
 
 	if err := b.Create(ctx, broker.CreateParams{ID: vm.ID, CPUs: vm.CPUs, MemoryMiB: vm.MemoryMiB,
-		Disk: vm.Disk, Seed: seedPath, SecureBoot: api.SecureBoot(vm.Distro)}); err != nil {
+		Disk: vm.Disk, Storage: vm.Storage, Seed: seedPath, SecureBoot: api.SecureBoot(vm.Distro)}); err != nil {
 		return fmt.Errorf("create the VM: %w", err)
 	}
 	// Turned off on every way out; a VM that powered off is gone already.

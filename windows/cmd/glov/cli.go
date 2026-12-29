@@ -250,7 +250,8 @@ func parseLocal(args []string) (command, error) {
 				for name, to := range map[string]*string{"language": &cmd.create.Language, "edition": &cmd.create.Edition, "time-zone": &cmd.create.TimeZone} {
 					opts[name] = func(v string) error { *to = v; return nil }
 				}
-				synopsis = "<vm> [--distro " + strings.Join(api.Distros, "|") + "] [--harness <name>]... [--egress open|restricted] [--no-start] [--no-sessions] [--cpus N] [--memory SIZE] [--disk-size SIZE], or <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--no-start] [--cpus N] [--memory SIZE] [--disk-size SIZE]"
+				opts["storage"] = func(v string) error { cmd.create.Storage = v; return nil }
+				synopsis = "<vm> [--distro " + strings.Join(api.Distros, "|") + "] [--harness <name>]... [--egress open|restricted] [--no-start] [--no-sessions] [--cpus N] [--memory SIZE] [--disk-size SIZE] [--storage DIR], or <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--no-start] [--cpus N] [--memory SIZE] [--disk-size SIZE] [--storage DIR]"
 			}
 			pos, err := options(rest, opts)
 			if err != nil {

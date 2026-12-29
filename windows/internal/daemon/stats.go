@@ -61,7 +61,7 @@ func (d *Daemon) stats(ctx context.Context, caller string, p api.StatsParams) (a
 func (d *Daemon) vmStats(ctx context.Context, r store.Record) api.VMStats {
 	s := api.VMStats{Name: r.Name, CPUs: r.CPUs, Memory: uint64(r.MemoryMiB) << 20, DiskSize: uint64(r.DiskGiB) << 30}
 	var problems []string
-	if fi, err := os.Stat(filepath.Join(d.Store.Dir(r.Name), DiskFile)); err == nil {
+	if fi, err := os.Stat(filepath.Join(d.diskDir(r), DiskFile)); err == nil {
 		n := uint64(fi.Size())
 		s.DiskAllocated = &n
 	} else {

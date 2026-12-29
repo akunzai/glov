@@ -102,11 +102,14 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn) {
 		return
 	}
 	methods, end := s.Methods(Caller{SID: sid, Session: session,
-		OpenDisk: func(path string) (func(), error) {
+		OpenDisk: func(storage, path string) (string, func(), error) {
+			if storage != "" {
+				return openStorageDisk(c, sid, storage, path, diskExts)
+			}
 			return openDisk(c, sid, filepath.Join(home, "vms"), path, diskExts)
 		},
 		// Windows' install image lies in glovd's cache, where VMs share it.
-		OpenMedia: func(path string) (func(), error) { return openDisk(c, sid, home, path, mediaExts) },
+		OpenMedia: func(path string) (string, func(), error) { return openDisk(c, sid, home, path, mediaExts) },
 	})
 	defer end()
 	conn := proto.NewConn(c)
@@ -115,8 +118,8 @@ func (s *Server) serveConn(ctx context.Context, c net.Conn) {
 	}
 }
 
-// UserHome is user sid's glov home, whose vms folder their VM disks must lie
-// in: the GLOV_HOME user environment variable if set, or else glov under
+// UserHome is user sid's glov home, whose vms folder their VM disks lie in
+// unless vm.create names another storage folder: the GLOV_HOME user environment variable if set, or else glov under
 // their local application data folder.
 func UserHome(sid string) (string, error) {
 	if k, err := registry.OpenKey(registry.USERS, sid+`\Environment`, registry.QUERY_VALUE); err == nil {
@@ -149,84 +152,68 @@ var (
 )
 
 // openDisk checks, as the pipe client c (user sid), that path is a file
-// under root that sid owns, named one of exts. It opens every folder from the volume
-// root down and the file itself without following reparse points and
-// without FILE_SHARE_DELETE, refusing any reparse point, so none can be
-// renamed or replaced until release closes them.
-func openDisk(c net.Conn, sid, root, path string, exts []string) (release func(), err error) {
-	if err := diskPath(root, path, exts); err != nil {
-		return nil, err
-	}
-	var pins []windows.Handle
-	release = func() {
-		for _, h := range pins {
-			windows.CloseHandle(h)
-		}
-	}
-	err = winsec.AsPipeClient(c, func() error {
-		parts := strings.Split(path, `\`)
-		cur := parts[0] + `\`
-		for i := 1; i < len(parts); i++ {
-			cur = filepath.Join(cur, parts[i])
-			last := i == len(parts)-1
-			access := uint32(windows.READ_CONTROL | windows.FILE_LIST_DIRECTORY)
-			if last {
-				access = windows.READ_CONTROL | windows.FILE_READ_ATTRIBUTES
-			}
-			p, err := windows.UTF16PtrFromString(cur)
-			if err != nil {
-				return err
-			}
-			h, err := windows.CreateFile(p, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
-				windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-			if err != nil {
-				return fmt.Errorf("disk %s: open %s: %w", path, cur, err)
-			}
-			pins = append(pins, h)
-			var fi windows.ByHandleFileInformation
-			if err := windows.GetFileInformationByHandle(h, &fi); err != nil {
-				return err
-			}
-			if fi.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-				return fmt.Errorf("disk %s: %s is a link or junction", path, cur)
-			}
-			dir := fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-			if dir == last {
-				return fmt.Errorf("disk %s: %s is not a %s", path, cur, map[bool]string{true: "file", false: "folder"}[last])
-			}
-			if last {
-				if fi.NumberOfLinks != 1 {
-					return fmt.Errorf("disk %s: %d hard links", path, fi.NumberOfLinks)
-				}
-				sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-				if err != nil {
-					return err
-				}
-				owner, _, err := sd.Owner()
-				if err != nil {
-					return err
-				}
-				if owner.String() != sid {
-					return fmt.Errorf("disk %s: owned by %s, not you", path, owner)
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		release()
-		return nil, err
-	}
-	return release, nil
+// under root that sid owns, named one of exts, with no link on the way
+// (winsec.PinPath), and that nobody can rename or replace until release. real
+// is the path to hand to HCS, with the volume named by its GUID.
+func openDisk(c net.Conn, sid, root, path string, exts []string) (real string, release func(), err error) {
+	return openFile(c, sid, root, path, exts, nil)
 }
 
-// diskPath checks path's shape: a clean absolute path on a drive letter,
-// under root, with one of exts.
-func diskPath(root, path string, exts []string) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(filepath.VolumeName(path)) != 2 {
-		return fmt.Errorf("disk %s: want a clean absolute path on a local drive", path)
+// openStorageDisk is openDisk for a disk kept outside the glov home, under
+// storage: a folder named by its volume's GUID, on NTFS, whose permissions
+// and owners the check relies on.
+func openStorageDisk(c net.Conn, sid, storage, path string, exts []string) (real string, release func(), err error) {
+	if !winsec.IsVolumePath(storage) {
+		return "", nil, fmt.Errorf("storage %s: want a path on a volume named by its GUID", storage)
 	}
-	if !strings.HasPrefix(strings.ToLower(path), strings.ToLower(root)+`\`) {
+	return openFile(c, sid, storage, path, exts, winsec.Pins.NTFS)
+}
+
+func openFile(c net.Conn, sid, root, path string, exts []string, check func(winsec.Pins) error) (real string, release func(), err error) {
+	if err := diskPath(root, path, exts); err != nil {
+		return "", nil, err
+	}
+	var pins winsec.Pins
+	err = winsec.AsPipeClient(c, func() (err error) {
+		if pins, err = winsec.PinPath(path, true); err != nil {
+			return err
+		}
+		var fi windows.ByHandleFileInformation
+		if err := windows.GetFileInformationByHandle(pins.Handle(), &fi); err != nil {
+			return err
+		}
+		if fi.NumberOfLinks != 1 {
+			return fmt.Errorf("%d hard links", fi.NumberOfLinks)
+		}
+		owner, err := pins.Owner()
+		if err != nil {
+			return err
+		}
+		if owner != sid {
+			return fmt.Errorf("owned by %s, not you", owner)
+		}
+		if check != nil {
+			if err := check(pins); err != nil {
+				return err
+			}
+		}
+		real, err = pins.VolumePath()
+		return err
+	})
+	if err != nil {
+		pins.Close()
+		return "", nil, fmt.Errorf("disk %s: %w", path, err)
+	}
+	return real, pins.Close, nil
+}
+
+// diskPath checks path's shape: a clean absolute path under root, with one
+// of exts. winsec.PinPath checks the rest of it.
+func diskPath(root, path string, exts []string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("disk %s: want a clean absolute path", path)
+	}
+	if !strings.HasPrefix(strings.ToLower(path), strings.ToLower(strings.TrimSuffix(root, `\`))+`\`) {
 		return fmt.Errorf("disk %s: not under %s", path, root)
 	}
 	if !slices.Contains(exts, strings.ToLower(filepath.Ext(path))) {

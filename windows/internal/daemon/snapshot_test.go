@@ -24,7 +24,7 @@ func TestSnapshots(t *testing.T) {
 		d.MergeDisk = func(child string) error {
 			r, _ := d.Store.Load(testOwner, "dev")
 			b, _ := os.ReadFile(child)
-			return os.WriteFile(d.snapshotDisk("dev", r.Head), b, 0o600)
+			return os.WriteFile(d.snapshotDisk(r, r.Head), b, 0o600)
 		}
 	})
 	me := testOwner

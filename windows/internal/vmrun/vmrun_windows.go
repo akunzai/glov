@@ -44,6 +44,8 @@ type Host interface {
 	Stats(ctx context.Context, id string) (broker.Stats, error)
 	// CheckWindows fails if the broker is too old to make Windows VMs.
 	CheckWindows(ctx context.Context) error
+	// CheckStorage fails if the broker is too old for Spec.Storage.
+	CheckStorage(ctx context.Context) error
 }
 
 // Manager tracks the VMs glovd runs.
@@ -110,6 +112,9 @@ func (m *Manager) NewID(ctx context.Context) (string, error) { return m.host.New
 // CheckWindows fails if glov-broker is too old to make Windows VMs.
 func (m *Manager) CheckWindows(ctx context.Context) error { return m.host.CheckWindows(ctx) }
 
+// CheckStorage fails if glov-broker is too old for Spec.Storage.
+func (m *Manager) CheckStorage(ctx context.Context) error { return m.host.CheckStorage(ctx) }
+
 type running struct {
 	spec    Spec
 	sys     system
@@ -157,7 +162,7 @@ func (m *Manager) Start(spec Spec) error {
 		}
 	}
 	closeConsole := func() {} // a Windows VM has no serial console
-	params := broker.CreateParams{ID: spec.ID, CPUs: spec.CPUs, MemoryMiB: spec.MemoryMiB, Disk: spec.Disk}
+	params := broker.CreateParams{ID: spec.ID, CPUs: spec.CPUs, MemoryMiB: spec.MemoryMiB, Disk: spec.Disk, Storage: spec.Storage}
 	if isWindows {
 		params.OS, params.Media, params.KeepRunning = broker.Windows, spec.Media, len(spec.Media) == 0
 	} else {

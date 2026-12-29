@@ -213,8 +213,10 @@ type VM struct {
 	Distro string
 	// Dir is the VM's directory; the seed disk is written there and
 	// removed afterwards.
-	Dir       string
-	Disk      string
+	Dir  string
+	Disk string
+	// Storage is broker.CreateParams.Storage, for a Disk outside Dir.
+	Storage   string
 	BaseDisk  string
 	CPUs      int
 	MemoryMiB int

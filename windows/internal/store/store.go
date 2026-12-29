@@ -78,6 +78,22 @@ type Record struct {
 	// Project is set on the VM of a project (glov claude): its work lives
 	// on its disk, so it is never frozen or reset.
 	Project *api.Project `json:"project,omitempty"`
+	// Storage is set when the VM's disk, template and snapshots are outside
+	// the data directory, in the folder Name of Storage (--storage).
+	Storage *Storage `json:"storage,omitempty"`
+}
+
+// Storage is a folder that holds VMs' disks.
+type Storage struct {
+	// Root is the folder with its volume named by GUID, which finds it
+	// whatever drive letter the volume has: \\?\Volume{...}\vms.
+	Root string `json:"root"`
+	// Path is the folder as it was named when the VM was created, such as
+	// E:\vms, for messages while the volume is missing.
+	Path string `json:"path"`
+	// Removing is set once glov vm delete starts on the disks: only then is
+	// a VM whose folder is gone from Root one to finish deleting.
+	Removing bool `json:"removing,omitempty"`
 }
 
 // Peer is a grant for another VM: its name and, so that a later VM of that

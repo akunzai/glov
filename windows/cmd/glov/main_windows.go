@@ -146,6 +146,11 @@ func run(cmd command) error {
 	defer c.Close()
 	switch cmd.name {
 	case "vm create":
+		if cmd.create.Storage != "" { // glovd has another working directory
+			if cmd.create.Storage, err = filepath.Abs(cmd.create.Storage); err != nil {
+				return err
+			}
+		}
 		var vm api.VMInfo
 		if err := call(ctx, c, api.MethodVMCreate, cmd.create, &vm); err != nil {
 			return err
@@ -268,6 +273,9 @@ func run(cmd command) error {
 			repo.forget(cmd.vm)
 		}
 		fmt.Println("deleted", cmd.vm)
+		if res.LeftStorage != "" {
+			fmt.Printf("kept %s: it holds files that are not the VM's\n", res.LeftStorage)
+		}
 		if len(res.RemovedTokens) > 0 {
 			fmt.Println("removed its subscription tokens:", strings.Join(res.RemovedTokens, ", "))
 		}

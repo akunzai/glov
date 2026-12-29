@@ -68,6 +68,10 @@ func (d *Daemon) newWindowsVM(ctx context.Context, caller string, p api.CreatePa
 	if err := d.VMs.CheckWindows(ctx); err != nil {
 		return store.Record{}, err
 	}
+	st, err := d.newStorage(ctx, p, report)
+	if err != nil {
+		return store.Record{}, err
+	}
 	media, err := d.Windows.Media(ctx, p.Language, p.Edition, report)
 	if err != nil {
 		return store.Record{}, err
@@ -76,7 +80,7 @@ func (d *Daemon) newWindowsVM(ctx context.Context, caller string, p api.CreatePa
 	if err != nil {
 		return store.Record{}, err
 	}
-	rec := store.Record{Name: p.VM, ID: id, Owner: caller, OS: api.Windows, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB, DiskGiB: p.DiskGiB, Install: &store.Install{Media: media.ISO}}
+	rec := store.Record{Name: p.VM, ID: id, Owner: caller, OS: api.Windows, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB, DiskGiB: p.DiskGiB, Storage: st, Install: &store.Install{Media: media.ISO}}
 	if err := d.bootInstaller(ctx, rec, media, unattend.Answers{Language: p.Language, Edition: p.Edition, TimeZone: zone}, report); err != nil {
 		return store.Record{}, err
 	}
@@ -137,9 +141,13 @@ func (d *Daemon) bootInstaller(ctx context.Context, rec store.Record, media winm
 	if err := d.Store.Create(rec); err != nil {
 		return d.notCreated(rec, err)
 	}
+	undoStorage := func() error { return nil }
 	defer func() {
 		if err == nil {
 			return
+		}
+		if left := undoStorage(); left != nil {
+			err = fmt.Errorf("%w; %w", err, left)
 		}
 		if rerr := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: rec.Name}); rerr != nil {
 			slog.Warn("releasing a VM that was not created", "vm", rec.Name, "err", rerr)
@@ -148,6 +156,11 @@ func (d *Daemon) bootInstaller(ctx context.Context, rec store.Record, media winm
 			slog.Warn("removing a VM that was not created", "vm", rec.Name, "err", rerr)
 		}
 	}()
+	release, undoStorage, err := d.createStorage(rec)
+	if err != nil {
+		return err
+	}
+	defer release()
 	report("creating the VM's disk and answer file")
 	spec := d.spec(rec)
 	if err := d.Windows.NewDisk(spec.Disk, uint64(rec.DiskGiB)<<30); err != nil {
@@ -158,7 +171,7 @@ func (d *Daemon) bootInstaller(ctx context.Context, rec store.Record, media winm
 		return fmt.Errorf("the unattended install's image: %w", err)
 	}
 	spec.Media = append(spec.Media, iso)
-	return d.VMs.Start(spec)
+	return d.startVM(rec, spec)
 }
 
 // unattendImage writes the image Windows Setup finds its answer file on, and
