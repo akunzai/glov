@@ -117,6 +117,9 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 	if err != nil {
 		return api.VMDeleted{}, err
 	}
+	if err := d.created(p.VM); err != nil {
+		return api.VMDeleted{}, err
+	}
 	if err := d.deletable(r); err != nil {
 		return api.VMDeleted{}, err
 	}

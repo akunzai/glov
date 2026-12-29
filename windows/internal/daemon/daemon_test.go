@@ -23,6 +23,7 @@ import (
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/rpc"
+	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
 )
 
@@ -317,6 +318,52 @@ func TestCreateWhoseDiskOrProvisioningFailsLeavesNoVM(t *testing.T) {
 				t.Fatalf("released %v, want dev", f.released)
 			}
 		})
+	}
+}
+
+// Nothing changes or deletes a VM while it is being created: the create would
+// save its own record over the change, or fill a folder that is gone.
+func TestAVMBeingCreatedIsLeftAlone(t *testing.T) {
+	cr := &creator{st: store.Store{Root: t.TempDir()}}
+	d := cr.daemon(testOwner)
+	d.ResizeDisk = func(string, uint64) error { return nil }
+	provisioning, finish := make(chan struct{}), make(chan struct{})
+	d.Provision = func(context.Context, provision.VM, func(string)) error {
+		close(provisioning)
+		<-finish
+		return nil
+	}
+	path, _ := serve(t, d)
+	call := func(method string, params any) error {
+		c, err := dial(t, path, testOwner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		return c.Call(t.Context(), method, params, nil)
+	}
+	created := make(chan error, 1)
+	go func() { created <- call(api.MethodVMCreate, api.CreateParams{VM: "dev", MemoryMiB: 2048}) }()
+	<-provisioning
+	for method, params := range map[string]any{
+		api.MethodVMDelete:    api.DeleteParams{VM: "dev", Force: true},
+		api.MethodVMConfigure: api.ConfigureParams{VM: "dev", MemoryMiB: 4096},
+		api.MethodVMStart:     api.VMParams{VM: "dev"},
+		api.MethodShareAdd:    api.ShareAddParams{VM: "dev", Share: share.Share{Name: "s", HostPath: `C:\src`}},
+	} {
+		if err := call(method, params); err == nil || !strings.Contains(err.Error(), "still being created") {
+			t.Errorf("%s during the create = %v", method, err)
+		}
+	}
+	close(finish)
+	if err := <-created; err != nil {
+		t.Fatalf("vm.create = %v", err)
+	}
+	if err := call(api.MethodVMConfigure, api.ConfigureParams{VM: "dev", MemoryMiB: 4096}); err != nil {
+		t.Errorf("vm.configure after the create = %v", err)
+	}
+	if err := call(api.MethodVMDelete, api.DeleteParams{VM: "dev"}); err != nil {
+		t.Errorf("vm.delete after the create = %v", err)
 	}
 }
 

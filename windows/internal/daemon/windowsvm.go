@@ -135,32 +135,18 @@ func windowsDefaults(p *api.CreateParams) error {
 }
 
 // bootInstaller makes rec's VM and boots Windows Setup on it, or leaves no
-// VM. It holds the VM's lock: until it returns, the VM cannot be deleted.
+// VM.
 func (d *Daemon) bootInstaller(ctx context.Context, rec store.Record, media winmedia.Media, answers unattend.Answers, report func(string)) (err error) {
-	defer d.lock(rec.Name)()
-	if err := d.Store.Create(rec); err != nil {
-		return d.notCreated(rec, err)
-	}
-	undoStorage := func() error { return nil }
-	defer func() {
-		if err == nil {
-			return
-		}
-		if left := undoStorage(); left != nil {
-			err = fmt.Errorf("%w; %w", err, left)
-		}
-		if rerr := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: rec.Name}); rerr != nil {
-			slog.Warn("releasing a VM that was not created", "vm", rec.Name, "err", rerr)
-		}
-		if rerr := removeDir(d.Store, rec.Name); rerr != nil {
-			slog.Warn("removing a VM that was not created", "vm", rec.Name, "err", rerr)
-		}
-	}()
-	release, undoStorage, err := d.createStorage(rec)
+	c, err := d.beginCreate(rec)
 	if err != nil {
 		return err
 	}
-	defer release()
+	defer c.end()
+	defer func() {
+		if err != nil {
+			err = c.undo(err)
+		}
+	}()
 	report("creating the VM's disk and answer file")
 	spec := d.spec(rec)
 	if err := d.Windows.NewDisk(spec.Disk, uint64(rec.DiskGiB)<<30); err != nil {
