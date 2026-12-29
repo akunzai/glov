@@ -16,14 +16,14 @@ actor WindowsInstallRun {
     private let clock: any GlovClock
     private let check: Check
     /// Applies what the finished install changed in vm.json to the guest.
-    private let guestFollows: @Sendable (_ before: VMConfig, _ after: VMConfig) async -> Void
+    private let guestFollows: @Sendable (SavedSettings) async -> Void
     private var watch: Task<Void, Never>?
     /// The install is over, and the VM restarts without the network it needed (`VMConfig.restrictsNetwork`).
     private(set) var restarting = false
 
     init(
         vm: VMRuntime, home: GlovHome, timing: InstallTiming, clock: any GlovClock, check: @escaping Check = WindowsInstallRun.setupMarkers,
-        guestFollows: @escaping @Sendable (_ before: VMConfig, _ after: VMConfig) async -> Void
+        guestFollows: @escaping @Sendable (SavedSettings) async -> Void
     ) {
         self.vm = vm
         self.home = home
@@ -117,7 +117,7 @@ actor WindowsInstallRun {
     /// Unplugs the install drives from the running guest (so a live snapshot matches the next start) and drops them
     /// from vm.json; deletes the ones in the VM's secrets (the unattend image holds the password).
     private func finish(_ uuid: String?) async {
-        var ended: (before: VMConfig, after: VMConfig)?
+        var ended: SavedSettings?
         do {
             ended = try await vm.exclusive {
                 guard let config = await self.unfinished(uuid) else { return nil }
@@ -130,17 +130,17 @@ actor WindowsInstallRun {
                     try await self.isolate(config)
                     return nil
                 }
-                return (config, try await self.recordEnd(config))
+                return try await self.recordEnd(config)
             }
         } catch { DaemonLog.write("\(vm.name): installed, but cannot finish its setup: \(error)") }
         // The session's pass skipped the Windows setup (the password that must not expire among it) while installing:
         // run it now rather than at the next start or daemon reload, which may be weeks away.
-        if let ended { await guestFollows(ended.before, ended.after) }
+        if let ended { await guestFollows(ended) }
     }
 
     @discardableResult
-    private func recordEnd(_ config: VMConfig) throws -> VMConfig {
-        let finished = try home.update(config.name) { config in if config.install != nil { config = config.finishingInstall() } }
+    private func recordEnd(_ config: VMConfig) throws -> SavedSettings {
+        let finished = try home.change(config.name) { config in if config.install != nil { config = config.finishingInstall() } }
         deleteSecretDrives(config)
         return finished
     }

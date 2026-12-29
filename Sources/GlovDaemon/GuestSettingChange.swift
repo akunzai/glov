@@ -1,5 +1,6 @@
 import Foundation
 import GlovCore
+import GlovDaemonAPI
 
 /// What a change to a VM means for its guest (GLOSSARY: Guest setting): the guest settings to apply now, and the
 /// pending-work markers that carry them to the next Guest Service session when the guest is not there to apply them.
@@ -25,6 +26,8 @@ struct GuestSettingChange: Equatable, Sendable {
     var settings: [GuestSetting] = []
     /// The whole session's reconciliation to run again: an install ended, which held the Windows setup back.
     var sessionPass = false
+    /// `harnessMode` is written again even if it looks unchanged.
+    var rewritesHarnessMode = false
     /// Markers to leave for the next session, and markers whose work no longer applies.
     var mark: Set<PendingGuestWork> = []
     var clear: Set<PendingGuestWork> = []
@@ -61,15 +64,54 @@ struct GuestSettingChange: Equatable, Sendable {
             settings.insert(.partitionResize)
             change.mark.insert(.partitionResize)
         }
+        change.rewritesHarnessMode = requests.contains(.harnessSignIn)
         change.sessionPass = old.install != nil && new.install == nil
         change.settings = GuestSetting.allCases.filter(settings.contains)
         return change
     }
 
-    /// Leaves the markers in the VM's `directory`, for whichever session applies them. Run while holding the VM's
-    /// vm.json lock, so that of two changes in a row the later one's markers stay.
+    /// Leaves the markers in the VM's `directory`, for whichever session applies them (`GlovHome.change`).
     func writeMarkers(in directory: String) {
         for work in mark { PendingGuestWork.mark(work, in: directory) }
         for work in clear { PendingGuestWork.clear(work, in: directory) }
+    }
+}
+
+/// A VM's settings as just saved, with what its guest has to follow. `Dispatcher.guestFollows` takes it: a caller that
+/// drops one leaves the change to the guest's next session.
+struct SavedSettings: Sendable {
+    let config: VMConfig
+    let change: GuestSettingChange
+
+    fileprivate init(config: VMConfig, change: GuestSettingChange) { (self.config, self.change) = (config, change) }
+
+    /// For a change that vm.json does not show and a session makes up for by itself, such as a secret's value: it leaves no
+    /// markers.
+    init(unchanged config: VMConfig, requests: Set<GuestSettingChange.Request>) {
+        self.init(config: config, change: .derive(from: config, to: config, requests: requests))
+    }
+}
+
+extension GlovHome {
+    /// Changes VM `name`'s vm.json with `edit`, which may add requests vm.json does not show, and leaves the pending-work
+    /// markers the change implies while still holding the vm.json lock, so that of two changes in a row the later one's
+    /// markers stay.
+    func change(
+        _ name: String, requests: Set<GuestSettingChange.Request> = [],
+        _ edit: (inout VMConfig, inout Set<GuestSettingChange.Request>) throws -> Void
+    ) throws -> SavedSettings {
+        var change = GuestSettingChange()
+        let config = try update(name) { config in
+            let before = config
+            var requests = requests
+            try edit(&config, &requests)
+            change = .derive(from: before, to: config, requests: requests)
+            change.writeMarkers(in: config.directory)
+        }
+        return SavedSettings(config: config, change: change)
+    }
+
+    func change(_ name: String, requests: Set<GuestSettingChange.Request> = [], _ edit: (inout VMConfig) throws -> Void) throws -> SavedSettings {
+        try change(name, requests: requests) { config, _ in try edit(&config) }
     }
 }

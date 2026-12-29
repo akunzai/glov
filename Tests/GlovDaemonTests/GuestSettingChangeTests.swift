@@ -3,6 +3,7 @@ import GlovCore
 import Testing
 
 @testable import GlovDaemon
+@testable import GlovDaemonAPI
 
 @Suite struct GuestSettingChangeTests {
     static let base = VMConfig(name: "v", directory: "/vm/v", firmwareCode: "/fw", tpm: false)
@@ -45,7 +46,7 @@ import Testing
         Case(
             name: "signed in again with a new token", old: edit(isolated) { $0.egress?.subscriptions = ["claude"] },
             new: edit(isolated) { $0.egress?.subscriptions = ["claude"] }, requests: [.harnessSignIn, .secretValues],
-            expected: .init(settings: [.tmpfsSecrets, .harnessMode, .gitSignIns])),
+            expected: .init(settings: [.tmpfsSecrets, .harnessMode, .gitSignIns], rewritesHarnessMode: true)),
         Case(
             name: "a secret's value changed", old: isolated, new: isolated, requests: [.secretValues],
             expected: .init(settings: [.tmpfsSecrets, .gitSignIns])),
@@ -54,7 +55,7 @@ import Testing
             old: isolated,
             new: edit(isolated) { $0.egress?.subscriptions = ["claude"]; $0.egress?.secrets = ["v.claude.token"] },
             requests: [.harnessSignIn, .secretValues],
-            expected: .init(settings: [.tmpfsSecrets, .harnessMode, .gitSignIns])),
+            expected: .init(settings: [.tmpfsSecrets, .harnessMode, .gitSignIns], rewritesHarnessMode: true)),
         Case(name: "host pointer on", old: base, new: edit(base) { $0.hostPointer = true }, expected: .init(settings: [.hostPointer])),
         Case(name: "host pointer again", old: base, new: base, requests: [.hostPointerAgain], expected: .init(settings: [.hostPointer])),
         Case(
@@ -94,5 +95,25 @@ import Testing
         PendingGuestWork.mark(.dnsReset, in: dir)
         GuestSettingChange(mark: [.sshSetup, .partitionResize], clear: [.dnsReset]).writeMarkers(in: dir)
         #expect(PendingGuestWork.allCases.filter { PendingGuestWork.isPending($0, in: dir) } == [.partitionResize, .sshSetup])
+    }
+
+    @Test func savingAChangeLeavesItsMarkersAndSaysWhatTheGuestFollows() throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let firmware = home.path + "/code.fd"
+        try Data(count: 16).write(to: URL(fileURLWithPath: firmware))
+        try home.create(VMConfig(name: "vm", directory: home.directory(of: "vm"), firmwareCode: firmware, tpm: false))
+        let dir = home.directory(of: "vm")
+        let saved = try home.change("vm", requests: [.sshAgain]) { config, requests in
+            config.dns = ["1.1.1.1"]
+            requests.insert(.diskGrew)
+        }
+        #expect(try saved.config == home.loadConfig("vm") && saved.config.dns == ["1.1.1.1"])
+        #expect(Set(saved.change.settings) == [.dns, .ssh, .partitionResize])
+        #expect(PendingGuestWork.allCases.filter { PendingGuestWork.isPending($0, in: dir) } == [.partitionResize, .sshSetup])
+        // A refused edit leaves neither.
+        #expect(throws: GlovError.self) { try home.change("vm", requests: [.dnsAgain]) { $0.dns = nil; throw GlovError.notRunning } }
+        #expect(try home.loadConfig("vm").dns == ["1.1.1.1"] && !PendingGuestWork.isPending(.dnsReset, in: dir))
+        #expect(SavedSettings(unchanged: saved.config, requests: [.secretValues]).change.settings == [.tmpfsSecrets, .gitSignIns])
     }
 }
