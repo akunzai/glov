@@ -453,7 +453,7 @@ func describeMount(s api.ShareInfo, vm string) string {
 }
 
 // syncCacheDir is where glov keeps a VM's host hash caches:
-// %LOCALAPPDATA%\glov\vms\<vm>\sync, which glov vm delete removes.
+// vms\<vm>\sync in the glov home, which glov vm delete removes.
 func syncCacheDir(vm string) (string, error) {
 	f, err := sshFilesFor(vm)
 	if err != nil {

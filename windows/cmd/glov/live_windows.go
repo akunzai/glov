@@ -46,7 +46,7 @@ const (
 )
 
 // liveFiles are where glov keeps a live share's state and its agent's log:
-// %LOCALAPPDATA%\glov\vms\<vm>\sync\<name>.live.json and .live.log.
+// vms\<vm>\sync\<name>.live.json and .live.log in the glov home.
 func liveFiles(vm, name string) (state, logFile string, err error) {
 	dir, err := syncCacheDir(vm)
 	if err != nil {
