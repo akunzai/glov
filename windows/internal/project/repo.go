@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"unicode"
 )
 
 // Repo is the project's repository on the host: git run in it, reaching the
@@ -29,7 +30,19 @@ type GuestRun func(ctx context.Context, as string, argv []string) (code int, out
 // guestUser is the guest's user who owns the project there.
 const guestUser = "glov"
 
-func (r *Repo) say(format string, args ...any) { r.Log(fmt.Sprintf(format, args...)) }
+func (r *Repo) say(format string, args ...any) { r.Log(plain(fmt.Sprintf(format, args...))) }
+
+// plain drops all control and format characters but line ends and tabs from
+// text that can quote the guest's, such as a commit's subject or author: it
+// must not drive the terminal.
+func plain(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c != '\n' && c != '\t' && unicode.In(c, unicode.Cc, unicode.Cf) {
+			return -1
+		}
+		return c
+	}, s)
+}
 
 // git runs git in the repository and returns its trimmed output.
 func (r *Repo) git(args ...string) (string, error) {
@@ -48,7 +61,7 @@ func (r *Repo) git(args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], msg)
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], plain(msg))
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -120,7 +133,7 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 	if code, out, err := run(ctx, "system", []string{"install", "-d", "-o", guestUser, "-g", guestUser, guest}); err != nil {
 		return err
 	} else if code != 0 {
-		return fmt.Errorf("making %s in the guest exited %d: %s", guest, code, strings.TrimSpace(out))
+		return fmt.Errorf("making %s in the guest exited %d: %s", guest, code, plain(strings.TrimSpace(out)))
 	}
 	branch := cmp.Or(r.Branch(), "main")
 	name, _ := r.git("config", "user.name")
@@ -132,7 +145,7 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin}); err != nil {
 		return err
 	} else if code != 0 {
-		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, strings.TrimSpace(out))
+		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, plain(strings.TrimSpace(out)))
 	}
 
 	remote, url := Remote(r.VM), Host(r.VM)+":"+guest

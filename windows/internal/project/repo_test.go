@@ -437,3 +437,19 @@ func TestForgetRemovesTheRemoteAndTheLandState(t *testing.T) {
 		t.Errorf("left %q", got)
 	}
 }
+
+func TestTheGuestsTextIsShownPlain(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.push()
+	p.write(p.guest, "c.txt", "c\n")
+	p.in(p.guest, "add", "c.txt")
+	p.in(p.guest, "-c", "user.name=a\x1b[2Jgent", "-c", "user.email=a@example.com", "commit", "-q", "-m", "ok\x1b[1A\u202e\rdone")
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("ok[1Adone")
+	if text := strings.Join(p.log, "\n"); strings.ContainsAny(text, "\x1b\r\u202e") {
+		t.Errorf("said %q", text)
+	}
+}
