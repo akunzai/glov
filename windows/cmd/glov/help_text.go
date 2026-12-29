@@ -427,12 +427,14 @@ project as refs/remotes/glov-<vm>/*, as glov claude
 does when it starts and when you leave`},
 	}},
 	{path: "vm land", summary: "Land a project VM's new commits on your checked-out branch", forms: []helpForm{
-		{"vm land <vm> [<branch>] [--yes]", `Make a project VM's new commits on the checked-out
+		{"vm land <vm> [<branch>] [--yes=COMMIT]", `Make a project VM's new commits on the checked-out
 branch (the guest's branch of that name) again on it
 as your commits, signed as you sign, once you
-reviewed them (--yes without a terminal), and give
-the guest the branch back, so the agent may push it
-and open a pull request. On a conflict it stops for
+reviewed them, and give the guest the branch back,
+so the agent may push it and open a pull request.
+Without a terminal it prints the --yes=COMMIT to run
+once you did; that lands only while the guest's
+branch is still at COMMIT. On a conflict it stops for
 you to finish the cherry-pick; run it again after`},
 	}},
 	{path: "ssh", summary: "Sign in to the guest as glov, or run a command there", forms: []helpForm{

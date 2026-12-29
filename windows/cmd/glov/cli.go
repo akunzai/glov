@@ -12,6 +12,7 @@ import (
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/harness"
+	"github.com/akunzai/glov/windows/internal/project"
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/vmname"
 )
@@ -31,6 +32,8 @@ type command struct {
 	cache string
 	// force is vm stop's and vm delete's --force; yes is vm delete's --yes.
 	force, yes bool
+	// reviewed is the commit of vm land's --yes=COMMIT.
+	reviewed string
 	// state and timeout are vm wait's and vm reboot's (seconds, 0 for the
 	// default).
 	state   string
@@ -319,11 +322,20 @@ func parseLocal(args []string) (command, error) {
 			cmd.vm = pos[0]
 			return cmd, nil
 		case "land":
-			rest, yes := flag(args[2:], "yes")
-			if len(rest) < 1 || len(rest) > 2 || rest[0] == "" || strings.HasPrefix(rest[0], "-") || (len(rest) == 2 && strings.HasPrefix(rest[1], "-")) {
-				return command{}, usageError("usage: glov vm land <vm> [<branch>] [--yes]")
+			reviewed := ""
+			rest, err := options(args[2:], map[string]func(string) error{"yes": func(v string) error {
+				if reviewed = strings.ToLower(v); !project.FullCommit(reviewed) {
+					return fmt.Errorf("--yes takes a full commit hash, not %q", v)
+				}
+				return nil
+			}})
+			if err != nil {
+				return command{}, usageError(err.Error() + "\nusage: glov vm land <vm> [<branch>] [--yes=COMMIT], with the guest's commit you reviewed: run it without --yes to see it")
 			}
-			cmd := command{name: "vm land", vm: rest[0], yes: yes}
+			if len(rest) < 1 || len(rest) > 2 || rest[0] == "" || strings.HasPrefix(rest[0], "-") || (len(rest) == 2 && strings.HasPrefix(rest[1], "-")) {
+				return command{}, usageError("usage: glov vm land <vm> [<branch>] [--yes=COMMIT]")
+			}
+			cmd := command{name: "vm land", vm: rest[0], reviewed: reviewed}
 			if len(rest) == 2 {
 				cmd.ref = rest[1]
 			}

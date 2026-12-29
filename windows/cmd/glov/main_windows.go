@@ -198,7 +198,7 @@ func run(cmd command) error {
 	case "vm fetch":
 		return runProjectFetch(ctx, c, cmd.vm)
 	case "vm land":
-		return runLand(ctx, c, cmd.vm, cmd.ref, cmd.yes)
+		return runLand(ctx, c, cmd.vm, cmd.ref, cmd.reviewed)
 	case "ssh":
 		return runSSH(ctx, c, cmd.vm, cmd.sshExtra)
 	case "egress list", "egress allow", "egress remove", "egress mcp", "egress log":

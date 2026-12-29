@@ -174,8 +174,9 @@ the mode. In git mode:
 - The VM is never frozen or reset (`glov vm harness install` installs without either): your work in it is on its
   disk. Its conversation records are in `%LOCALAPPDATA%\glov\sessions\<vm>\`, which `glov vm status` shows and `glov vm delete` keeps.
 - `glov vm land <vm> [<branch>]` brings the guest's new commits on the checked-out branch in as yours. It fetches,
-  lists them with their files for you to review (`git log -p`), and once you agree (`--yes` without a terminal)
-  makes each again on the branch with `git cherry-pick`. Each keeps its author, you are the committer, and it is
+  lists them with their files for you to review (`git log -p`), and once you agree makes each again on the branch with
+  `git cherry-pick`. Without a terminal it prints the `--yes=<commit>` to run once you reviewed them, which lands only
+  while the guest's branch is still at that commit. Each keeps its author, you are the committer, and it is
   signed as your git config signs (`commit.gpgsign`), with your key, which never enters the guest. Then it gives the
   guest the branch back (`--force-with-lease` against what it fetched), so the agent can push it and open a pull
   request with your signatures intact. The agent must not amend or rebase landed commits; new ones need another land.
