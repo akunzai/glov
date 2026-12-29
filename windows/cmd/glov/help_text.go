@@ -434,8 +434,8 @@ you to finish the cherry-pick; run it again after`},
 		{"ssh <vm> [-- <ssh options> <command> [args...]]", `Sign in to the guest as glov (sudo without a
 password) with Windows' ssh, or run
 a command there;
-the key and known_hosts live in
-%LOCALAPPDATA%\glov\vms\<vm>`},
+the key and known_hosts live in vms\<vm>
+in the glov home`},
 	}},
 	{path: "vm guest check", summary: "Compare the VM's Guest Service with glovd's by SHA-256, without changing the VM", forms: []helpForm{
 		{"vm guest check <vm>", `Compare the VM's Guest Service with glovd's by

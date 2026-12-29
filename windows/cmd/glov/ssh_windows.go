@@ -15,17 +15,15 @@ import (
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/rpc"
+	"github.com/akunzai/glov/windows/internal/service"
+	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/winsec"
 )
 
-// sshFilesFor is where glov keeps vm's SSH client files:
-// %LOCALAPPDATA%\glov\vms\<vm>.
+// sshFilesFor is where glov keeps vm's SSH client files: vms\<vm> in the
+// glov home.
 func sshFilesFor(vm string) (sshFiles, error) {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return sshFiles{}, err
-	}
-	return sshFiles{filepath.Join(base, "glov", "vms", vm)}, nil
+	return sshFiles{store.Store{Root: service.Home()}.Dir(vm)}, nil
 }
 
 // openSSHTool finds one of Windows' OpenSSH client programs (ssh,
@@ -135,10 +133,15 @@ func ensureKey(files sshFiles, vm string) (string, error) {
 // removeSSHFiles drops a deleted VM's SSH client files, so a new VM of the
 // same name gets a new key and is not taken for a changed host, and its
 // live shares' state. A live share's agent may hold its log open for a
-// few seconds more, until it sees the VM gone (liveVMPoll).
+// few seconds more, until it sees the VM gone (liveVMPoll). A folder that
+// still has a vm.json is a VM's glovd did not delete: glovd's home is not
+// this shell's then.
 func removeSSHFiles(vm string) {
 	files, err := sshFilesFor(vm)
 	if err != nil {
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(files.dir, "vm.json")); !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	for deadline := time.Now().Add(3 * liveVMPoll); os.RemoveAll(files.dir) != nil && time.Now().Before(deadline); {
