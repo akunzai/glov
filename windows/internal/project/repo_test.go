@@ -321,6 +321,9 @@ func TestLandMakesTheGuestsCommitsTheOwnersSignedAndGivesTheBranchBack(t *testin
 		t.Errorf("asked %q", asked)
 	}
 	p.said("glov-t/main has 2 commits for main:")
+	if n := strings.Count(strings.Join(p.log, "\n"), "(agent)\n   1 file changed"); n != 2 {
+		t.Errorf("%d commits listed with their changes: %q", n, p.log)
+	}
 	p.said("review them first: git log -p main.." + tip)
 	p.said("main is yours now, here and in t")
 	if got := p.in(p.Dir, "log", "-2", "--format=%s|%an|%cn", "main"); got != "c.txt|agent|Owner\nb.txt|agent|Owner" {

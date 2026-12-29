@@ -329,9 +329,8 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if status, _ := r.git("status", "--porcelain", "--untracked-files=no"); status != "" {
 		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
 	}
-	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--format=%h %s (%an)"}, picks...)...)
-	stat, _ := r.git(append([]string{"show", "--format=", "--stat=100"}, picks...)...)
-	r.say("%s/%s has %s for %s:\n%s\n%s", remote, branch, count(len(picks), "commit"), branch, indent(log), indent(lastLine(stat)))
+	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--shortstat", "--format=%h %s (%an)"}, picks...)...)
+	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, indent(strings.ReplaceAll(log, "\n\n", "\n")))
 	r.say("review them first: git log -p %s..%s", branch, sha)
 	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch), sha); err != nil {
 		return err
@@ -467,9 +466,4 @@ func indent(s string) string {
 		return s
 	}
 	return "  " + strings.ReplaceAll(s, "\n", "\n  ")
-}
-
-func lastLine(s string) string {
-	s = strings.TrimSpace(s)
-	return s[strings.LastIndexByte(s, '\n')+1:]
 }

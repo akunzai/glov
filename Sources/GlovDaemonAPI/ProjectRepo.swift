@@ -21,7 +21,7 @@ public struct ProjectRepo: Sendable {
 
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
-        init(_ description: String) { self.description = description }
+        init(_ description: String) { self.description = plain(description) }
     }
 
     /// Runs a command in the guest as `as` ("system" or "user"); its exit code and output tail.
@@ -215,11 +215,9 @@ public struct ProjectRepo: Sendable {
         if let status = try? await git(["status", "--porcelain", "--untracked-files=no"]), !status.isEmpty {
             throw Failure("\(dir) has changes not committed: commit or stash them first")
         }
-        let log = (try? await git(["log", "--no-walk=unsorted", "--format=%h %s (%an)"] + picks)) ?? ""
-        let stat = (try? await git(["show", "--format=", "--stat=100"] + picks)) ?? ""
+        let log = (try? await git(["log", "--no-walk=unsorted", "--shortstat", "--format=%h %s (%an)"] + picks)) ?? ""
         let indent = { (text: String) in text.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n") }
-        say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(indent(log))"
-            + (stat.isEmpty ? "" : "\n" + indent(String(stat.split(separator: "\n").last ?? ""))))
+        say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(indent(log))")
         say("review them first: git log -p \(branch)..\(sha)")
         guard try await confirm("make them again on \(branch) as your commits? [y/N] ", sha) else { throw Failure("not landed") }
         let tip = try await git(["rev-parse", "HEAD"])
@@ -357,7 +355,15 @@ public struct ProjectRepo: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 
-    private func say(_ line: String) { log(line) }
+    private func say(_ line: String) { log(Self.plain(line)) }
+
+    /// `text` without control and format characters but line ends and tabs: it can quote the guest's, such as a commit's
+    /// subject or author, which must not drive the terminal.
+    static func plain(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0 == "\n" || $0 == "\t" || ($0.properties.generalCategory != .control && $0.properties.generalCategory != .format)
+        }))
+    }
 
     /// git on PATH.
     static func gitPath() throws -> String {
