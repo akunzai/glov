@@ -106,6 +106,40 @@ run `glov host install` again to switch to it. A `glovd` you start by hand needs
 VMs live under `~/Library/Application Support/glov/<name>/`. Set `GLOV_HOME` to use another root, and keep it
 short: unix socket paths are limited to 104 bytes.
 
+### Keep a VM's disk on another drive
+
+```sh
+mkdir -p /Volumes/SSD/glov
+glov vm create win11 --storage /Volumes/SSD/glov
+```
+
+The VM's disk and snapshots are then in `/Volumes/SSD/glov/win11`; its settings, password, SSH key, TPM state and logs stay in
+`<root>/win11`. `GLOV_CACHE` moves the downloaded media.
+
+- The folder must exist, on an APFS volume, and lie outside every VM's shares.
+- Whoever has the drive can read the guest's disk, and the memory of a running Linux VM's snapshots. macOS also ignores file
+  ownership on external drives by default, so every user of the Mac can. Use an encrypted APFS volume.
+- Stop the VM before you eject the drive. While the drive is away, `glov vm list` shows the VM as `storage unavailable`,
+  and starting, configuring, snapshotting or deleting it fails; nothing is written to the internal drive. A VM still running
+  when its drive goes is force-stopped within seconds, losing what its guest had not saved; start it again once the drive is back.
+- macOS may ask whether `glovd` may access files on a removable volume; allow it.
+
+To move an existing VM's disk, stop the VM, and for a Linux VM delete its snapshots first (`glov snapshot delete`): each is a
+clone of the disk that would take its full size on the other drive. A Windows VM keeps its snapshots inside
+`disk.qcow2`; a Linux VM's disk is `disk.img`.
+
+```sh
+glov vm stop win11
+cd ~/Library/Application\ Support/glov/win11 &&
+mkdir -m 700 /Volumes/SSD/glov/win11 &&
+mv disk.qcow2 /Volumes/SSD/glov/win11/ &&
+plutil -replace disk -string /Volumes/SSD/glov/win11/disk.qcow2 vm.json &&
+plutil -replace storage -string /Volumes/SSD/glov/win11 vm.json &&
+glov vm start win11
+```
+
+If a drive is gone for good, delete the VM's directory in the root by hand.
+
 Logs stay bounded:
 
 | Log | Kept |

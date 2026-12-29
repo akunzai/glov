@@ -344,6 +344,7 @@ struct VMCommand: AsyncParsableCommand {
         @Option(help: "VZ: cloud image to install from (qcow2 or raw, arm64; default: downloaded for --distro).") var image: String?
         @Option(help: "Disk size, e.g. 200G (default: \(WindowsProvisioner.defaultDiskSize) for a Windows install, 32G for VZ; VZ grows the image to it, never shrinks).") var diskSize: String?
         @Option(name: .customLong("guest-service"), help: "Custom Windows/Linux arm64 Guest Service binary (default: the bundled build).") var agent: String?
+        @Option(help: "Keep the disk and snapshots in DIR/<name>, for example on an external APFS drive, instead of the glov home, which keeps the settings, secrets and logs. DIR must exist.") var storage: String?
         @Option(help: "A share, as for glov share add: NAME,HOST_PATH,GUEST_PATH[,ro][,exclude=PATTERN]... (VZ: GUEST_PATH optional, default /mnt/NAME, no exclude). Repeatable.") var share: [String] = []
         @Flag(help: "Only create the VM: do not start it and wait for its Guest Service (a Windows install then runs on the first vm start).")
         var noStart = false
@@ -360,6 +361,7 @@ struct VMCommand: AsyncParsableCommand {
             switch engine {
             case .qemu where disk != nil:
                 if firmwareCode == nil { throw ValidationError("--firmware-code is required with --disk") }
+                if storage != nil { throw ValidationError("--storage is for a VM glov makes the disk of, without --disk") }
                 if image != nil || distro != nil { throw ValidationError("--image and --distro are for --engine vz") }
                 if isolated { throw ValidationError("--isolated is for a new Windows install or --engine vz; isolate this VM with glov vm configure \(name) --isolated") }
                 if agent != nil || ssh || language != nil || edition != nil || timeZone != nil || diskSize != nil {
@@ -410,6 +412,14 @@ struct VMCommand: AsyncParsableCommand {
             return probe.shares
         }
 
+        private func printStorage(_ config: VMConfig) {
+            guard let storage = config.storage else { return }
+            print("storage: \(storage)")
+            if GlovHome.ignoresOwnership(storage) {
+                FileHandle.standardError.write(Data("warning: macOS ignores file ownership on that volume, so every user of this Mac can read and change the VM's disk there\n".utf8))
+            }
+        }
+
         private func addShares(in home: GlovHome) throws {
             for s in try shares() { try home.addShare(vm: name, s) }
         }
@@ -431,6 +441,7 @@ struct VMCommand: AsyncParsableCommand {
                 // Before downloading anything, so a bad or taken name fails fast.
                 guard GlovHome.isValid(name: name) else { throw HomeError.invalidName(name) }
                 guard !FileManager.default.fileExists(atPath: home.directory(of: name)) else { throw HomeError.exists(name) }
+                if let storage { try home.checkStorage(storage, for: name) }
             }
             if engine == .vz {
                 // Provisioning downloads and waits for tools, so it runs off the cooperative pool.
@@ -440,9 +451,11 @@ struct VMCommand: AsyncParsableCommand {
                         name: name, image: try image ?? (distro ?? .ubuntu).image(), cpus: cpus ?? 2, memory: memory ?? "4G",
                         diskSize: VMConfig.bytes(diskSize ?? "32G") ?? 0, guestServiceBinary: guestService)
                     provisioner.isolated = isolated
+                    provisioner.storage = storage
                     provisioner.harnesses = try harnesses()
                     return try provisioner.create(in: home)
                 }
+                printStorage(config)
                 try addShares(in: home)
                 // A new VM has no grants yet, so nothing it holds needs confirming.
                 if egress == .open {
@@ -519,8 +532,10 @@ struct VMCommand: AsyncParsableCommand {
             p.portForwards = forwards
             p.extraDrives = drives
             p.dns = dnsServers
+            p.storage = storage
             if isolated { p.egress = .init(open: egress == .open ? true : nil) }
             let config = try p.create(in: home)
+            printStorage(config)
             print("created \(config.directory)/vm.json: Windows 11 \(esd.edition) (\(language)) installs on the first start")
             if isolated {
                 print("isolated: once installed it restarts and reaches only what its egress proxy allows"
@@ -575,7 +590,10 @@ struct VMCommand: AsyncParsableCommand {
                     FileHandle.standardError.write(Data("not deleted\n".utf8))
                     throw ExitCode.failure
                 }
-                print("deleted \(home.directory(of: vm))")
+                print("deleted \(home.directory(of: vm))" + (gone?.storage.map { " and the disk in \($0)" } ?? ""))
+                if let storage = gone?.storage, FileManager.default.fileExists(atPath: storage) {
+                    print("left \(storage): it holds files that are not the VM's")
+                }
                 if let gone {
                     let client = daemonClient()
                     let tokens = await VMDeletion.removeTokens(

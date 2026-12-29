@@ -83,7 +83,7 @@ On a Windows host, `glov` drives VMs on Hyper-V: Ubuntu 26.04 LTS by default, `g
 
 ## Secrets
 
-Each VM directory (`~/Library/Application Support/glov/<vm>/`, or `$GLOV_HOME/<vm>/`) holds `secrets/` (guest password, SSH key). Refer to it by path only. Read config files such as `vm.json` key by key (`shares`, `memory`) rather than printing them whole.
+Each VM directory (`~/Library/Application Support/glov/<vm>/`, or `$GLOV_HOME/<vm>/`) holds `secrets/` (guest password, SSH key); on a Mac, `storage` in its `vm.json` names where a VM made with `--storage DIR` has its disk. Refer to it by path only. Read config files such as `vm.json` key by key (`shares`, `memory`) rather than printing them whole.
 
 ## Filing a bug
 

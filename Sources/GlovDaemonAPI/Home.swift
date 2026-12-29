@@ -7,6 +7,8 @@ public enum HomeError: Error, Equatable, CustomStringConvertible {
     case ambiguous(String, matches: [String])
     case exists(String)
     case missingFirmware(String)
+    /// The VM's disk is outside the glov home (`--storage`), and that place is not there.
+    case storageUnavailable(String, path: String)
 
     public var description: String {
         switch self {
@@ -16,6 +18,7 @@ public enum HomeError: Error, Equatable, CustomStringConvertible {
         case .ambiguous(let n, let m): "VM name \(String(reflecting: n)) is ambiguous: \(m.joined(separator: ", "))"
         case .exists(let n): "VM \(String(reflecting: n)) already exists"
         case .missingFirmware(let p): "firmware code file not found: \(p)"
+        case .storageUnavailable(let n, let p): "storage unavailable: the disk of VM \(String(reflecting: n)) is in \(p), which is not there; connect its drive"
         }
     }
 }

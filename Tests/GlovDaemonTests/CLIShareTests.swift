@@ -38,6 +38,7 @@ import Testing
             (["share", "add", "win11", "p2", host + "/missing", "C:\\p2"], "not an existing directory"),
             (["share", "add", "win11", "p2", host + "/proj", "C:\\"], "drive root"),
             (["share", "add", "win11", "p2", home.path, "C:\\p2"], "glov home"),
+            (["share", "add", "win11", "p2", "/", "C:\\p2"], "glov home"),
             // Only glov's own conversation records share may be in the glov home, and only as a folder of `.sessions`.
             (["share", "add", "win11", "p2", sessions + "/win11", "C:\\p2"], "glov home"),
             (["share", "add", "win11", HarnessSessions.shareName, sessions, "C:\\p2"], "glov home"),

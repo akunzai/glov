@@ -375,10 +375,11 @@ public actor VirtualMachine: DisplaySizeOffering {
     public func stop(timeout: Duration = .seconds(60)) async {
         if isRunning, let pid = processID {
             if let qmp {
-                _ = try? await qmp.execute("system_powerdown")
+                // Replies are not awaited: a vCPU stuck in Hypervisor.framework keeps QEMU from ever answering `quit`.
+                Task { _ = try? await qmp.execute("system_powerdown") }
                 if timeout > .zero { _ = await waitUntilExit(timeout: timeout) }
                 if isRunning {
-                    _ = try? await qmp.execute("quit")
+                    Task { _ = try? await qmp.execute("quit") }
                     _ = await waitUntilExit(timeout: .seconds(5))
                 }
             }

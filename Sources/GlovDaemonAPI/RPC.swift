@@ -759,7 +759,7 @@ public enum Results {
         }
         public var name: String
         /// "running" or "stopped"; for a VM `vm create` is installing Windows on, "installing" (running) until the install
-        /// is done, or "install-failed".
+        /// is done, or "install-failed"; "storage unavailable" while the drive its disk is on is not there.
         public var state: String
         /// "windows" for a Windows VM of a Windows PC; a Mac tells none.
         public var os: String?

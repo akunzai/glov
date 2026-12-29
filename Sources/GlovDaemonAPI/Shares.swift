@@ -42,8 +42,11 @@ extension GlovHome {
         let records = home + "/" + HarnessSessions.folder + "/"
         let isRecords = s.name == HarnessSessions.shareName && real.hasPrefix(records) && !real.dropFirst(records.count).contains("/")
             && GlovHome.isValid(name: String(real.dropFirst(records.count)))
-        if !isRecords, home == real || home.hasPrefix(real + "/") || real.hasPrefix(home + "/") {
+        if !isRecords, HostPath.overlap(home, real) {
             throw VMConfig.ShareError.invalid("host path \(real) is, holds or lies inside the glov home \(home), which holds VM disks and secrets; share a folder of its own")
+        }
+        if let storage = storageOverlapping(real) {
+            throw VMConfig.ShareError.invalid("host path \(real) is, holds or lies inside \(storage), which holds a VM's disk; share a folder of its own")
         }
         s.hostPath = real
         if engine == .vz {

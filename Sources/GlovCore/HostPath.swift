@@ -7,4 +7,10 @@ public enum HostPath {
         defer { free(p) }
         return String(cString: p)
     }
+
+    /// Whether one of two resolved paths is the other or lies inside it. The root holds everything.
+    public static func overlap(_ a: String, _ b: String) -> Bool {
+        func holds(_ outer: String, _ inner: String) -> Bool { inner == outer || inner.hasPrefix(outer.hasSuffix("/") ? outer : outer + "/") }
+        return holds(a, b) || holds(b, a)
+    }
 }

@@ -17,14 +17,18 @@ public enum VMDeletion {
         confirm: (String) -> Bool
     ) async throws -> Outcome {
         guard home.vmNames().contains(name) else { throw HomeError.noSuchVM(name, known: home.vmNames()) }
+        let config = try? home.loadConfig(name)  // one that cannot be read is still deleted
+        if let config { try GlovHome.requireStorageThere(config) }
         let running = try await isRunning(name)
         if running, !force { throw ProvisionError("VM \(name) is running: stop it first (glov vm stop \(name)) or pass --force") }
         let dir = home.directory(of: name)
         let action = running ? "Stop and delete" : "Delete"
-        guard confirm("\(action) VM \(name) and everything in \(dir) (disk, secrets, snapshots)? This cannot be undone. [y/N] ") else { return .declined }
+        guard confirm("\(action) VM \(name) and everything in \(dir)\(config?.storage.map { " and \($0)" } ?? "") (disk, secrets, snapshots)? This cannot be undone. [y/N] ") else { return .declined }
         if running {
             try await (stop ?? { try await Self.forceStop($0, in: home) })(name)
         }
+        // vm.json goes last, so a deletion that fails here can be repeated.
+        if let config { try GlovHome.removeStorage(config) }
         try FileManager.default.removeItem(atPath: dir)
         // Grants to use it (glov peer) end with it. One left here allows nothing either: a later VM of this name has another uuid.
         for other in home.vmNames() where (try? home.loadConfig(other))?.peers?.contains(where: { $0.vm == name }) == true {

@@ -23,6 +23,8 @@ public struct LinuxProvisioner {
     /// Isolated VMs: harnesses set up in the guest; their runtime hosts join the allowlist. Their secrets are granted
     /// separately (`glov secret grant`).
     public var harnesses: [HarnessProfile] = []
+    /// Keep the disk and snapshots in `<storage>/<name>` instead of the VM directory (`GlovHome.makeStorage`).
+    public var storage: String?
     /// Runs a tool and returns its exit status; output never reaches the terminal, so nothing secret can.
     var run: (String, [String]) throws -> (status: Int32, output: String) = LinuxProvisioner.runTool
     /// Finds `glov-image`, which converts a qcow2 image.
@@ -56,19 +58,22 @@ public struct LinuxProvisioner {
             throw ProvisionError("Guest Service binary not found or not executable: \(guestServiceBinary) (build it: cd guest && GOOS=linux GOARCH=arm64 go build -o <out> ./cmd/glov-guest)")
         }
         let dir = try home.makeVMDirectory(name)
+        var data: String?
         do {
-            try makeDisk(at: Self.diskPath(dir))
+            data = try storage.map { try home.makeStorage(name, in: $0) }
+            let disk = Self.diskPath(data ?? dir)
+            try makeDisk(at: disk)
             let publicKey = try makeKey(in: dir)
             try makeSeed(at: Self.seedPath(dir), publicKey: publicKey, scratch: dir + "/seed", egressCA: isolated ? try EgressCA.loadOrCreate(home: home).certificatePEM : nil)
             let config = VMConfig(
-                name: name, directory: dir, engine: .vz, cpus: cpus, memory: memory, disk: Self.diskPath(dir),
+                name: name, directory: dir, engine: .vz, cpus: cpus, memory: memory, disk: disk,
                 firmwareCode: "", firmwareVars: dir + "/efi-vars.fd", tpm: false, sshPort: nil,
                 extraDrives: [.init(path: Self.seedPath(dir), cdrom: true)], macAddress: isolated ? nil : Self.randomMACAddress(),
-                isolated: isolated, egress: isolated ? egress : nil, harnesses: harnesses.isEmpty ? nil : harnesses.map(\.name))
+                isolated: isolated, egress: isolated ? egress : nil, harnesses: harnesses.isEmpty ? nil : harnesses.map(\.name), storage: data)
             try home.create(config)
             return try home.loadConfig(name)
         } catch {
-            try? fm.removeItem(atPath: dir)
+            for made in [data, dir].compactMap({ $0 }) { try? fm.removeItem(atPath: made) }
             throw error
         }
     }
