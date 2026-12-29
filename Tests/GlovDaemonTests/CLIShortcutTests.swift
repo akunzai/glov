@@ -2,6 +2,7 @@ import Foundation
 import GlovCore
 import GlovDaemonAPI
 import Testing
+@testable import glov
 
 @Suite struct CLIShortcutTests {
     @Test(.timeLimit(.minutes(1)), arguments: ["glov"])
@@ -48,5 +49,17 @@ import Testing
         #expect(prefix.status != 0 && prefix.err.hasPrefix("\(executable): ") && home.vmNames() == ["win11"])
         let removed = try await runglov(["vm", "rm", "win11", "--yes"], home: home, executable: executable)
         #expect(removed.status == 0 && home.vmNames().isEmpty, "\(removed.err)")
+    }
+
+    @Test func vmLandTakesTheFullCommitReviewed() throws {
+        let commit = String(repeating: "0a", count: 20)
+        for arguments in [["p", "--yes=\(commit)"], ["p", "--yes", commit.uppercased()]] {
+            let land = try VMCommand.Land.parse(arguments)
+            #expect(land.vm == "p" && land.branch == nil && land.yes == commit)
+        }
+        #expect(try VMCommand.Land.parse(["p"]).yes == nil)
+        for bad in [["p", "--yes"], ["p", "--yes", "work"], ["p", "--yes=\(commit.prefix(12))"], ["p", "-y"]] {
+            #expect(throws: (any Error).self, "\(bad)") { try VMCommand.Land.parse(bad) }
+        }
     }
 }
