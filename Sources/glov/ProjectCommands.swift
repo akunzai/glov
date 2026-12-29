@@ -31,7 +31,8 @@ extension VMCommand {
             abstract: "Make a project VM's new commits on the checked-out branch yours, signed here, and give the branch back (git mode).",
             discussion: """
                 Fetches the guest's branches, lists the guest's commits that the checked-out branch lacks (by content) for you \
-                to review, and once you agree (--yes without a terminal) makes each again with git cherry-pick: each keeps its \
+                to review, and once you agree makes each again with git cherry-pick. Without a terminal it prints the \
+                --yes=COMMIT to run once you reviewed them, which lands only while the guest's branch is still at COMMIT. Each keeps its \
                 author, you are the committer, and it is signed as your git config signs (commit.gpgsign), with your key, \
                 which never enters the guest. Then it gives the guest the branch (--force-with-lease against what it \
                 fetched), so the agent can push it and open a pull request with your signatures intact. The agent must not \
@@ -42,15 +43,26 @@ extension VMCommand {
                 """)
         @Argument(help: "VM name or unique prefix.") var vm: String
         @Argument(help: "The branch to land: the checked-out one (the default).") var branch: String?
-        @Flag(name: .shortAndLong, help: "Land without asking, once you reviewed the commits (needed without a terminal).") var yes = false
+        @Option(
+            help: ArgumentHelp(
+                "Land without asking, only while the guest's branch is at this commit, the full hash you reviewed: run without --yes to see it (needed without a terminal).",
+                valueName: "commit"),
+            transform: { value in
+                let commit = value.lowercased()
+                guard ProjectRepo.isFullCommit(commit) else { throw ValidationError("--yes takes a full commit hash, not '\(value)'") }
+                return commit
+            }) var yes: String?
 
         func run() async throws {
             try await report {
                 let (repo, _) = try await ProjectVM.running(vm)
-                try await repo.land(branch: branch) { question in
-                    if yes { return true }
+                try await repo.land(branch: branch) { question, commit in
+                    if let yes {
+                        try ProjectRepo.reviewed(yes, commit: commit)
+                        return true
+                    }
                     guard isatty(STDIN_FILENO) == 1 else {
-                        throw ValidationError("landing them needs your yes: run in a terminal, or with --yes once you reviewed them")
+                        throw ValidationError("landing them needs your yes: run in a terminal, or with --yes=\(commit) once you reviewed them")
                     }
                     FileHandle.standardError.write(Data(question.utf8))
                     return ["y", "yes"].contains((readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased())

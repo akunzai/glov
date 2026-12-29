@@ -167,11 +167,13 @@ import Testing
         for (k, v) in [("gpg.format", "ssh"), ("user.signingkey", key), ("commit.gpgsign", "true")] {
             try await Fixture.git(["-C", f.mac, "config", k, v])
         }
-        var asked: String?
-        try await f.repo.land(branch: nil) { asked = $0; return true }
+        var asked: String?, about: String?
+        let tip = try await Fixture.git(["-C", f.guest, "rev-parse", "HEAD"])
+        try await f.repo.land(branch: nil) { asked = $0; about = $1; return true }
         #expect(asked == "make them again on main as your commits? [y/N] ")
+        #expect(about == tip)
         #expect(f.log.text.contains("glov-t/main has 2 commits for main:"))
-        #expect(f.log.text.contains("review them first: git log -p main..refs/remotes/glov-t/main"))
+        #expect(f.log.text.contains("review them first: git log -p main..\(tip)"))
         #expect(f.log.text.contains("main is yours now, here and in t"))
         let landed = try await Fixture.git(["-C", f.mac, "log", "-2", "--format=%s|%an|%cn", "main"])
         #expect(landed == "c.txt|t|Owner\nb.txt|t|Owner")
@@ -183,7 +185,7 @@ import Testing
         #expect(try await landRefs(f).isEmpty)
         // Again: nothing left.
         f.log.lines.withLock { $0 = [] }
-        try await f.repo.land(branch: nil) { _ in Issue.record("asked again"); return false }
+        try await f.repo.land(branch: nil) { _, _ in Issue.record("asked again"); return false }
         #expect(f.log.text.contains("glov-t/main has nothing main lacks"))
     }
 
@@ -192,15 +194,15 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         try await guestCommits(f, ["b.txt"])
         let before = try await Fixture.git(["-C", f.mac, "rev-parse", "main"])
-        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _ in false } }
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in false } }
         #expect(try await Fixture.git(["-C", f.mac, "rev-parse", "main"]) == before)
         #expect(try await landRefs(f).isEmpty)
-        do { try await f.repo.land(branch: "other") { _ in true } } catch {
+        do { try await f.repo.land(branch: "other") { _, _ in true } } catch {
             #expect("\(error)".hasPrefix("check other out in \(f.mac) first"))
         }
         // Changes not committed on the Mac stop it before anything moves.
         try Data("dirty\n".utf8).write(to: URL(fileURLWithPath: f.mac + "/a.txt"))
-        do { try await f.repo.land(branch: nil) { _ in true }; Issue.record("landed") } catch {
+        do { try await f.repo.land(branch: nil) { _, _ in true }; Issue.record("landed") } catch {
             #expect("\(error)".contains("has changes not committed"))
         }
     }
@@ -211,17 +213,17 @@ import Testing
         _ = await f.repo.push(guest: f.guest, run: f.run)
         try await f.commit(f.guest, "a.txt", "guest\n")
         try await f.commit(f.mac, "a.txt", "mac\n")
-        do { try await f.repo.land(branch: nil) { _ in true }; Issue.record("landed") } catch {
+        do { try await f.repo.land(branch: nil) { _, _ in true }; Issue.record("landed") } catch {
             #expect("\(error)".contains("the cherry-pick stopped: fix that in \(f.mac)"))
         }
-        do { try await f.repo.land(branch: nil) { _ in true }; Issue.record("landed") } catch {
+        do { try await f.repo.land(branch: nil) { _, _ in true }; Issue.record("landed") } catch {
             #expect("\(error)".hasPrefix("a cherry-pick is under way"))
         }
         try Data("both\n".utf8).write(to: URL(fileURLWithPath: f.mac + "/a.txt"))
         try await Fixture.git(["-C", f.mac, "add", "a.txt"])
         try await Fixture.git(["-C", f.mac, "-c", "core.editor=true", "cherry-pick", "--continue"])
         f.log.lines.withLock { $0 = [] }
-        try await f.repo.land(branch: nil) { _ in Issue.record("asked again"); return false }
+        try await f.repo.land(branch: nil) { _, _ in Issue.record("asked again"); return false }
         #expect(f.log.text.contains("main is yours now"))
         #expect(try String(contentsOfFile: f.guest + "/a.txt", encoding: .utf8) == "both\n")
         #expect(try await landRefs(f).isEmpty)
@@ -233,7 +235,7 @@ import Testing
         try await guestCommits(f, ["b.txt"])
         // The guest commits while the owner reviews.
         do {
-            try await f.repo.land(branch: nil) { _ in
+            try await f.repo.land(branch: nil) { _, _ in
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/sh")
                 p.arguments = ["-c", "cd \"$1\" && echo c > c.txt && git add c.txt && git -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q -m c.txt", "sh", f.guest]
@@ -247,7 +249,7 @@ import Testing
         }
         #expect(try await landRefs(f) == "refs/glov-land/t/main.landed")
         f.log.lines.withLock { $0 = [] }
-        try await f.repo.land(branch: nil) { _ in true }
+        try await f.repo.land(branch: nil) { _, _ in true }
         #expect(f.log.text.contains("glov-t/main has 1 commit for main:"))
         #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "c.txt\nb.txt\na.txt")
         #expect(try await landRefs(f).isEmpty)
@@ -262,9 +264,33 @@ import Testing
         try await Fixture.git(["-C", f.guest, "checkout", "-q", "main"])
         try await f.commit(f.guest, "c.txt", "c\n")
         try await Fixture.git(["-C", f.guest, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "merge", "-q", "--no-edit", "side"])
-        do { try await f.repo.land(branch: nil) { _ in true }; Issue.record("landed") } catch {
+        do { try await f.repo.land(branch: nil) { _, _ in true }; Issue.record("landed") } catch {
             #expect("\(error)".hasPrefix("glov-t/main has merge commits that main lacks: land them by hand"))
         }
+    }
+
+    @Test func aReviewLandsOnlyTheCommitReviewed() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        let reviewed = try await Fixture.git(["-C", f.guest, "rev-parse", "HEAD"])
+        let before = try await Fixture.git(["-C", f.mac, "rev-parse", "main"])
+        try await f.commit(f.guest, "c.txt", "c\n")
+        let now = try await Fixture.git(["-C", f.guest, "rev-parse", "HEAD"])
+        // The branch moved on since the review, and a short hash or a name is not the commit.
+        for stale in [reviewed, String(now.prefix(12)), "main"] {
+            do {
+                try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(stale, commit: $1); return true }
+                Issue.record("landed \(stale)")
+            } catch {
+                #expect("\(error)".contains("the guest's branch is at \(now), not at the commit you reviewed"))
+                #expect("\(error)".contains("git log -p \(stale)..\(now)), then run again with --yes=\(now)"))
+            }
+        }
+        #expect(try await Fixture.git(["-C", f.mac, "rev-parse", "main"]) == before)
+        #expect(try await landRefs(f).isEmpty)
+        try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(now, commit: $1); return true }
+        #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "c.txt\nb.txt\na.txt")
     }
 
     // MARK: glov vm delete
@@ -281,7 +307,7 @@ import Testing
         _ = await f.repo.fetch(branch: nil)
         #expect(await f.repo.unlanded() == ["glov-t/main: 2 commits main lacks", "glov-t/side: 3 commits HEAD lacks"])
         try await Fixture.git(["-C", f.guest, "checkout", "-q", "main"])
-        try await f.repo.land(branch: nil) { _ in true }
+        try await f.repo.land(branch: nil) { _, _ in true }
         #expect(await f.repo.unlanded() == ["glov-t/side: 1 commit HEAD lacks"])
     }
 

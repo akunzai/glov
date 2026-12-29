@@ -337,8 +337,9 @@ a link, see `CloudInitSeed.networkConfig`).
   starts, fetches, stops and lists the commit.
 - Project harness, vm land: on that git-mode VM, with the throwaway repository signing (`gpg.format ssh`,
   `commit.gpgsign true` and a test `user.signingkey`) and a Mac commit the guest lacks, a guest commit, then
-  `glov vm land <vm>` without a terminal lists `<n> commit(s) for main` with author and a stat line and refuses without
-  `--yes`; `--yes` prints `main is yours now`, `git log --format=%G?` shows `G` on the landed commit, the guest's
+  `glov vm land <vm>` without a terminal lists `<n> commit(s) for main` with author and a stat line and refuses,
+  printing the `--yes=<commit>` to use; a bare `--yes` is refused; `--yes=<commit>` prints `main is yours now`,
+  `git log --format=%G?` shows `G` on the landed commit, the guest's
   `git log` has the same hashes and a clean tree, and no `refs/glov-land/` ref remains. The conflict, a guest that
   committed meanwhile, and merge commits are covered by `ProjectRepoTests`. Then a guest commit, `glov vm stop <vm>`
   prints `fetched <vm>'s branches`; `glov vm delete <vm>` without a terminal lists `glov-<vm>/main: 1 commit main lacks`

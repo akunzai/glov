@@ -171,10 +171,10 @@ public struct ProjectRepo: Sendable {
     func landedRef(_ branch: String) -> String { landRef(branch) + ".landed" }
 
     /// `glov vm land`: the guest's new commits on `requested` (the checked-out branch by default) made again on the local
-    /// branch once the owner agrees (`confirm` gets the question), so they are the owner's commits, signed as the owner's
-    /// git config signs; then the branch goes back to the guest, which may push it and open a pull request with the
-    /// signatures intact.
-    public func land(branch requested: String?, confirm: (_ question: String) async throws -> Bool) async throws {
+    /// branch once the owner agrees (`confirm` gets the question and the guest's commit it is about), so they are the
+    /// owner's commits, signed as the owner's git config signs; then the branch goes back to the guest, which may push
+    /// it and open a pull request with the signatures intact.
+    public func land(branch requested: String?, confirm: (_ question: String, _ commit: String) async throws -> Bool) async throws {
         let current = await currentBranch()
         guard let branch = requested ?? current, branch == current else {
             throw Failure("check \(requested ?? "a branch") out in \(dir) first: glov vm land makes the guest's commits again on the checked-out branch")
@@ -220,8 +220,8 @@ public struct ProjectRepo: Sendable {
         let indent = { (text: String) in text.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n") }
         say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(indent(log))"
             + (stat.isEmpty ? "" : "\n" + indent(String(stat.split(separator: "\n").last ?? ""))))
-        say("review them first: git log -p \(branch)..\(theirs)")
-        guard try await confirm("make them again on \(branch) as your commits? [y/N] ") else { throw Failure("not landed") }
+        say("review them first: git log -p \(branch)..\(sha)")
+        guard try await confirm("make them again on \(branch) as your commits? [y/N] ", sha) else { throw Failure("not landed") }
         let tip = try await git(["rev-parse", "HEAD"])
         try await git(["update-ref", landBase(branch), tip])
         try await git(["update-ref", pending, sha])
@@ -235,6 +235,16 @@ public struct ProjectRepo: Sendable {
             throw error
         }
         try await pushBack(branch, sha)
+    }
+
+    /// A commit's full hash, SHA-1 or SHA-256, in lower case: a shorter one, or a ref, may come to name another commit.
+    public static func isFullCommit(_ s: String) -> Bool { (s.count == 40 || s.count == 64) && s.allSatisfy { "0123456789abcdef".contains($0) } }
+
+    /// Refuses to land the guest's branch at `commit` unless that is the commit the owner reviewed.
+    public static func reviewed(_ reviewed: String, commit: String) throws {
+        guard reviewed == commit else {
+            throw Failure("not landed: the guest's branch is at \(commit), not at the commit you reviewed; see what differs (git log -p \(reviewed)..\(commit)), then run again with --yes=\(commit)")
+        }
     }
 
     /// A cherry-pick stopped at a conflict.
