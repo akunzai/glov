@@ -182,8 +182,9 @@ private func attaching(pid: Int32) -> [VMConfig.Engine: any VMEngine] { attachin
         f.fake.files[WindowsAssets.setupLogPath] = Data("Installing OpenSSH\r\nThe remote name could not be resolved: 'github.com'\r\n".utf8)
         f.fake.files[WindowsAssets.setupFailedMarker] = Data("OpenSSH: The remote name could not be resolved: 'github.com'".utf8)
 
-        let waiting = Task { await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30]) }
+        // Attached first: that replaces the fixture's Guest Service channel, and a wait in between says the VM is not running.
         #expect(await f.dispatcher.attachRunning() == ["win11"])
+        let waiting = Task { await f.failure(Method.vmWait, ["vm": "win11", "state": "guest-ready", "timeout": 30]) }
         await f.dispatcher.installEndedForTesting("win11")
 
         let status = try await f.client.call(Method.vmStatus, Params.VM(vm: "win11"), as: Results.VMInfo.self)
@@ -193,7 +194,7 @@ private func attaching(pid: Int32) -> [VMConfig.Engine: any VMEngine] { attachin
         #expect(status.installFailure?.contains("The remote name could not be resolved: 'github.com'") == true)
         #expect(!FileManager.default.fileExists(atPath: unattend))
         let waitErr = await waiting.value
-        #expect(waitErr?.message.contains("setup.ps1 failed at OpenSSH") == true)
+        #expect(waitErr?.message.contains("setup.ps1 failed at OpenSSH") == true, "\(waitErr?.message ?? "no error")")
 
         // Timeout while the Guest Service is ready still captures the tail of C:\glov-setup.log.
         var short = fast
