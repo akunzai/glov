@@ -260,7 +260,7 @@ struct VZEngine: VMEngine {
     }
 
     func createSnapshot(_ snapshot: String, of config: VMConfig, running machine: (any Machine)?) async throws {
-        if let vm = await running(machine) { return try await vm.createSnapshot(snapshot) }
+        if let vm = await running(machine) { return try await vm.createSnapshot(snapshot, egress: config.egress) }
         try VZSnapshots.createStopped(config, name: snapshot)
     }
 
