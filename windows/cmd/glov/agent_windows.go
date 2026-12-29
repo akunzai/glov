@@ -473,8 +473,9 @@ type hostRepo struct {
 // git runs git in the repository and returns its trimmed output.
 func (r hostRepo) git(args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if r.sshCommand != "" {
-		cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+r.sshCommand)
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+r.sshCommand)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -489,6 +490,22 @@ func (r hostRepo) git(args ...string) (string, error) {
 		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], msg)
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// fetchGuest fetches from the guest, whose branches land only under
+// refs/remotes/glov-<vm>/*. It does not follow the guest's .gitmodules into
+// submodule fetches.
+func (r hostRepo) fetchGuest(vm string) error {
+	_, err := r.git("fetch", "-q", "--no-recurse-submodules", project.Remote(vm))
+	return err
+}
+
+// pushGuest pushes branch ref to the guest, without this PC's pre-push
+// hooks: they are for its forges (git-lfs's would try to upload to the guest).
+func (r hostRepo) pushGuest(vm, ref string, options ...string) error {
+	args := append([]string{"push", "-q", "--no-verify"}, options...)
+	_, err := r.git(append(args, project.Remote(vm), ref+":"+ref)...)
+	return err
 }
 
 // remoteURLs are the URLs of the repository's remotes other than glov's.
@@ -578,11 +595,7 @@ func (r *hostRepo) connect(ctx context.Context, c caller, vm, guest string) erro
 // useSSH makes git reach the guest with Windows' ssh and glov's ssh_config,
 // which must hold VM vm's host (connect writes it).
 func (r *hostRepo) useSSH(vm string) error {
-	dir, err := glovUserDir()
-	if err != nil {
-		return err
-	}
-	config := filepath.Join(dir, "ssh_config")
+	config := sshConfigPath()
 	if text, _ := os.ReadFile(config); !strings.Contains(string(text), "Host "+project.Host(vm)+"\n") {
 		return fmt.Errorf("%s has no host %s: run glov claude (or codex, agy) in the project first", config, project.Host(vm))
 	}
@@ -627,7 +640,7 @@ func (r hostRepo) push(ctx context.Context, c caller, vm, guest string) string {
 		fmt.Fprintf(os.Stderr, "warning: %d changes not committed stay on Windows; the guest gets only commits\n", len(strings.Split(status, "\n")))
 	}
 	remote := project.Remote(vm)
-	if _, err := r.git("fetch", "-q", remote); err != nil {
+	if err := r.fetchGuest(vm); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: fetching from the guest failed: %v\n", err)
 	}
 	ref, theirs := "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch
@@ -641,7 +654,7 @@ func (r hostRepo) push(ctx context.Context, c caller, vm, guest string) string {
 			return r.checkout(ctx, c, vm, guest, branch)
 		}
 	}
-	if _, err := r.git("push", "-q", remote, ref+":"+ref); err != nil {
+	if err := r.pushGuest(vm, ref); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %s was not pushed to the guest, which keeps its own state: %v\n", branch, err)
 		return branch
 	}
@@ -664,7 +677,7 @@ func (r hostRepo) checkout(ctx context.Context, c caller, vm, guest, branch stri
 // hooks and copies no config: nothing of the guest's runs on Windows.
 func (r hostRepo) fetch(vm, branch string) bool {
 	remote := project.Remote(vm)
-	if _, err := r.git("fetch", "-q", remote); err != nil {
+	if err := r.fetchGuest(vm); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: fetching from the guest failed: %v\n", err)
 		return false
 	}
@@ -681,14 +694,16 @@ func (r hostRepo) fetch(vm, branch string) bool {
 	return true
 }
 
-// writeSSHConfig puts VM vm's Host block in %LOCALAPPDATA%\glov\ssh_config,
-// and returns that file's path.
+// sshConfigPath is glov's ssh_config, in the glov home.
+func sshConfigPath() string { return filepath.Join(service.Home(), "ssh_config") }
+
+// writeSSHConfig puts VM vm's Host block in glov's ssh_config, and returns
+// that file's path.
 func writeSSHConfig(vm string, files sshFiles) (string, error) {
-	dir, err := glovUserDir()
-	if err != nil {
+	path := sshConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "ssh_config")
 	// The installed glov, which upgrades keep in place, rather than
 	// whichever copy runs now.
 	glov := filepath.Join(service.BinDir(), "glov.exe")
@@ -799,11 +814,11 @@ func includeSSHConfig(path string) {
 	}
 }
 
-// removeSSHHost drops VM vm's block from glov's ssh_config.
+// removeSSHHost drops deleted VM vm's block from glov's ssh_config, but not
+// that of a VM glovd did not delete (see removeSSHFiles).
 func removeSSHHost(vm string) {
-	dir, err := glovUserDir()
-	if err != nil {
+	if vmRemains(vm) {
 		return
 	}
-	editSSHConfig(filepath.Join(dir, "ssh_config"), func(text string) string { return project.WithoutSSHHost(text, vm) })
+	editSSHConfig(sshConfigPath(), func(text string) string { return project.WithoutSSHHost(text, vm) })
 }

@@ -184,7 +184,7 @@ func (r hostRepo) pickInProgress() bool {
 // of its own, unless its branch moved on since glov fetched sha.
 func (r hostRepo) pushBack(vm, branch, sha string) error {
 	ref := "refs/heads/" + branch
-	_, err := r.git("push", "-q", "--force-with-lease="+ref+":"+sha, project.Remote(vm), ref+":"+ref)
+	err := r.pushGuest(vm, ref, "--force-with-lease="+ref+":"+sha)
 	r.git("update-ref", "-d", landRef(vm, branch))
 	r.git("update-ref", "-d", landBase(vm, branch))
 	if err != nil {
