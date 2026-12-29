@@ -130,6 +130,12 @@ func ensureKey(files sshFiles, vm string) (string, error) {
 	return strings.TrimSpace(string(pub)), nil
 }
 
+// vmRemains reports a VM called vm in this shell's glov home.
+func vmRemains(vm string) bool {
+	_, err := os.Lstat(filepath.Join(store.Store{Root: service.Home()}.Dir(vm), "vm.json"))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 // removeSSHFiles drops a deleted VM's SSH client files, so a new VM of the
 // same name gets a new key and is not taken for a changed host, and its
 // live shares' state. A live share's agent may hold its log open for a
@@ -141,7 +147,7 @@ func removeSSHFiles(vm string) {
 	if err != nil {
 		return
 	}
-	if _, err := os.Lstat(filepath.Join(files.dir, "vm.json")); !errors.Is(err, os.ErrNotExist) {
+	if vmRemains(vm) {
 		return
 	}
 	for deadline := time.Now().Add(3 * liveVMPoll); os.RemoveAll(files.dir) != nil && time.Now().Before(deadline); {

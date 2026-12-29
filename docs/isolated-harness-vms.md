@@ -166,7 +166,7 @@ the mode. In git mode:
   runs on Windows until you merge it. `glov vm fetch <vm>` fetches while the harness works, and `glov vm stop`
   (without `--force`) fetches before it stops the VM, so what `glov vm delete` lists includes the agent's work after
   you left. The guest can never push to the Windows repository.
-- git reaches the guest over SSH as the host `glov-<vm>`, written to `%LOCALAPPDATA%\glov\ssh_config` with the VM's
+- git reaches the guest over SSH as the host `glov-<vm>`, written to `ssh_config` in the glov home with the VM's
   key and glov's relay. glov's own git calls use Windows' ssh with that file. The first run in a terminal offers to
   add an `Include` of it at the top of `~/.ssh/config`, so `git fetch glov-<vm>` also works by hand; glov remembers a
   no. The `Include` names the file from `~` (`~/AppData/Local/glov/ssh_config`) when it is in your profile: Git for

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +43,58 @@ func TestDeletingAVMLeavesAnotherHomesVM(t *testing.T) {
 	removeSSHFiles("dev")
 	if !there(disk) {
 		t.Fatal("deleted a VM glovd did not")
+	}
+}
+
+func TestSSHHostsAreOfTheHomeInUse(t *testing.T) {
+	local, moved := t.TempDir(), filepath.Join(t.TempDir(), "home")
+	t.Setenv("LOCALAPPDATA", local)
+	hosts := func(home string) string {
+		b, _ := os.ReadFile(filepath.Join(home, "ssh_config"))
+		return string(b)
+	}
+	add := func() {
+		t.Helper()
+		files, err := sshFilesFor("dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeSSHConfig("dev", files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standard := filepath.Join(local, "glov")
+	t.Setenv("GLOV_HOME", "")
+	add()
+	before := hosts(standard)
+
+	t.Setenv("GLOV_HOME", moved)
+	add()
+	if !strings.Contains(hosts(moved), "Host glov-dev\n") {
+		t.Error("the VM's host is not in the home in use")
+	}
+	if err := new(hostRepo).useSSH("dev"); err != nil {
+		t.Error(err)
+	}
+	removeSSHHost("dev")
+	if strings.Contains(hosts(moved), "glov-dev") {
+		t.Error("left the deleted VM's host")
+	}
+	if got := hosts(standard); got != before {
+		t.Errorf("changed the default home's hosts to %q", got)
+	}
+
+	// As in removeSSHFiles: a VM that is still there keeps its host.
+	t.Setenv("GLOV_HOME", "")
+	vm := filepath.Join(standard, "vms", "dev")
+	if err := os.MkdirAll(vm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vm, "vm.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeSSHHost("dev")
+	if got := hosts(standard); got != before {
+		t.Errorf("dropped the host of a VM glovd did not delete: %q", got)
 	}
 }
