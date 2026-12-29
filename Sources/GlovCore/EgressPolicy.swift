@@ -212,7 +212,7 @@ extension VMConfig.Egress {
         if privateNetworks {
             var marked = result.privateAllow ?? []
             for form in forms where !marked.contains(form) { marked.append(form) }
-            result.privateAllow = marked
+            result.privateAllow = marked.isEmpty ? nil : marked
         }
         return result
     }

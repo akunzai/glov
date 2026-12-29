@@ -206,22 +206,16 @@ public actor Dispatcher {
             let name = try resolve(p.vm)
             guard let hosts = p.hosts, !hosts.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "hosts: name at least one host") }
             let allow = method == Method.egressAllow
-            return try JSONValue(encoding: try await editEgress(name) { egress in
-                egress = try Self.applying(egress, .allowlist(allow: allow, mcp: p.mcp == true, private: p.private == true), vm: name, tmpfs: [])
-                egress = try allow ? egress.allowing(hosts, privateNetworks: p.private == true) : egress.removing(hosts)
-            })
+            return try JSONValue(encoding: try await Self.egressResult(editEgress(name, .allowlist(hosts, allow: allow, mcp: p.mcp == true, private: p.private == true))))
         case Method.egressMCP:
             let p = try params.decode(Params.EgressMCP.self)
-            return try JSONValue(encoding: try await editEgress(try resolve(p.vm)) { $0.mcpEdits = p.enabled ? true : nil })
+            return try JSONValue(encoding: try await Self.egressResult(editEgress(resolve(p.vm), .mcpEdits(p.enabled))))
         case Method.egressMode:
             let p = try params.decode(Params.EgressMode.self)
             let name = try resolve(p.vm)
-            let declared = try tmpfsDeclared(home.loadConfig(name))
-            let saved = try await changeEgress(name) { egress in
-                egress = try Self.applying(egress, .mode(open: p.open, allowPlainSecrets: p.allowPlainSecrets == true), vm: name, tmpfs: declared)
-            }
+            let saved = try await editEgress(name, .mode(open: p.open, allowPlainSecrets: p.allowPlainSecrets == true))
             try await guestFollows([saved])
-            return try JSONValue(encoding: Self.egressResult(name, saved.config))
+            return try JSONValue(encoding: Self.egressResult(saved))
         case Method.peerList:
             let vm = try params.decode(Params.Peer.self).vm
             return try JSONValue(encoding: await peerGrants(of: vm.map { try resolve($0) }))
@@ -244,23 +238,12 @@ public actor Dispatcher {
             let p = try params.decode(Params.Trust.self)
             let name = try resolve(p.vm)
             guard let label = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the certificate") }
-            let added: VMConfig.Egress.Trust?
+            let edit: VMConfig.Egress.Edit
             if method == Method.trustAdd {
                 guard let pem = p.certificate else { throw RPCError(code: RPCError.invalidParams, message: "certificate: give the PEM text") }
-                do { added = try TrustedCertificate.make(name: label, pem: pem) } catch { throw RPCError(code: RPCError.failed, message: error.description) }
-            } else { added = nil }
-            let saved = try await changeEgress(name, linux: true) { egress in
-                var list = egress.trust ?? []
-                if let added {
-                    if let i = list.firstIndex(where: { $0.name == added.name }) { list[i] = added } else { list.append(added) }
-                } else {
-                    guard list.contains(where: { $0.name == label }) else {
-                        throw RPCError(code: RPCError.failed, message: "VM \(name) has no trusted certificate named \(label): see glov vm trust list \(name)")
-                    }
-                    list.removeAll { $0.name == label }
-                }
-                egress.trust = list.isEmpty ? nil : list
-            }
+                do { edit = .trust(try TrustedCertificate.make(name: label, pem: pem)) } catch { throw RPCError(code: RPCError.failed, message: error.description) }
+            } else { edit = .untrust(name: label) }
+            let saved = try await editEgress(name, edit, linux: true)
             try await guestFollows([saved])
             return try JSONValue(encoding: Self.trustResult(name, saved.config))
         case Method.secretSet, Method.secretSource:
@@ -290,10 +273,7 @@ public actor Dispatcher {
             let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
             var saved: [SavedSettings] = []
             for vm in holders {
-                saved.append(try await changeEgress(vm, linux: true) { egress in
-                    egress.secrets = egress.secrets?.filter { $0 != name }
-                    if egress.secrets?.isEmpty == true { egress.secrets = nil }
-                })
+                saved.append(try await editEgress(vm, .forget(name: name), linux: true))
             }
             try await guestFollows(saved)
             return .object([:])
@@ -308,12 +288,9 @@ public actor Dispatcher {
                     throw RPCError(code: RPCError.failed, message: "no secret named \(unknown.joined(separator: ", ")): define it with glov secret set or glov secret source")
                 }
             }
-            let grant = method == Method.secretGrant
-            let declared = try tmpfsDeclared(home.loadConfig(name))
-            let saved = try await changeEgress(name, linux: true) { egress in
-                let edit: VMConfig.Egress.Edit = grant ? .grant(names: names, allowPlainSecrets: p.allowPlainSecrets == true) : .revoke(names: names)
-                egress = try Self.applying(egress, edit, vm: name, tmpfs: declared)
-            }
+            let edit: VMConfig.Egress.Edit =
+                method == Method.secretGrant ? .grant(names: names, allowPlainSecrets: p.allowPlainSecrets == true) : .revoke(names: names)
+            let saved = try await editEgress(name, edit, linux: true)
             try await guestFollows([saved])
             return try JSONValue(encoding: try await secretGrants(name))
         case Method.secretLogin:
@@ -337,15 +314,8 @@ public actor Dispatcher {
             if add.isEmpty && remove.isEmpty {
                 return try JSONValue(encoding: Results.SecretRepos(vm: name, repos: try isolatedConfig(name, linux: true).egress?.repos ?? []))
             }
-            _ = try await editEgress(name, linux: true) { egress in
-                var repos = egress.repos ?? []
-                let missing = remove.filter { !repos.contains($0) }
-                guard missing.isEmpty else { throw RPCError(code: RPCError.failed, message: "VM \(name) has no repository \(missing.joined(separator: ", "))") }
-                repos.removeAll { remove.contains($0) }
-                for r in add where !repos.contains(r) { repos.append(r) }
-                egress.repos = repos.isEmpty ? nil : repos
-            }
-            return try JSONValue(encoding: Results.SecretRepos(vm: name, repos: try home.loadConfig(name).egress?.repos ?? []))
+            let saved = try await editEgress(name, .repos(add: add, remove: remove), linux: true)
+            return try JSONValue(encoding: Results.SecretRepos(vm: name, repos: saved.config.egress?.repos ?? []))
         case Method.secretGrants:
             let p = try params.decode(Params.SecretGrant.self)
             let name = try resolve(p.vm)
@@ -961,24 +931,18 @@ public actor Dispatcher {
     func startGuestServiceForTesting(_ config: VMConfig) async { await runtime(config.name).startGuestService(config) }
     func stopGuestServiceForTesting(_ name: String) async { await runtime(name).stopGuestService() }
 
-    /// Changes an isolated VM's egress settings in vm.json through `GlovHome.change`, so no other vm.json writer
+    /// Applies `edit` to an isolated VM's egress settings in vm.json through `GlovHome.change`, so no other vm.json writer
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
-    /// re-reads vm.json for every connection, so this applies to the next one.
-    private func editEgress(_ name: String, linux: Bool = false, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void) async throws -> Results.Egress {
-        Self.egressResult(name, try await changeEgress(name, linux: linux, change).config)
-    }
-
-    /// `editEgress`, answering with what `guestFollows` needs.
-    private func changeEgress(
-        _ name: String, linux: Bool = false, requests: Set<GuestSettingChange.Request> = [],
-        _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
+    /// re-reads vm.json for every connection, so this applies to the next one; the guest follows with `guestFollows`.
+    private func editEgress(
+        _ name: String, _ edit: VMConfig.Egress.Edit, linux: Bool = false, requests: Set<GuestSettingChange.Request> = []
     ) async throws -> SavedSettings {
         try await exclusive(name) {
-            _ = try await self.isolatedConfig(name, linux: linux)
-            return try self.home.change(name, requests: requests) { config in
-                var egress = config.egress ?? .init()
-                try change(&egress)
-                config.egress = egress
+            let tmpfs = await self.tmpfsDeclared(try self.isolatedConfig(name, linux: linux))
+            do {
+                return try self.home.change(name, requests: requests) { $0.egress = try ($0.egress ?? .init()).applying(edit, vm: name, tmpfs: tmpfs) }
+            } catch let refusal as VMConfig.Egress.Refusal {
+                throw RPCError(code: refusal.code == .plainSecrets ? RPCError.plainSecrets : RPCError.failed, message: refusal.message)
             }
         }
     }
@@ -1011,15 +975,8 @@ public actor Dispatcher {
             }
             try await secrets.set(profile.secretName(vm: name, secret.name), hosts: secret.hosts, value: value)
         }
-        let saved = try await changeEgress(name, requests: [.harnessSignIn, .secretValues]) { egress in
-            var subscribed = egress.subscriptions ?? []
-            if !subscribed.contains(harness) { subscribed.append(harness) }
-            egress.subscriptions = subscribed
-            for host in sub.runtime where !egress.allow.contains(host) { egress.allow.append(host) }
-            var granted = egress.secrets ?? []
-            for n in names where !granted.contains(n) { granted.append(n) }
-            egress.secrets = granted
-        }
+        let saved = try await editEgress(
+            name, .signIn(harness: harness, hosts: sub.runtime, secrets: names), requests: [.harnessSignIn, .secretValues])
         try await guestFollows([saved], lead: "signed in on the Mac")
         let defined = Set(try await secrets.list().map(\.name))
         return .init(vm: name, harness: harness, command: sub.signIn, missing: names.filter { !defined.contains($0) })
@@ -1037,13 +994,9 @@ public actor Dispatcher {
         let others = (try home.loadConfig(name).harnesses ?? []).filter { $0 != harness }.compactMap { h in harnessProfiles.first { $0.name == h } }
         let subscribedOthers = Set(try home.loadConfig(name).egress?.subscriptions ?? [])
         let needed = Set(others.flatMap { p in p.runtime + (subscribedOthers.contains(p.name) ? p.subscription?.runtime ?? [] : []) } + profile.runtime)
-        let saved = try await changeEgress(name, requests: [.harnessSignIn, .secretValues]) { egress in
-            egress.subscriptions = egress.subscriptions?.filter { $0 != harness }
-            if egress.subscriptions?.isEmpty == true { egress.subscriptions = nil }
-            egress.allow.removeAll { sub.runtime.contains($0) && !needed.contains($0) }
-            egress.secrets = egress.secrets?.filter { !names.contains($0) }
-            if egress.secrets?.isEmpty == true { egress.secrets = nil }
-        }
+        let saved = try await editEgress(
+            name, .signOut(harness: harness, hosts: sub.runtime.filter { !needed.contains($0) }, secrets: names),
+            requests: [.harnessSignIn, .secretValues])
         for n in names { _ = try await secrets.remove(n) }
         try await guestFollows([saved], lead: "signed out on the Mac")
         return .init(vm: name, harness: harness)
@@ -1129,16 +1082,11 @@ public actor Dispatcher {
         (config.harnesses ?? []).compactMap { h in harnessProfiles.first { $0.name == h } }
     }
 
-    /// `egress` with `edit` applied (`VMConfig.Egress.applying`); a refusal reaches the caller as its RPC error.
-    static func applying(_ egress: VMConfig.Egress, _ edit: VMConfig.Egress.Edit, vm: String, tmpfs: Set<String>) throws -> VMConfig.Egress {
-        do { return try egress.applying(edit, vm: vm, tmpfs: tmpfs) } catch let refusal as VMConfig.Egress.Refusal {
-            throw RPCError(code: refusal.code == .plainSecrets ? RPCError.plainSecrets : RPCError.failed, message: refusal.message)
-        }
-    }
-
     private static func trustResult(_ name: String, _ config: VMConfig) -> Results.Trust {
         Results.Trust(vm: name, certificates: (config.egress?.trust ?? []).map(TrustedCertificate.summary))
     }
+
+    private static func egressResult(_ saved: SavedSettings) -> Results.Egress { egressResult(saved.config.name, saved.config) }
 
     private static func egressResult(_ name: String, _ config: VMConfig) -> Results.Egress {
         Results.Egress(
