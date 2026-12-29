@@ -37,15 +37,25 @@ public enum VZConfiguration {
         try? fm.moveItem(atPath: config.consoleLogPath, toPath: config.previousConsoleLogPath)
     }
 
+    /// `config.cpus` within what VZ allows.
+    static func cpuCount(_ cpus: Int) -> Int {
+        min(max(cpus, VZVirtualMachineConfiguration.minimumAllowedCPUCount), VZVirtualMachineConfiguration.maximumAllowedCPUCount)
+    }
+
+    /// `config.memory` in bytes within what VZ allows, which wants a whole number of MiB; nil when it cannot be read.
+    static func memorySize(_ memory: String) -> UInt64? {
+        VMConfig.bytes(memory).map {
+            min(max($0 & ~UInt64((1 << 20) - 1), VZVirtualMachineConfiguration.minimumAllowedMemorySize), VZVirtualMachineConfiguration.maximumAllowedMemorySize)
+        }
+    }
+
     /// The configuration, not validated (validation needs the virtualization entitlement). Expects `prepareState` to have run.
     /// Opens a new console log, which the returned configuration keeps open; the last one becomes `previousConsoleLogPath`.
     public static func make(_ config: VMConfig) throws -> VZVirtualMachineConfiguration {
         let c = VZVirtualMachineConfiguration()
-        c.cpuCount = min(max(config.cpus, VZVirtualMachineConfiguration.minimumAllowedCPUCount), VZVirtualMachineConfiguration.maximumAllowedCPUCount)
-        guard let memory = config.memoryBytes else { throw GlovError.startFailed("cannot read memory size \(String(reflecting: config.memory))") }
-        // VZ wants a whole number of MiB.
-        c.memorySize = min(max(memory & ~UInt64((1 << 20) - 1), VZVirtualMachineConfiguration.minimumAllowedMemorySize),
-            VZVirtualMachineConfiguration.maximumAllowedMemorySize)
+        c.cpuCount = cpuCount(config.cpus)
+        guard let memory = memorySize(config.memory) else { throw GlovError.startFailed("cannot read memory size \(String(reflecting: config.memory))") }
+        c.memorySize = memory
 
         let platform = VZGenericPlatformConfiguration()
         let idData = try Data(contentsOf: URL(fileURLWithPath: config.machineIdentifierPath))

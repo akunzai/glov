@@ -552,7 +552,8 @@ coding-agent harness up for the VM, from a profile in `Sources/GlovCore/Harnesse
   `harness-sessions` from `<glov home>/.sessions/<vm>` (mode 0700) at `/mnt/glov-sessions`, unless `--no-sessions`
   is given, and `glov vm harness install` turns each record directory into a link to `/mnt/glov-sessions/<harness>/`,
   moving what it already held. Records then reach the Mac as they are written, and outlive a revert, a stop or a
-  crash of the VM: shares are not part of a snapshot.
+  crash of the VM: shares are not part of a snapshot (a live one reverts only while the VM has the shares it was taken
+  with, by name and order).
   - They are for review on the Mac, never for resuming there (`claude --resume` and the like): the guest is assumed
     hostile, and a record a Mac harness reads back is a prompt injection into the Mac. The folder is never under the Mac's
     own `~/.claude`, `~/.codex` or `~/.gemini`.

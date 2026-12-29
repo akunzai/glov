@@ -219,6 +219,39 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         #expect(outcome == .start(keepGuestService: false) && restored.value == "egress")
     }
 
+    @Test func aLiveSnapshotOfAnotherVZMachineIsRefusedBeforeAnythingIsGivenUp() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let dir = home.directory(of: "u"), snapshot = dir + "/snapshots/live"
+        let config = VMConfig(
+            name: "u", directory: dir, engine: .vz, cpus: 2, memory: "2G", disk: dir + "/disk.img", firmwareCode: "", tpm: false, isolated: true)
+        try FileManager.default.createDirectory(atPath: snapshot, withIntermediateDirectories: true)
+        for (file, text) in [
+            ("snapshot.json", #"{"name":"live","created":"2026-01-01T00:00:00Z","vmStateSize":1,"live":true}"#),
+            ("machine.json", #"{"cpus":2,"memory":"2G","shares":[]}"#), ("egress.json", #"{"allow":[]}"#),
+            ("disk.img", "then"), ("machine.vzvmsave", ""),
+        ] { try Data(text.utf8).write(to: URL(fileURLWithPath: snapshot + "/" + file)) }
+        try Data("now".utf8).write(to: URL(fileURLWithPath: config.disk!))
+        var vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        vz.screenLocked = { false }
+        let restored = Box("")
+        func revert(_ config: VMConfig) async throws -> SnapshotRevert {
+            try await vz.revertSnapshot("live", of: config, running: nil, checkStart: {}, restoreEgress: { _ in restored.value = "egress" })
+        }
+        var (cpus, memory, shares) = (config, config, config)
+        cpus.cpus = 3
+        memory.memory = "3G"
+        shares.shares = [.init(name: "a", hostPath: "/host/a", guestPath: "/mnt/a")]
+        for (field, changed) in [("cpus", cpus), ("memory", memory), ("shares", shares)] {
+            let error = await #expect(throws: SnapshotError.self) { try await revert(changed) }
+            #expect(error?.description.contains("(\(field) ") == true)
+        }
+        #expect(restored.value.isEmpty)
+        #expect(FileManager.default.contents(atPath: config.disk!) == Data("now".utf8))
+        let outcome = try await revert(config)
+        #expect(outcome == .start(keepGuestService: false) && restored.value == "egress")
+    }
+
     @Test func aVZVMWithoutAVsockMachineGetsNoGuestServiceChannel() {
         let config = VMConfig(name: "u", directory: "/nonexistent/u", engine: .vz, firmwareCode: "", tpm: false)
         let home = GlovHome(path: "/nonexistent")
