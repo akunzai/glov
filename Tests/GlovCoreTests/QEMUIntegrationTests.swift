@@ -10,6 +10,24 @@ private let qemuShare: String? = {
 }()
 
 @Suite struct QEMUIntegrationTests {
+    @Test(.enabled(if: qemuShare != nil, "qemu-system-aarch64, swtpm and the EDK2 firmware are required"), .timeLimit(.minutes(1)))
+    func aQEMUThatNoLongerAnswersIsKilled() async throws {
+        let code = try #require(qemuShare)
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let vars = dir + "/vars.fd"
+        try FileManager.default.copyItem(atPath: code, toPath: vars)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vars)
+        let vm = try VirtualMachine(config: VMConfig(
+            name: "itest", directory: dir, cpus: 1, memory: "256M", firmwareCode: code, firmwareVars: vars, tpm: false))
+        try await vm.start()
+        let pid = try #require(await vm.processID)
+        defer { kill(pid, SIGKILL) }
+        kill(pid, SIGSTOP)
+        await vm.stop(timeout: .zero)
+        #expect(await !vm.isRunning)
+    }
+
     @Test(.enabled(if: qemuShare != nil, "qemu-system-aarch64, swtpm and the EDK2 firmware are required"))
     func bootsToUEFIShellTakesScreenshotTypesAndStops() async throws {
         let code = try #require(qemuShare)
