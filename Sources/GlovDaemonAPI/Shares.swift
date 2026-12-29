@@ -36,18 +36,7 @@ extension GlovHome {
         guard s.hostPath.hasPrefix("/"), FileManager.default.fileExists(atPath: s.hostPath, isDirectory: &isDir), isDir.boolValue,
             let real = HostPath.realpath(s.hostPath)
         else { throw VMConfig.ShareError.invalid("host path \(s.hostPath) is not an existing directory") }
-        // A share is readable by copy_to_vm: it must not expose the VMs' own directories (disks, secrets).
-        let home = HostPath.realpath(path) ?? path
-        // Except the conversation records share glov makes itself, which is a VM's own folder of `<home>/.sessions`.
-        let records = home + "/" + HarnessSessions.folder + "/"
-        let isRecords = s.name == HarnessSessions.shareName && real.hasPrefix(records) && !real.dropFirst(records.count).contains("/")
-            && GlovHome.isValid(name: String(real.dropFirst(records.count)))
-        if !isRecords, HostPath.overlap(home, real) {
-            throw VMConfig.ShareError.invalid("host path \(real) is, holds or lies inside the glov home \(home), which holds VM disks and secrets; share a folder of its own")
-        }
-        if let storage = storageOverlapping(real) {
-            throw VMConfig.ShareError.invalid("host path \(real) is, holds or lies inside \(storage), which holds a VM's disk; share a folder of its own")
-        }
+        if let why = try exposure(of: real, asShare: s.name) { throw VMConfig.ShareError.invalid("host path \(why); share a folder of its own") }
         s.hostPath = real
         if engine == .vz {
             s.guestPath = try VMConfig.Share.linuxGuestPath(s.guestPath.isEmpty ? VMConfig.Share.defaultLinuxGuestPath(name: s.name) : s.guestPath)

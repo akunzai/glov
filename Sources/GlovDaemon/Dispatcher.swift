@@ -722,6 +722,7 @@ public actor Dispatcher {
             let status = await agent.status()
             let previous = status.state == "ready" ? status.bootId : nil
             if self.engine(vm.config).reboot == .host {
+                try self.home.checkBeforeStart(config)  // while the VM still runs
                 try await agent.prepareReboot(force: force)
                 await runtime.stop(timeout: .seconds(60))
                 try await self.startVM(name)

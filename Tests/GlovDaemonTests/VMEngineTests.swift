@@ -124,7 +124,7 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         try home.addShare(vm: "iso", .init(name: "p", hostPath: shared, guestPath: ""))
         _ = try add("moved")
         try home.update("moved") { $0.storage = shared }
-        #expect(await call(d, Method.snapshotRevert, ["vm": "iso", "name": "a"]).error?.message.contains("holds a VM's disk") == true)
+        #expect(await call(d, Method.snapshotRevert, ["vm": "iso", "name": "a"]).error?.message.contains("holds the disk of VM") == true)
         #expect(!engine.calls.contains { $0.hasPrefix("gave up") })
         #expect(await machine.isRunning)
         #expect(try home.loadConfig("iso").egress == now)

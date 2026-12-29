@@ -435,6 +435,8 @@ struct VMCommand: AsyncParsableCommand {
             }
         }
 
+        private var recordsSessions: Bool { engine == .vz && isolated && !harness.isEmpty && !noSessions }
+
         /// Creates the VM; true when it is one to start and wait for (a Linux VM or a Windows install, not a registered disk).
         private func make(_ home: GlovHome) async throws -> Bool {
             if engine == .vz || installsWindows {
@@ -442,6 +444,8 @@ struct VMCommand: AsyncParsableCommand {
                 guard GlovHome.isValid(name: name) else { throw HomeError.invalidName(name) }
                 guard !FileManager.default.fileExists(atPath: home.directory(of: name)) else { throw HomeError.exists(name) }
                 if let storage { try home.checkStorage(storage, for: name) }
+                // The conversation records are shared once the VM exists.
+                if recordsSessions { try home.requireKnownStorage() }
             }
             if engine == .vz {
                 // Provisioning downloads and waits for tools, so it runs off the cooperative pool.
@@ -466,7 +470,7 @@ struct VMCommand: AsyncParsableCommand {
                     }
                 }
                 print("created \(config.directory)/vm.json (engine vz\(isolated ? ", isolated" : "")\(egress == .open ? ", egress open" : ""))")
-                if isolated, !harness.isEmpty, !noSessions {
+                if recordsSessions {
                     let records = HarnessSessions.share(home: home.path, vm: name)
                     for dir in [(records.hostPath as NSString).deletingLastPathComponent, records.hostPath] {
                         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

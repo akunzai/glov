@@ -16,13 +16,10 @@ public enum ProjectShare {
             throw ProvisionError("Project shares must be project directories below /Users/<user> or /Volumes/<volume>, outside secrets directories")
         }
         let ownHome = HostPath.realpath(userHome) ?? userHome
-        let vmHome = HostPath.realpath(home.path) ?? URL(fileURLWithPath: home.path).standardized.path
-        for protected in [ownHome, vmHome] {
-            if real == protected || protected.hasPrefix(real + "/") || (protected == vmHome && real.hasPrefix(protected + "/")) {
-                throw ProvisionError("A project share overlaps a protected home; choose a project directory")
-            }
+        guard real != ownHome, !ownHome.hasPrefix(real + "/") else {
+            throw ProvisionError("A project share holds your home directory; choose a project directory")
         }
-        guard home.storageOverlapping(real) == nil else { throw ProvisionError("A project share overlaps a VM's storage; choose a project directory") }
+        if let why = try home.exposure(of: real, asShare: name) { throw ProvisionError("\(why); choose a project directory") }
         return .init(name: name, hostPath: real, guestPath: real)
     }
 }
