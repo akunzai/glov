@@ -39,6 +39,8 @@ public struct WindowsProvisioner {
     public var dns: [String] = []
     /// Reaches only its egress allowlist once installed (`VMConfig.restrictsNetwork`); nil is a plain VM.
     public var egress: VMConfig.Egress?
+    /// Keep the disk and snapshots in `<storage>/<name>` instead of the VM directory (`GlovHome.makeStorage`).
+    public var storage: String?
     /// Runs a tool and returns its exit status; output never reaches the terminal, so nothing secret can.
     var run: (String, [String]) throws -> (status: Int32, output: String) = LinuxProvisioner.runTool
     /// Whether glovd would start this VM on glov-qemu: only then does it get the balloon device by default.
@@ -203,10 +205,12 @@ public struct WindowsProvisioner {
         }
         try Self.checkGuestServiceBinary(guestServiceBinary)
         let dir = try home.makeVMDirectory(name)
+        var data: String?
         do {
+            data = try storage.map { try home.makeStorage(name, in: $0) }
             let qemuImg: String
             do { qemuImg = try VirtualMachine.findQEMUImg() } catch { throw ProvisionError("\(error) (brew install qemu)") }
-            let disk = Self.diskPath(dir)
+            let disk = Self.diskPath(data ?? dir)
             let r = try run(qemuImg, ["create", "-q", "-f", "qcow2", "-o", "cluster_size=1M,lazy_refcounts=on", disk, String(diskSize)])
             guard r.status == 0 else { throw ProvisionError("qemu-img create failed: \(r.output)") }
 
@@ -232,11 +236,11 @@ public struct WindowsProvisioner {
                 balloon: balloon, balloonAuto: balloon, uuid: UUID().uuidString.lowercased(), diskSerial: VMConfig.randomDiskSerial(),
                 // setup.ps1 installs viogpudo with the other virtio-win drivers while ramfb still shows the install.
                 dns: dns.isEmpty ? nil : dns, display: .virtioGPU,
-                hostPointer: hostPointerSupported() ? true : nil)
+                hostPointer: hostPointerSupported() ? true : nil, storage: data)
             try home.create(config)
             return try home.loadConfig(name)
         } catch {
-            try? fm.removeItem(atPath: dir)
+            for made in [data, dir].compactMap({ $0 }) { try? fm.removeItem(atPath: made) }
             throw error
         }
     }

@@ -227,7 +227,7 @@ public actor VZMachine: Machine {
     public func createSnapshot(_ name: String) async throws {
         guard let vm, vm.state == .running else { throw GlovError.notRunning }
         let staging = try VZSnapshots.begin(config, name: name)
-        let state = staging + "/" + VZSnapshots.stateFile
+        let state = VZSnapshots.stagedStatePath(config, name)
         var paused = false
         do {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in vm.pause { c.resume(with: $0) } }
@@ -238,7 +238,7 @@ public actor VZMachine: Machine {
             let size = (try FileManager.default.attributesOfItem(atPath: state)[.size] as? NSNumber)?.intValue ?? 0
             try VZSnapshots.commit(config, name: name, staging: staging, stateSize: max(size, 1))
         } catch {
-            try? FileManager.default.removeItem(atPath: staging)
+            VZSnapshots.discard(config, name: name)
             if paused { try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in vm.resume { c.resume(with: $0) } } }
             throw error as? SnapshotError ?? SnapshotError.failed((error as NSError).localizedDescription)
         }

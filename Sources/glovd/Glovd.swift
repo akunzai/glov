@@ -29,6 +29,12 @@ struct Glovd: AsyncParsableCommand {
         for name in await dispatcher.attachRunning() { DaemonLog.write("reattached to running VM \(name)") }
         server.start()
         DaemonLog.write("glovd listening on \(home.socketPath)")
+        Task {
+            while true {
+                Task { await dispatcher.stopVMsWithoutStorage() }  // one VM that is slow to stop does not hold up the others
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         let wake = HostWake { Task { await dispatcher.hostWoke() } }
         if !wake.start() { DaemonLog.write("note: cannot watch for the Mac waking; guest clocks are set only after a snapshot restore") }
         if KeepAwake.isEnabled() {

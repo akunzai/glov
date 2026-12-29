@@ -22,6 +22,7 @@ public enum ProjectShare {
                 throw ProvisionError("A project share overlaps a protected home; choose a project directory")
             }
         }
+        guard home.storageOverlapping(real) == nil else { throw ProvisionError("A project share overlaps a VM's storage; choose a project directory") }
         return .init(name: name, hostPath: real, guestPath: real)
     }
 }

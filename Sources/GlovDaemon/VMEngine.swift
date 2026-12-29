@@ -275,6 +275,7 @@ struct VZEngine: VMEngine {
         _ snapshot: String, of config: VMConfig, running machine: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
         let found = try VZSnapshots.find(config, snapshot)
+        try VZSnapshots.requireClones(config, found)
         let vm = await running(machine)
         if vm != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
         // Its restore fails with "permission denied" then, after the running machine was given up.

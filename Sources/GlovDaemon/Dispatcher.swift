@@ -10,6 +10,8 @@ public actor Dispatcher {
     private let guestServiceDirectory: String
     /// The VMs asked for since the daemon started, running or not.
     private var runtimes: [String: VMRuntime] = [:]
+    /// The VMs `stopVMsWithoutStorage` is looking at.
+    private var storageStops: Set<String> = []
     /// Their Windows installs, over or not.
     private var installs: [String: WindowsInstallRun] = [:]
     private let installTiming: InstallTiming
@@ -96,6 +98,21 @@ public actor Dispatcher {
         for vm in runtimes.values where await vm.running() != nil { return true }
         return false
     }
+
+    /// Force-stops the running VMs whose drive has gone (`VMRuntime.stopWithoutStorage`). A VM that an earlier call still
+    /// stops is left to it.
+    public func stopVMsWithoutStorage() async {
+        await withTaskGroup(of: Void.self) { group in
+            for (name, runtime) in runtimes where storageStops.insert(name).inserted {
+                group.addTask {
+                    await runtime.stopWithoutStorage()
+                    await self.endStorageStop(name)
+                }
+            }
+        }
+    }
+
+    private func endStorageStop(_ name: String) { storageStops.remove(name) }
 
     /// Every guest's clock may have stood still while the Mac slept.
     public func hostWoke() async {
@@ -521,6 +538,7 @@ public actor Dispatcher {
         // The VM is stopped: the markers `updateConfig` leaves carry a grown disk to the guest's next session.
         _ = try await Blocking.run { [self] in
             try updateConfig(name) { config, requests in
+                try GlovHome.requireStorage(config)
                 let outcome = try VMConfigurator().configure(
                     config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon,
                     addForwards: addForwards, removeForwardHostPorts: removeForwards, requireChange: requireChange)
@@ -773,11 +791,13 @@ public actor Dispatcher {
 
     private func listSnapshots(_ name: String) async throws -> [SnapshotInfo] {
         let config = try home.loadConfig(name)
+        try GlovHome.requireStorage(config)
         return try await engine(config).listSnapshots(config, running: await machineIfRunning(name))
     }
 
     private func createSnapshot(_ name: String, _ snapshot: String) async throws {
         let config = try home.loadConfig(name)
+        try GlovHome.requireStorage(config)
         let running = await machineIfRunning(name)
         // A live snapshot saves the guest's memory, tmpfs included.
         if running != nil, await guestService(name)?.holdsTmpfsSecrets == true {
@@ -788,6 +808,7 @@ public actor Dispatcher {
 
     private func deleteSnapshot(_ name: String, _ snapshot: String) async throws {
         let config = try home.loadConfig(name)
+        try GlovHome.requireStorage(config)
         try await engine(config).deleteSnapshot(snapshot, of: config, running: await machineIfRunning(name))
     }
 
@@ -845,6 +866,11 @@ public actor Dispatcher {
                 info.install = await self.install(name).progress(started: started, guestReady: agent?.state == "ready")
             }
             return info
+        }
+        if let config, let missing = GlovHome.missingStorage(config) {
+            var agent = await unavailableGuestService(config: config, state: "stopped", reason: "VM is not running")
+            agent.problem = "\(missing) is not there; connect its drive"
+            return .init(name: name, state: "storage unavailable", agent: agent, engine: config.engine.rawValue)
         }
         let state = WindowsInstall.state(running: false, install: install)
         return .init(

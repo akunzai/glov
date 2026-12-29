@@ -48,6 +48,9 @@ actor VMRuntime {
     private var openConsole: Console?
     /// A QEMU VM's balloon target, from start to stop.
     private(set) var balloon: BalloonController?
+    /// The running machine's storage (`VMConfig.storage`), opened when it started. It dies with the mount, so it tells that
+    /// the drive went also after it is back, when the machine still holds the dead files.
+    private var storageHandle: Int32?
 
     init(name: String, host: Host) {
         self.name = name
@@ -135,6 +138,7 @@ actor VMRuntime {
         }
         // Rebuilt from vm.json each time, so edits to the config apply on the next start.
         let config = try host.home.loadConfig(name)
+        try host.home.checkBeforeStart(config)
         let launch = try await host.engine(config).start(config, loadSnapshot: loadSnapshot)
         await began(launch.machine, config, resuming: launch.attached, clockStood: loadSnapshot != nil, keepGuestService: keepGuestService)
         return .init(config: config, attached: launch.attached)
@@ -143,6 +147,9 @@ actor VMRuntime {
     private func began(_ vm: any Machine, _ config: VMConfig, resuming: Bool, clockStood: Bool, keepGuestService: Bool = false) async {
         machine = vm
         (openConsole, lastService) = (nil, nil)
+        closeStorageHandle()
+        // O_EVTONLY does not keep the drive from being ejected.
+        if let storage = config.storage { storageHandle = open(storage, O_EVTONLY | O_CLOEXEC) }
         if keepGuestService, let service { await service.guestRestored() } else { await startGuestService(config, clockStood: clockStood) }
         await startBalloon(config, resuming: resuming)
     }
@@ -173,8 +180,34 @@ actor VMRuntime {
         // Taken before anything waits, so that a start meanwhile keeps its own.
         let (oldBalloon, oldService) = (balloon, service)
         (openConsole, balloon, service, lastService) = (nil, nil, nil, byItself ? service ?? lastService : nil)
+        closeStorageHandle()
         await oldBalloon?.stop()
         await oldService?.stop()
+    }
+
+    private func closeStorageHandle() {
+        if let storageHandle, storageHandle >= 0 { close(storageHandle) }
+        storageHandle = nil
+    }
+
+    /// The storage of the running machine, when its drive has gone since it started, even if it is back.
+    private func lostStorage() async -> String? {
+        guard let config = await running()?.config, let storage = config.storage else { return nil }
+        var s = stat()
+        let isDead = storageHandle.map { fstat($0, &s) != 0 } ?? false
+        return isDead || GlovHome.missingStorage(config) != nil ? storage : nil
+    }
+
+    /// Force-stops the machine when its drive has gone. The hypervisors do not notice: such a VM looks healthy while
+    /// nothing its guest writes reaches a disk.
+    func stopWithoutStorage() async {
+        guard let storage = await lostStorage() else { return }
+        DaemonLog.write("\(name): force-stopping it: the drive of its storage \(storage) went away; start it again once the drive is back")
+        // Not through QMP, and before waiting for `exclusive`: a QEMU stuck on the lost disk may answer neither this nor the
+        // operation that holds the VM.
+        if let pid = await machine?.processID { kill(pid, SIGKILL) }
+        try? await exclusive { if await self.lostStorage() != nil { await self.stop(timeout: .zero) } }
+        _ = await running()  // ends what ran beside a machine that is off by now
     }
 
     func stopGuestService() async {
@@ -188,6 +221,7 @@ actor VMRuntime {
     /// Reverts to `snapshot` (`VMEngine.revertSnapshot`), and returns what it started when that took a new machine.
     func revert(to snapshot: String, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void) async throws -> Started? {
         let config = try host.home.loadConfig(name)
+        try GlovHome.requireStorage(config)
         let running = await running()
         reverts += 1
         defer { reverts += 1 }

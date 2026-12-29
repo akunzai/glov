@@ -129,6 +129,9 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
             try JSONEncoder().encode(SnapshotInfo(name: name, created: "2026-01-01T00:00:00Z", vmStateSize: live ? 1 : 0, live: live))
                 .write(to: URL(fileURLWithPath: dir + "/snapshot.json"))
         }
+        for file in ["disk.img", "machine.vzvmsave"] {
+            FileManager.default.createFile(atPath: VZSnapshots.directory(config, "live") + "/" + file, contents: nil)
+        }
         let egress = try JSONEncoder().encode(VMConfig.Egress(allow: []))
         try egress.write(to: URL(fileURLWithPath: VZSnapshots.directory(config, "live") + "/" + VZSnapshots.egressFile))
         var vz = VZEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))

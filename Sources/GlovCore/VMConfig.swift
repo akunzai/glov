@@ -189,6 +189,9 @@ public struct VMConfig: Codable, Sendable, Equatable {
     public var agentControl: Bool
     /// Host directories `copy_to_vm` / `copy_from_vm` may read or write.
     public var hostPathAllowlist: [String]
+    /// Where the disk and a VZ VM's snapshot clones are when `vm create --storage` put them outside the VM directory, for
+    /// example on an external drive: a directory of this VM alone, resolved. Nil keeps them in the VM directory.
+    public var storage: String?
     /// VZ: the NIC's MAC address, fixed so the guest keeps its DHCP lease across boots. Nil picks a random one per start.
     /// QEMU: `virtio-net-pci` `mac` address; nil keeps QEMU's default (`52:54:00:12:34:56`) for older VMs.
     public var macAddress: String?
@@ -266,7 +269,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         macAddress: String? = nil, install: Install? = nil, shares: [Share] = [], isolated: Bool = false, egress: Egress? = nil,
         harnesses: [String]? = nil, balloon: Bool = false, balloonAuto: Bool = false, balloonTarget: UInt64? = nil,
         project: Project? = nil, uuid: String? = nil, diskSerial: String? = nil, dns: [String]? = nil, display: Display? = nil,
-        peers: [Peer]? = nil, hostPointer: Bool? = nil
+        peers: [Peer]? = nil, hostPointer: Bool? = nil, storage: String? = nil
     ) {
         self.name = name
         self.directory = directory
@@ -300,6 +303,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
         self.display = display
         self.peers = peers
         self.hostPointer = hostPointer
+        self.storage = storage
     }
 
     /// Keys added after the first release are optional, so older `vm.json` files still load.
@@ -331,7 +335,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
             dns: try c.decodeIfPresent([String].self, forKey: .dns),
             display: try c.decodeIfPresent(Display.self, forKey: .display),
             peers: try c.decodeIfPresent([Peer].self, forKey: .peers),
-            hostPointer: try c.decodeIfPresent(Bool.self, forKey: .hostPointer))
+            hostPointer: try c.decodeIfPresent(Bool.self, forKey: .hostPointer),
+            storage: try c.decodeIfPresent(String.self, forKey: .storage))
     }
 
     /// Canonical numeric IPv4 or IPv6 address (brackets stripped), or nil for anything else.
