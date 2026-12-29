@@ -187,6 +187,45 @@ import Testing
         #expect(throws: VMConfig.ShareError.self) { try f.home.addShare(vm: "a", .init(name: "q", hostPath: f.drive, guestPath: "")) }
     }
 
+    /// Every way to share asks `GlovHome.exposure`.
+    @Test func noShareMayReachAProtectedFolder() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.add("a")
+        try f.add("ext", storage: f.drive)
+        let home = f.home.path, records = home + "/.sessions"
+        for (path, name, isRefused) in [
+            ("/", "p", true), (f.root, "p", true), (home, "p", true), (home + "/a/secrets", "p", true), (f.drive, "p", true),
+            (f.drive + "/ext", "p", true), (f.drive + "/ext/snapshots", "p", true), (f.drive + "/ext2", "p", false), (f.root + "/project", "p", false),
+            (home + "-old", "p", false), (records + "/a", "p", true), (records + "/a", HarnessSessions.shareName, false),
+            (records, HarnessSessions.shareName, true), (records + "/a/b", HarnessSessions.shareName, true),
+            (home + "/a", HarnessSessions.shareName, true),
+        ] {
+            #expect(try (f.home.exposure(of: path, asShare: name) != nil) == isRefused, "\(path) as \(name)")
+        }
+        // Nobody knows where the disk of a VM with an unreadable vm.json is.
+        try Data("{".utf8).write(to: URL(fileURLWithPath: f.home.directory(of: "ext") + "/vm.json"))
+        let error = #expect(throws: ProvisionError.self) { try f.home.exposure(of: f.root + "/project", asShare: "p") }
+        #expect(error?.description.contains("VM ext") == true)
+        #expect(throws: ProvisionError.self) { try f.home.requireKnownStorage() }
+        // One without shares still starts; one with a share does not.
+        try f.home.checkBeforeStart(f.home.loadConfig("a"))
+        let shared = try f.home.update("a") { $0.shares = [.init(name: "p", hostPath: f.root + "/project", guestPath: "/mnt/p")] }
+        #expect(throws: ProvisionError.self) { try f.home.checkBeforeStart(shared) }
+    }
+
+    /// A share added by hand to vm.json.
+    @Test func aVMWhoseShareReachesTheHomeDoesNotStart() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        var config = try f.add("a")
+        config.shares = [.init(name: "p", hostPath: f.home.path, guestPath: "/mnt/p")]
+        #expect(throws: VMConfig.ShareError.self) { try f.home.checkBeforeStart(config) }
+        config.shares = [HarnessSessions.share(home: f.home.path, vm: "a")]
+        try FileManager.default.createDirectory(atPath: config.shares[0].hostPath, withIntermediateDirectories: true)
+        try f.home.checkBeforeStart(config)
+    }
+
     /// As when a disk was moved by hand into a shared folder.
     @Test func aVMWhoseShareReachesStorageDoesNotStart() async throws {
         let f = try Fixture()
@@ -248,7 +287,7 @@ import Testing
         try f.add("ext", storage: drive + "/vms")
         for path in [drive, drive + "/vms/ext"] {
             let error = #expect(throws: ProvisionError.self) { try ProjectShare.samePath(path, name: "project", home: f.home) }
-            #expect(error?.description.contains("overlaps a VM's storage") == true)
+            #expect(error?.description.contains("which holds the disk of VM") == true)
         }
         #expect(try ProjectShare.samePath(drive + "/vms/project", name: "project", home: f.home).hostPath == drive + "/vms/project")
     }

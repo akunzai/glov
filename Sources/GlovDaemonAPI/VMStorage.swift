@@ -39,21 +39,14 @@ extension GlovHome {
         return lstat(path, &s) == 0 ? s.st_mode & S_IFMT : nil
     }
 
-    /// Every VM's storage, resolved: no share may overlap one.
-    private var storageDirectories: [String] { vmNames().compactMap { try? loadConfig($0).storage } }
-
-
-    /// The VM storage that sharing `path` (resolved) would expose.
-    func storageOverlapping(_ path: String) -> String? { storageDirectories.first { HostPath.overlap($0, path) } }
-
-    /// What a VM needs before it starts: its storage, and no share that reaches any VM's storage
-    /// (`checkShare` and `checkStorage` see to that, but not for a disk moved by hand).
+    /// What a VM needs before it starts: its storage, and no share that reaches a protected folder
+    /// (`checkShare` and `checkStorage` see to that, but not for a disk moved, or a share added, by hand).
     public func checkBeforeStart(_ config: VMConfig) throws {
         try Self.requireStorage(config)
         for share in config.shares {
             let shared = HostPath.realpath(share.hostPath) ?? share.hostPath
-            guard let storage = storageOverlapping(shared) else { continue }
-            throw VMConfig.ShareError.invalid("share \(share.name) (\(shared)) reaches \(storage), which holds a VM's disk: glov share remove \(config.name) \(share.name)")
+            guard let why = try exposure(of: shared, asShare: share.name) else { continue }
+            throw VMConfig.ShareError.invalid("share \(share.name): \(why): glov share remove \(config.name) \(share.name)")
         }
     }
 
@@ -89,7 +82,7 @@ extension GlovHome {
         guard statfs(real, &fs) == 0 else { throw ProvisionError("cannot inspect \(real): \(String(cString: strerror(errno)))") }
         let type = withUnsafeBytes(of: fs.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         guard type == "apfs" else { throw ProvisionError("--storage \(real) is on \(type); a VM needs an APFS volume") }
-        if let other = storageOverlapping(real + "/" + name) { throw ProvisionError("\(real)/\(name) overlaps \(other), which holds another VM's disk; choose another folder") }
+        if let why = try storageExposure(of: real + "/" + name) { throw ProvisionError("\(why); choose another folder") }
         for vm in vmNames() {
             // The share's folder may be gone, and be the very one made here.
             if let share = try loadConfig(vm).shares.first(where: { HostPath.overlap(real + "/" + name, HostPath.realpath($0.hostPath) ?? $0.hostPath) }) {

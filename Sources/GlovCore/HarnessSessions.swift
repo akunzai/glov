@@ -4,7 +4,7 @@ import Foundation
 /// `guestPath`, with each harness's record directory (`HarnessProfile.sessions`) a link into it. The host folder is
 /// `<home>/.sessions/<vm>`: in the glov home but in no VM's directory (a dot name is never a VM's), so it outlives
 /// `glov vm delete`; never under the Mac's own harness directories, so nothing the guest writes is where a harness on
-/// the Mac would read it back. It is the one share allowed in the glov home (`GlovHome.checkShare`): a link the guest
+/// the Mac would read it back. It is the one share allowed in the glov home (`GlovHome.exposure`): a link the guest
 /// makes in it resolves outside it, which every host-side copy refuses.
 public enum HarnessSessions {
     public static let shareName = "harness-sessions"
