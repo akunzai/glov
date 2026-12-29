@@ -24,7 +24,7 @@ func TestParents(t *testing.T) {
 	}
 	absolute := func(ps []string) string {
 		for _, p := range ps {
-			if strings.EqualFold(p, base) {
+			if len(p) > 2 && p[1] == ':' && strings.EqualFold(filepath.Base(p), "base.vhdx") {
 				return p
 			}
 		}

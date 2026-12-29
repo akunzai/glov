@@ -60,13 +60,17 @@ func storageRoot(r store.Record) string {
 	return r.Storage.Root
 }
 
+// within is the Windows path of name in the folder dir, which may be a drive's
+// root.
+func within(dir, name string) string { return strings.TrimSuffix(dir, `\`) + `\` + name }
+
 // storagePath is diskDir for the user, with a drive letter: the one its
 // volume has now, or else had when the VM was created. ok is whether the
 // folder is there.
 func (d *Daemon) storagePath(r store.Record) (path string, ok bool) {
 	path, err := d.Storage.Path(d.diskDir(r))
 	if path == "" {
-		path = filepath.Join(r.Storage.Path, r.Name)
+		path = within(r.Storage.Path, r.Name)
 	}
 	return path, err == nil
 }
@@ -168,7 +172,7 @@ func (d *Daemon) newStorage(ctx context.Context, p api.CreateParams, report func
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(st.Path, p.VM)
+	dir := within(st.Path, p.VM)
 	for _, own := range []string{d.Store.Root, d.Cache} {
 		if real, err := d.Storage.Path(own); err == nil && real != "" {
 			own = real
@@ -217,7 +221,7 @@ func (d *Daemon) createStorage(r store.Record) (release func(), undo func() erro
 	if err != nil {
 		return nothing, none, err
 	}
-	if err := shared(recs, filepath.Join(r.Storage.Path, r.Name)); err != nil {
+	if err := shared(recs, within(r.Storage.Path, r.Name)); err != nil {
 		return nothing, none, err
 	}
 	// The drive may have changed since newStorage, before the download.

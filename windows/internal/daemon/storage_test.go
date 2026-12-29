@@ -70,7 +70,7 @@ func (f *fakeStorage) Path(dir string) (string, error) {
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return dir, nil
 	}
-	return `G:\vms\` + rel, nil // its letter has changed since
+	return `G:\vms\` + strings.ReplaceAll(rel, "/", `\`), nil // its letter has changed since
 }
 func (f *fakeStorage) Watch(string) (func() bool, func(), error) {
 	f.watches.Add(1)
