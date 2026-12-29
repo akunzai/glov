@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/harness"
 	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
@@ -525,5 +526,33 @@ func TestAnUnreadableVMRefusesEveryShare(t *testing.T) {
 	}
 	if got := refusals(); got[0] != "" || got[1] != "" {
 		t.Errorf("still refused once every VM can be read: %q", got)
+	}
+}
+
+// A share that was fine when it was added is checked against glovd's own
+// folders at each use too: the image cache may have moved since.
+func TestAShareIsCheckedLikeANewOneAtEachUse(t *testing.T) {
+	_, f, call := stored(t)
+	r, err := f.st.Load(testOwner, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Shares = []share.Share{
+		{Name: "home", HostPath: f.st.Root, Mode: share.RW},
+		{Name: harness.SessionsShare, HostPath: filepath.Join(f.st.Root, harness.SessionsFolder, "dev"), Mode: share.Live},
+		{Name: "src", HostPath: `C:\src`, Mode: share.RW},
+	}
+	if err := f.st.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	var list []api.ShareInfo
+	if err := call(api.MethodShareList, api.VMParams{VM: "dev"}, &list); err != nil || len(list) != 3 {
+		t.Fatalf("share.list = %+v, %v", list, err)
+	}
+	if !strings.Contains(list[0].Refused, "data directory") {
+		t.Errorf("a share of the data directory: refused %q", list[0].Refused)
+	}
+	if list[1].Refused != "" || list[2].Refused != "" {
+		t.Errorf("refused %q and %q", list[1].Refused, list[2].Refused)
 	}
 }

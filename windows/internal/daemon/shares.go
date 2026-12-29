@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -13,17 +14,37 @@ import (
 	"github.com/akunzai/glov/windows/internal/share"
 )
 
-// protected are glovd's own directories, which no share may touch: a
-// share is part of the copy allowlist. Except VM vm's conversation records
-// share, which glov claude makes at <data>\sessions\<vm>: the data
-// directory is %LOCALAPPDATA%\glov, and that folder holds no VM's files.
-func (d *Daemon) protected(vm string, s share.Share) []share.Protected {
+// protected are the folders share s of VM vm may not touch, as a share is part
+// of the copy allowlist: glovd's own directories, and where VMs' disks are.
+// It fails while a VM's record cannot be read: where that VM's disks are is
+// not known then. VM vm's conversation records share, which glov claude makes
+// at <data>\sessions\<vm>, may lie in the data directory: that folder holds no
+// VM's files.
+func (d *Daemon) protected(vm string, s share.Share) ([]share.Protected, error) {
+	recs, err := d.Store.AllRecords()
+	if err != nil {
+		return nil, fmt.Errorf("share %s is refused until every VM's vm.json can be read: %w", s.Name, err)
+	}
 	data := share.Protected{Path: d.Store.Root, Tree: true, Why: "glovd's data directory, which holds VM disks and secrets"}
 	if records := filepath.Join(d.Store.Root, harness.SessionsFolder, vm); s.Name == harness.SessionsShare &&
 		share.Within(s.HostPath, records) && share.Within(records, s.HostPath) {
 		data.Path = ""
 	}
-	return []share.Protected{data, {Path: d.Cache, Tree: true, Why: "glovd's image cache"}}
+	return append(d.storages(recs), data, share.Protected{Path: d.Cache, Tree: true, Why: "glovd's image cache"}), nil
+}
+
+// usable refuses share s of VM vm at each use for what share add refuses it
+// for: one that was fine then may not be since a drive letter changed or the
+// image cache moved.
+func (d *Daemon) usable(vm string, s share.Share) error {
+	p, err := d.protected(vm, s)
+	if err != nil {
+		return err
+	}
+	if err := share.Clear(s.HostPath, p); err != nil {
+		return fmt.Errorf("share %s is refused: %w", s.Name, err)
+	}
+	return nil
 }
 
 // shareAdd records a share in the VM's vm.json. It may run while the VM
@@ -35,11 +56,11 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	}
 	unlock = sync.OnceFunc(unlock)
 	defer unlock()
-	recs, err := d.Store.AllRecords()
+	protected, err := d.protected(r.Name, p.Share)
 	if err != nil {
 		return api.ShareInfo{}, err
 	}
-	s, err := share.Check(p.Share, r.Shares, append(d.protected(r.Name, p.Share), d.storages(recs)...))
+	s, err := share.Check(p.Share, r.Shares, protected)
 	if err != nil {
 		return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
@@ -95,7 +116,7 @@ func (d *Daemon) shareList(caller string, p api.VMParams) ([]api.ShareInfo, erro
 	list := make([]api.ShareInfo, 0, len(r.Shares))
 	for _, s := range r.Shares {
 		info := d.shareInfo(r, s)
-		if err := d.exposes(s); err != nil {
+		if err := d.usable(r.Name, s); err != nil {
 			info.Refused = err.Error()
 		}
 		list = append(list, info)

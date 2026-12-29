@@ -152,6 +152,23 @@ type Protected struct {
 	Why string
 }
 
+// Clear fails if a share of hostPath would touch one of protected.
+func Clear(hostPath string, protected []Protected) error {
+	for _, p := range protected {
+		if p.Path == "" {
+			continue
+		}
+		inside, holds := Within(hostPath, p.Path), Within(p.Path, hostPath)
+		if inside && holds {
+			return fmt.Errorf("host path %s is %s; share a folder of its own", hostPath, p.Why)
+		}
+		if p.Tree && (inside || holds) {
+			return fmt.Errorf("host path %s holds or lies inside %s, which is %s; share a folder of its own", hostPath, p.Path, p.Why)
+		}
+	}
+	return nil
+}
+
 // Check validates s as a new share of a VM that has existing, refusing a
 // folder in protected, and returns it with its mode set. s.HostPath must be
 // canonical. Host folders may not overlap: copies may write only into rw
@@ -181,17 +198,8 @@ func Check(s Share, existing []Share, protected []Protected) (Share, error) {
 			return Share{}, err
 		}
 	}
-	for _, p := range protected {
-		if p.Path == "" {
-			continue
-		}
-		inside, holds := Within(s.HostPath, p.Path), Within(p.Path, s.HostPath)
-		if inside && holds {
-			return Share{}, fmt.Errorf("host path %s is %s; share a folder of its own", s.HostPath, p.Why)
-		}
-		if p.Tree && (inside || holds) {
-			return Share{}, fmt.Errorf("host path %s holds or lies inside %s, which is %s; share a folder of its own", s.HostPath, p.Path, p.Why)
-		}
+	if err := Clear(s.HostPath, protected); err != nil {
+		return Share{}, err
 	}
 	if _, err := CompileExcludes(s.Exclude); err != nil {
 		return Share{}, err
