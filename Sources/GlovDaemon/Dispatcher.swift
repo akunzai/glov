@@ -217,11 +217,11 @@ public actor Dispatcher {
             let p = try params.decode(Params.EgressMode.self)
             let name = try resolve(p.vm)
             let declared = try tmpfsDeclared(home.loadConfig(name))
-            let (before, after) = try await changeEgress(name) { egress in
+            let saved = try await changeEgress(name) { egress in
                 egress = try Self.applying(egress, .mode(open: p.open, allowPlainSecrets: p.allowPlainSecrets == true), vm: name, tmpfs: declared)
             }
-            try await guestFollows([(name, before, after)])
-            return try JSONValue(encoding: Self.egressResult(name, after))
+            try await guestFollows([saved])
+            return try JSONValue(encoding: Self.egressResult(name, saved.config))
         case Method.peerList:
             let vm = try params.decode(Params.Peer.self).vm
             return try JSONValue(encoding: await peerGrants(of: vm.map { try resolve($0) }))
@@ -249,7 +249,7 @@ public actor Dispatcher {
                 guard let pem = p.certificate else { throw RPCError(code: RPCError.invalidParams, message: "certificate: give the PEM text") }
                 do { added = try TrustedCertificate.make(name: label, pem: pem) } catch { throw RPCError(code: RPCError.failed, message: error.description) }
             } else { added = nil }
-            let (before, after) = try await changeEgress(name, linux: true) { egress in
+            let saved = try await changeEgress(name, linux: true) { egress in
                 var list = egress.trust ?? []
                 if let added {
                     if let i = list.firstIndex(where: { $0.name == added.name }) { list[i] = added } else { list.append(added) }
@@ -261,8 +261,8 @@ public actor Dispatcher {
                 }
                 egress.trust = list.isEmpty ? nil : list
             }
-            try await guestFollows([(name, before, after)])
-            return try JSONValue(encoding: Self.trustResult(name, after))
+            try await guestFollows([saved])
+            return try JSONValue(encoding: Self.trustResult(name, saved.config))
         case Method.secretSet, Method.secretSource:
             let p = try params.decode(Params.Secret.self)
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
@@ -279,7 +279,7 @@ public actor Dispatcher {
                 try await secrets.source(name, hosts: p.hosts ?? [], command: p.command ?? [], forge: forge)
             }
             let holders = home.vmNames().compactMap { try? home.loadConfig($0) }.filter { $0.egress?.secrets?.contains(name) == true }
-            try await guestFollows(holders.map { ($0.name, $0, $0) }, requests: [.secretValues])
+            try await guestFollows(holders.map { SavedSettings(unchanged: $0, requests: [.secretValues]) })
             return try JSONValue(encoding: try await secrets.definition(name)?.summary)
         case Method.secretList:
             return try JSONValue(encoding: Results.Secrets(secrets: try await secrets.list().map(\.summary)))
@@ -288,15 +288,14 @@ public actor Dispatcher {
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
             guard try await secrets.remove(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
             let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
-            var changes: [(name: String, before: VMConfig, after: VMConfig)] = []
+            var saved: [SavedSettings] = []
             for vm in holders {
-                let (before, after) = try await changeEgress(vm, linux: true) { egress in
+                saved.append(try await changeEgress(vm, linux: true) { egress in
                     egress.secrets = egress.secrets?.filter { $0 != name }
                     if egress.secrets?.isEmpty == true { egress.secrets = nil }
-                }
-                changes.append((vm, before, after))
+                })
             }
-            try await guestFollows(changes)
+            try await guestFollows(saved)
             return .object([:])
         case Method.secretGrant, Method.secretRevoke:
             let p = try params.decode(Params.SecretGrant.self)
@@ -311,11 +310,11 @@ public actor Dispatcher {
             }
             let grant = method == Method.secretGrant
             let declared = try tmpfsDeclared(home.loadConfig(name))
-            let (before, after) = try await changeEgress(name, linux: true) { egress in
+            let saved = try await changeEgress(name, linux: true) { egress in
                 let edit: VMConfig.Egress.Edit = grant ? .grant(names: names, allowPlainSecrets: p.allowPlainSecrets == true) : .revoke(names: names)
                 egress = try Self.applying(egress, edit, vm: name, tmpfs: declared)
             }
-            try await guestFollows([(name, before, after)])
+            try await guestFollows([saved])
             return try JSONValue(encoding: try await secretGrants(name))
         case Method.secretLogin:
             let p = try params.decode(Params.SecretLogin.self)
@@ -537,9 +536,9 @@ public actor Dispatcher {
         if await machineIfRunning(name) != nil {
             throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size, balloon or port forwards")
         }
-        // The VM is stopped: the markers `updateConfig` leaves carry a grown disk to the guest's next session.
+        // The VM is stopped: the markers `GlovHome.change` leaves carry a grown disk to the guest's next session.
         _ = try await Blocking.run { [self] in
-            try updateConfig(name) { config, requests in
+            try home.change(name) { config, requests in
                 try GlovHome.requireStorage(config)
                 let outcome = try VMConfigurator().configure(
                     config, cpus: cpus, memory: memory, diskSize: diskSize, balloon: balloon,
@@ -554,10 +553,10 @@ public actor Dispatcher {
         let current = try home.loadConfig(name)
         if let refusal = engine(current).refusal(.dns, vm: name) { throw refusal }
         let canonical = servers.isEmpty ? [] : try VMConfig.parseDNS(servers, allowAuto: false)
-        let (before, after) = try await Blocking.run { [self] in
-            try updateConfig(name, requests: [.dnsAgain]) { $0.dns = canonical.isEmpty ? nil : canonical }
+        let saved = try await Blocking.run { [self] in
+            try home.change(name, requests: [.dnsAgain]) { $0.dns = canonical.isEmpty ? nil : canonical }
         }
-        let applied = try await guestFollows([(name, before, after)], requests: [.dnsAgain])
+        let applied = try await guestFollows([saved])
         return Results.DNS(vm: name, servers: canonical, applied: applied)
     }
 
@@ -566,10 +565,10 @@ public actor Dispatcher {
         if let refusal = engine(current).refusal(.display, vm: name) { throw refusal }
         try WindowsInstall.requireFinished(current)
         if on { try await display(current).requireHostPointer(qemu: installedQEMU(), sendsPointerImage: sendsPointerImage) }
-        let (before, after) = try await Blocking.run { [self] in
-            try updateConfig(name, requests: [.hostPointerAgain]) { $0.hostPointer = on }
+        let saved = try await Blocking.run { [self] in
+            try home.change(name, requests: [.hostPointerAgain]) { $0.hostPointer = on }
         }
-        let applied = try await guestFollows([(name, before, after)], requests: [.hostPointerAgain])
+        let applied = try await guestFollows([saved])
         let restartRequired = if on, await machineIfRunning(name) != nil { await hostPointer(name) != true } else { false }
         return .init(vm: name, on: on, applied: applied, restartRequired: restartRequired)
     }
@@ -595,14 +594,14 @@ public actor Dispatcher {
         if let clash = current.portForwards.first(where: { $0.host == port }) {
             throw ProvisionError("host port \(port) is already forwarded to guest port \(clash.guest) on VM \(name); pick another --ssh-port or remove the forward first")
         }
-        let (before, after) = try await Blocking.run { [self] in
+        let saved = try await Blocking.run { [self] in
             _ = try WindowsProvisioner.ensureSSHKey(in: current.directory, vmName: name)
-            return try updateConfig(name, requests: [.sshAgain]) { $0.sshPort = port }
+            return try home.change(name, requests: [.sshAgain]) { $0.sshPort = port }
         }
         let running = await machineIfRunning(name)
         let restartRequired = running.map { $0.config.sshPort != port } ?? false
         let keyPath = WindowsProvisioner.privateKeyPath(current.directory)
-        let applied = try await guestFollows([(name, before, after)], requests: [.sshAgain], lead: "saved SSH port \(port)")
+        let applied = try await guestFollows([saved], lead: "saved SSH port \(port)")
         return Results.SSH(vm: name, port: port, keyPath: keyPath, applied: applied, restartRequired: restartRequired)
     }
 
@@ -692,7 +691,7 @@ public actor Dispatcher {
     private func install(_ name: String) -> WindowsInstallRun {
         if let install = installs[name] { return install }
         let install = WindowsInstallRun(vm: runtime(name), home: home, timing: installTiming, clock: clock, check: installCheck) {
-            [self] before, after in _ = try? await guestFollows([(name, before, after)])
+            [self] saved in _ = try? await guestFollows([saved])
         }
         installs[name] = install
         return install
@@ -961,20 +960,21 @@ public actor Dispatcher {
     func startGuestServiceForTesting(_ config: VMConfig) async { await runtime(config.name).startGuestService(config) }
     func stopGuestServiceForTesting(_ name: String) async { await runtime(name).stopGuestService() }
 
-    /// Changes an isolated VM's egress settings in vm.json through `GlovHome.update`, so no other vm.json writer
+    /// Changes an isolated VM's egress settings in vm.json through `GlovHome.change`, so no other vm.json writer
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
     /// re-reads vm.json for every connection, so this applies to the next one.
     private func editEgress(_ name: String, linux: Bool = false, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void) async throws -> Results.Egress {
-        Self.egressResult(name, try await changeEgress(name, linux: linux, change).after)
+        Self.egressResult(name, try await changeEgress(name, linux: linux, change).config)
     }
 
-    /// `editEgress`, answering with the VM's vm.json before and after, for `guestFollows`.
+    /// `editEgress`, answering with what `guestFollows` needs.
     private func changeEgress(
-        _ name: String, linux: Bool = false, _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
-    ) async throws -> (before: VMConfig, after: VMConfig) {
+        _ name: String, linux: Bool = false, requests: Set<GuestSettingChange.Request> = [],
+        _ change: @escaping @Sendable (inout VMConfig.Egress) throws -> Void
+    ) async throws -> SavedSettings {
         try await exclusive(name) {
             _ = try await self.isolatedConfig(name, linux: linux)
-            return try self.updateConfig(name) { config in
+            return try self.home.change(name, requests: requests) { config in
                 var egress = config.egress ?? .init()
                 try change(&egress)
                 config.egress = egress
@@ -1010,7 +1010,7 @@ public actor Dispatcher {
             }
             try await secrets.set(profile.secretName(vm: name, secret.name), hosts: secret.hosts, value: value)
         }
-        let (before, after) = try await changeEgress(name) { egress in
+        let saved = try await changeEgress(name, requests: [.harnessSignIn, .secretValues]) { egress in
             var subscribed = egress.subscriptions ?? []
             if !subscribed.contains(harness) { subscribed.append(harness) }
             egress.subscriptions = subscribed
@@ -1019,7 +1019,7 @@ public actor Dispatcher {
             for n in names where !granted.contains(n) { granted.append(n) }
             egress.secrets = granted
         }
-        try await guestFollows([(name, before, after)], requests: [.harnessSignIn, .secretValues], lead: "signed in on the Mac")
+        try await guestFollows([saved], lead: "signed in on the Mac")
         let defined = Set(try await secrets.list().map(\.name))
         return .init(vm: name, harness: harness, command: sub.signIn, missing: names.filter { !defined.contains($0) })
     }
@@ -1036,7 +1036,7 @@ public actor Dispatcher {
         let others = (try home.loadConfig(name).harnesses ?? []).filter { $0 != harness }.compactMap { h in harnessProfiles.first { $0.name == h } }
         let subscribedOthers = Set(try home.loadConfig(name).egress?.subscriptions ?? [])
         let needed = Set(others.flatMap { p in p.runtime + (subscribedOthers.contains(p.name) ? p.subscription?.runtime ?? [] : []) } + profile.runtime)
-        let (before, after) = try await changeEgress(name) { egress in
+        let saved = try await changeEgress(name, requests: [.harnessSignIn, .secretValues]) { egress in
             egress.subscriptions = egress.subscriptions?.filter { $0 != harness }
             if egress.subscriptions?.isEmpty == true { egress.subscriptions = nil }
             egress.allow.removeAll { sub.runtime.contains($0) && !needed.contains($0) }
@@ -1044,7 +1044,7 @@ public actor Dispatcher {
             if egress.secrets?.isEmpty == true { egress.secrets = nil }
         }
         for n in names { _ = try await secrets.remove(n) }
-        try await guestFollows([(name, before, after)], requests: [.harnessSignIn, .secretValues], lead: "signed out on the Mac")
+        try await guestFollows([saved], lead: "signed out on the Mac")
         return .init(vm: name, harness: harness)
     }
 
@@ -1079,43 +1079,16 @@ public actor Dispatcher {
         }
     }
 
-    /// Changes VM `name`'s vm.json with `edit`, which may add requests vm.json does not show, and leaves the pending-work
-    /// markers the change implies (`GuestSettingChange`) while still holding the vm.json lock, so that of two changes in a
-    /// row the later one's markers stay. Answers vm.json before and after, for `guestFollows`.
-    private nonisolated func updateConfig(
-        _ name: String, requests: Set<GuestSettingChange.Request> = [],
-        _ edit: (inout VMConfig, inout Set<GuestSettingChange.Request>) throws -> Void
-    ) throws -> (before: VMConfig, after: VMConfig) {
-        var before: VMConfig?
-        let after = try home.update(name) { config in
-            before = config
-            var requests = requests
-            try edit(&config, &requests)
-            GuestSettingChange.derive(from: before ?? config, to: config, requests: requests).writeMarkers(in: config.directory)
-        }
-        return (before ?? after, after)
-    }
-
-    private nonisolated func updateConfig(
-        _ name: String, requests: Set<GuestSettingChange.Request> = [], _ edit: (inout VMConfig) throws -> Void
-    ) throws -> (before: VMConfig, after: VMConfig) {
-        try updateConfig(name, requests: requests) { config, _ in try edit(&config) }
-    }
-
-    /// Brings each VM's guest in line with a change to it (`GuestSettingChange`, from its vm.json before and after, and
-    /// `requests`; `updateConfig` left its pending-work markers): applies the affected guest settings now where the
-    /// Guest Service runs, the Windows setup only where it answers. Throws `<lead>, but <problems>; the next Guest Service session retries`
-    /// when one did not apply, so the caller hears of a revoked value still in a guest. Returns whether every guest had a
-    /// session to apply them in.
+    /// Brings each VM's guest in line with what was saved for it (`GlovHome.change`, which left the pending-work markers):
+    /// applies the affected guest settings now where the Guest Service runs, the Windows setup only where it answers.
+    /// Throws `<lead>, but <problems>; the next Guest Service session retries` when one did not apply, so the caller hears
+    /// of a revoked value still in a guest. Returns whether every guest had a session to apply them in.
     @discardableResult
-    private func guestFollows(
-        _ changes: [(name: String, before: VMConfig, after: VMConfig)], requests: Set<GuestSettingChange.Request> = [],
-        lead: String = "saved"
-    ) async throws -> Bool {
+    private func guestFollows(_ saved: [SavedSettings], lead: String = "saved") async throws -> Bool {
         var problems: [String] = []
         var applied = true, tmpfs = false
-        for (name, before, after) in changes {
-            let change = GuestSettingChange.derive(from: before, to: after, requests: requests)
+        for saved in saved {
+            let name = saved.config.name, change = saved.change
             guard let agent = await guestService(name) else {
                 applied = false
                 continue
@@ -1124,7 +1097,7 @@ public actor Dispatcher {
             if !ready { applied = false }
             if change.sessionPass { await agent.reconcileSession() }
             for setting in change.settings where ready || !setting.isWindowsSetup {
-                if let problem = await agent.reconcile(setting, force: setting == .harnessMode && requests.contains(.harnessSignIn)) {
+                if let problem = await agent.reconcile(setting, force: setting == .harnessMode && change.rewritesHarnessMode) {
                     problems.append("\(name): \(problem)")
                     tmpfs = tmpfs || setting == .tmpfsSecrets
                 }
@@ -1205,7 +1178,7 @@ public actor Dispatcher {
         guard target.engine == .qemu else { throw refuse("VM \(other) is not a Windows VM, the only kind another VM can use") }
         guard HostTree.windowsName(name) else { throw refuse("Windows cannot hold a folder named \(name), which is where the VM's projects would go") }
         try await exclusive(name) {
-            _ = try self.updateConfig(name) { config in
+            _ = try self.home.change(name) { config in
                 config.peers = (config.peers ?? []).filter { $0.vm != other } + [.init(vm: other, uuid: target.uuid)]
             }
         }
@@ -1222,7 +1195,7 @@ public actor Dispatcher {
             throw RPCError(code: RPCError.failed, message: "VM \(name) has no grant for \(peer)" + (granted.isEmpty ? "" : " (it has: \(granted.joined(separator: ", ")))"))
         }
         try await exclusive(name) {
-            _ = try self.updateConfig(name) { config in
+            _ = try self.home.change(name) { config in
                 config.peers?.removeAll { $0.vm == other }
                 if config.peers?.isEmpty == true { config.peers = nil }
             }
@@ -1261,7 +1234,7 @@ public actor Dispatcher {
         if attached || VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) != nil {
             throw RPCError(code: RPCError.failed, message: "stop VM \(name) first (glov vm stop \(name)): isolation applies when it starts")
         }
-        _ = try updateConfig(name) { config in
+        _ = try home.change(name) { config in
             config.isolated = isolated
             if isolated {
                 config.network = true  // the way to the proxy is QEMU's network device

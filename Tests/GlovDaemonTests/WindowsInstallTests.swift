@@ -419,7 +419,7 @@ private struct LaunchedQEMU: VMEngine {
         let machine = FixtureMachine(config: try home.loadConfig("w")), engine = FixtureEngine(running: { _ in machine })
         let vm = VMRuntime(name: "w", host: .init(
             home: home, engine: { _ in engine }, guestServiceDirectory: home.path, clock: SystemClock(), desiredState: { _ in .init() }))
-        let install = WindowsInstallRun(vm: vm, home: home, timing: fast, clock: SystemClock(), check: { _ in .pending }) { _, _ in }
+        let install = WindowsInstallRun(vm: vm, home: home, timing: fast, clock: SystemClock(), check: { _ in .pending }) { _ in }
         try await vm.exclusive {
             await install.follow(try #require(try await vm.reattach()))
             await machine.stop(timeout: .zero)
