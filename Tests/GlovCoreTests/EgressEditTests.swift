@@ -18,7 +18,7 @@ import Testing
     func edit(_ c: [String: Any]) -> VMConfig.Egress.Edit {
         let allowPlain = c["allowPlainSecrets"] as? Bool ?? false
         switch c["kind"] as! String {
-        case "allowlist": return .allowlist(allow: c["allow"] as! Bool, mcp: c["mcp"] as! Bool, private: c["private"] as! Bool)
+        case "allowlist": return .allowlist([], allow: c["allow"] as! Bool, mcp: c["mcp"] as! Bool, private: c["private"] as! Bool)
         case "mode": return .mode(open: c["open"] as! Bool, allowPlainSecrets: allowPlain)
         case "grant": return .grant(names: c["names"] as! [String], allowPlainSecrets: allowPlain)
         default: return .revoke(names: c["names"] as! [String])
@@ -43,6 +43,39 @@ import Testing
                 }
             } else {
                 #expect(try run() == egress(c["after"]), "\(c["name"]!)")
+            }
+        }
+    }
+
+    /// The edits the Windows edition does not take through `Settings.Applying`.
+    @Test func anEditChangesItsOwnListAndLeavesNoEmptyOne() throws {
+        typealias Egress = VMConfig.Egress
+        func ca(_ name: String, _ pem: String = "PEM") -> Egress.Trust { .init(name: name, certificate: pem) }
+        let signedIn = Egress(allow: ["a.example", "api.example"], secrets: ["gh", "box.h.token"], subscriptions: ["h"])
+        let cases: [(before: Egress, edit: Egress.Edit, after: Egress?)] = [
+            (.init(), .allowlist(["A.example."], allow: true, mcp: false, private: false), .init(allow: ["a.example"])),
+            (.init(allow: ["a.example"], privateAllow: ["a.example"]), .allowlist(["a.example"], allow: false, mcp: false, private: false), .init()),
+            (.init(), .mcpEdits(true), .init(mcpEdits: true)),
+            (.init(mcpEdits: true), .mcpEdits(false), .init()),
+            (.init(secrets: ["a", "b"]), .forget(name: "a"), .init(secrets: ["b"])),
+            (.init(secrets: ["a"]), .forget(name: "a"), .init()),
+            (.init(secrets: ["a"]), .forget(name: "other"), .init(secrets: ["a"])),
+            (.init(), .trust(ca("x")), .init(trust: [ca("x")])),
+            (.init(trust: [ca("x"), ca("y")]), .trust(ca("x", "NEW")), .init(trust: [ca("x", "NEW"), ca("y")])),
+            (.init(trust: [ca("x")]), .untrust(name: "x"), .init()),
+            (.init(trust: [ca("x")]), .untrust(name: "y"), nil),
+            (.init(repos: ["h/o/a"]), .repos(add: ["h/o/b", "h/o/b"], remove: ["h/o/a"]), .init(repos: ["h/o/b"])),
+            (.init(repos: ["h/o/a"]), .repos(add: [], remove: ["h/o/a"]), .init()),
+            (.init(repos: ["h/o/a"]), .repos(add: ["h/o/b"], remove: ["h/o/c"]), nil),
+            (.init(allow: ["a.example"], secrets: ["gh"]), .signIn(harness: "h", hosts: ["api.example"], secrets: ["box.h.token"]), signedIn),
+            (signedIn, .signIn(harness: "h", hosts: ["api.example"], secrets: ["box.h.token"]), signedIn),
+            (signedIn, .signOut(harness: "h", hosts: ["api.example"], secrets: ["box.h.token"]), .init(allow: ["a.example"], secrets: ["gh"])),
+        ]
+        for c in cases {
+            if let after = c.after {
+                #expect(try c.before.applying(c.edit, vm: "box", tmpfs: []) == after, "\(c.edit)")
+            } else {
+                #expect(throws: Egress.Refusal.self, "\(c.edit)") { try c.before.applying(c.edit, vm: "box", tmpfs: []) }
             }
         }
     }
