@@ -163,6 +163,10 @@ func (d *Daemon) locked(caller, ref string) (r store.Record, unlock func(), err 
 		return store.Record{}, nil, proto.Errorf(proto.CodeNotFound, "%v", err)
 	}
 	unlock = d.lock(name)
+	if err := d.created(name); err != nil {
+		unlock()
+		return store.Record{}, nil, err
+	}
 	if r, err = d.Store.Load(caller, name); err != nil {
 		unlock()
 		return store.Record{}, nil, proto.Errorf(proto.CodeNotFound, "%v", err)

@@ -32,7 +32,6 @@ import (
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
 	"github.com/akunzai/glov/windows/internal/vmname"
-	"github.com/akunzai/glov/windows/internal/vmrun"
 )
 
 // instanceID tells this process from the glovd before it.
@@ -92,7 +91,8 @@ type Daemon struct {
 	// the named pipes' clients (see hostCallers).
 	Callers Callers
 
-	locks sync.Map // VM name -> *sync.Mutex, see lock
+	locks    sync.Map // VM name -> *sync.Mutex, see lock
+	newborns sync.Map // name of a VM being created -> true, see creation
 
 	// checks caches vm.status's Guest Service check per VM ID, for one
 	// connection.
@@ -441,18 +441,6 @@ func (d *Daemon) pruneImages() []api.PrunedImage {
 	return pruned
 }
 
-// notCreated gives back the ID of rec, whose record could not be made, and
-// returns err for the user: another create may have taken the name.
-func (d *Daemon) notCreated(rec store.Record, err error) error {
-	if rerr := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: rec.Name}); rerr != nil {
-		slog.Warn("releasing a VM that was not created", "vm", rec.Name, "err", rerr)
-	}
-	if errors.Is(err, store.ErrExists) {
-		return proto.Errorf(proto.CodeInvalidParams, "a VM named %s exists", rec.Name)
-	}
-	return err
-}
-
 func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, progress func(string)) (store.Record, error) {
 	if err := createDefaults(&p); err != nil {
 		return store.Record{}, err
@@ -500,46 +488,24 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 		}
 		ca = t.CA.PEM
 	}
-	// Under the name's lock: a delete of the same name may still be
-	// removing the old folder (removeDir), whose vm.json is already gone,
-	// and would remove this VM's files with it.
-	unlock := d.lock(p.VM)
-	err = d.Store.Create(rec)
-	unlock()
+	c, err := d.beginCreate(rec)
 	if err != nil {
-		return store.Record{}, d.notCreated(rec, err)
+		return store.Record{}, err
 	}
-	dir := d.Store.Dir(p.VM)
-	release, undoStorage, err := d.createStorage(rec)
+	defer c.end()
 	disk := filepath.Join(d.diskDir(rec), DiskFile)
-	// undo removes a VM that never provisioned, and what it was granted.
-	undo := func(why error) error {
-		release()
-		if left := undoStorage(); left != nil {
-			why = fmt.Errorf("%w; %w", why, left)
-		}
-		if err := d.VMs.Release(vmrun.Spec{ID: rec.ID, Name: p.VM, BaseDisk: img.BaseDisk}); err != nil {
-			slog.Warn("releasing a VM that was not created", "vm", p.VM, "err", err)
-		}
-		d.Store.Remove(p.VM)
-		return why
-	}
-	if err != nil {
-		return store.Record{}, undo(err)
-	}
-	defer release()
 	if err := d.NewDisk(disk, img.BaseDisk, uint64(p.DiskGiB)<<30); err != nil {
-		return store.Record{}, undo(err)
+		return store.Record{}, c.undo(err)
 	}
 	// A VM that never provisioned has no Guest Service and cannot be
 	// repaired from the host: undo it, and the user creates it again.
 	pctx, stopWatch, err := d.whileStored(ctx, rec)
 	if err != nil {
-		return store.Record{}, undo(err)
+		return store.Record{}, c.undo(err)
 	}
 	defer stopWatch()
 	err = d.Provision(pctx, provision.VM{
-		ID: rec.ID, Name: p.VM, Distro: p.Distro, Dir: dir, Disk: disk, BaseDisk: img.BaseDisk, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
+		ID: rec.ID, Name: p.VM, Distro: p.Distro, Dir: d.Store.Dir(p.VM), Disk: disk, BaseDisk: img.BaseDisk, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
 		Isolated: p.Isolated, Harnesses: harnesses, EgressCA: ca, Storage: storageRoot(rec),
 	}, func(step string) { progress("provisioning: " + step) })
 	if err != nil && context.Cause(pctx) == errStorageLost {
@@ -551,7 +517,7 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 		err = d.Store.Save(rec)
 	}
 	if err != nil {
-		return store.Record{}, undo(err)
+		return store.Record{}, c.undo(err)
 	}
 	slog.Info("VM created", "vm", p.VM, "isolated", p.Isolated, "harnesses", rec.Harnesses, "distro", p.Distro, "release", img.Release, "cpus", p.CPUs, "memoryMiB", p.MemoryMiB, "diskGiB", p.DiskGiB)
 	return rec, nil
