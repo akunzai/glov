@@ -51,12 +51,13 @@ type Caller struct {
 	// Session is the caller's Remote Desktop session (TokenSessionId), the
 	// one WTS_SESSION_LOGOFF names at sign-out; not a logon session LUID.
 	Session uint32
-	// OpenDisk checks that path is a disk the caller may boot, opening it
-	// as the caller, and keeps it and its folders from being renamed or
-	// replaced until release runs.
-	OpenDisk func(path string) (release func(), err error)
-	// OpenMedia is OpenDisk for an install image.
-	OpenMedia func(path string) (release func(), err error)
+	// OpenDisk checks that path, under the folder storage or else the
+	// caller's glov home, is a disk the caller may boot, opening it as the
+	// caller, and keeps it and its folders from being renamed or replaced
+	// until release runs. real is the path HCS opens it by.
+	OpenDisk func(storage, path string) (real string, release func(), err error)
+	// OpenMedia is OpenDisk for an install image, always in the glov home.
+	OpenMedia func(path string) (real string, release func(), err error)
 }
 
 // DefaultStopTimeout bounds a guest's own shutdown when the broker stops
@@ -413,32 +414,36 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 			r()
 		}
 	}
-	pin := func(open func(string) (func(), error), path string) error {
-		r, err := open(path)
+	pin := func(real string, r func(), err error) (string, error) {
 		if err != nil {
 			release()
-			return proto.Errorf(proto.CodeInvalidParams, "%v", err)
+			return "", proto.Errorf(proto.CodeInvalidParams, "%v", err)
 		}
 		releases = append(releases, r)
-		return nil
+		return real, nil
 	}
-	if err := pin(c.OpenDisk, p.Disk); err != nil {
+	disk, err := pin(c.OpenDisk(p.Storage, p.Disk))
+	if err != nil {
 		return err
 	}
+	seed := ""
 	if p.Seed != "" {
-		if err := pin(c.OpenDisk, p.Seed); err != nil {
+		if seed, err = pin(c.OpenDisk("", p.Seed)); err != nil {
 			return err
 		}
 	}
+	var media []string
 	for _, iso := range p.Media {
-		if err := pin(c.OpenMedia, iso); err != nil {
+		real, err := pin(c.OpenMedia(iso))
+		if err != nil {
 			return err
 		}
+		media = append(media, real)
 	}
 	owner := OwnerPrefix + c.SID
 	var vm VM = hcs.LinuxVM{
 		Owner: owner, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
-		Disk: p.Disk, Seed: p.Seed, Console: ConsolePipe(p.ID), KeepRunning: p.KeepRunning, SecureBoot: p.SecureBoot,
+		Disk: disk, Seed: seed, Console: ConsolePipe(p.ID), KeepRunning: p.KeepRunning, SecureBoot: p.SecureBoot,
 	}
 	if p.OS == Windows {
 		if err := s.Certificate.Ensure(); err != nil {
@@ -452,7 +457,7 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 		}
 		vm = hcs.WindowsVM{
 			Owner: owner, User: c.SID, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB,
-			Disk: p.Disk, Media: p.Media, Adapter: adapter, Display: DisplayPipe(p.ID), KeepRunning: p.KeepRunning,
+			Disk: disk, Media: media, Adapter: adapter, Display: DisplayPipe(p.ID), KeepRunning: p.KeepRunning,
 		}
 	}
 	sys, err := s.HCS.Create(p.ID, vm)

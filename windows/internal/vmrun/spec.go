@@ -33,6 +33,9 @@ type Spec struct {
 	Dir      string
 	Disk     string
 	BaseDisk string
+	// Storage is broker.CreateParams.Storage: where Disk is when not in the
+	// glov home.
+	Storage string
 	// Template, if set, lies between BaseDisk and Disk (a frozen VM).
 	Template string
 	// Snapshots are the snapshot disks between Template (or BaseDisk) and

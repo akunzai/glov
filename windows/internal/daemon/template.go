@@ -54,7 +54,7 @@ func (d *Daemon) stoppedIsolated(caller, ref, verb string) (store.Record, func()
 		unlock()
 		return store.Record{}, nil, fmt.Errorf("VM %s is running: glov vm stop %s first, then %s", r.Name, r.Name, verb)
 	}
-	return r, unlock, nil
+	return d.withStorage(r, unlock)
 }
 
 // freeze makes the stopped VM's disk its template, with the egress
@@ -79,7 +79,7 @@ func (d *Daemon) freeze(caller string, p api.VMParams) (api.VMInfo, error) {
 		// Its work is on the disk: a reset would lose it.
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is the VM of %s, which is never frozen", r.Name, r.Project.Path)
 	}
-	dir := d.Store.Dir(r.Name)
+	dir := d.diskDir(r)
 	disk, template := filepath.Join(dir, DiskFile), filepath.Join(dir, TemplateFile)
 	size := uint64(r.DiskGiB) << 30
 	if r.Template == nil {
@@ -128,7 +128,7 @@ func (d *Daemon) reset(caller string, p api.VMParams) (api.VMInfo, error) {
 	if r.Template == nil {
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s has no template: glov vm harness install %s makes one", r.Name, r.Name)
 	}
-	dir := d.Store.Dir(r.Name)
+	dir := d.diskDir(r)
 	if err := d.newChild(filepath.Join(dir, DiskFile), filepath.Join(dir, TemplateFile), uint64(r.DiskGiB)<<30); err != nil {
 		return api.VMInfo{}, err
 	}

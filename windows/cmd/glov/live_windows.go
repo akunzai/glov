@@ -80,7 +80,7 @@ func liveState(ctx context.Context, c caller, vm string, sh api.ShareInfo) (info
 	} else if err != nil {
 		return info, nil, err
 	}
-	if info.State == "stopped" {
+	if info.State == "stopped" || info.State == api.StateStorageUnavailable {
 		return info, fmt.Errorf("VM %s stopped", vm), nil
 	}
 	var shares []api.ShareInfo

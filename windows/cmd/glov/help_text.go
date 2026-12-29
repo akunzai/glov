@@ -42,7 +42,7 @@ console and print a line when a release is newer;
 GLOV_SKIP_UPDATE_CHECK=1 mutes it`},
 	}},
 	{path: "vm create", summary: "Create an isolated Linux VM, or a Windows 11 VM", forms: []helpForm{
-		{"vm create <vm> [--distro NAME] [--harness NAME]... [--no-sessions] [--egress open|restricted] [--cpus N] [--memory SIZE] [--disk-size SIZE]", `Create an isolated Linux VM from the newest build of
+		{"vm create <vm> [--distro NAME] [--harness NAME]... [--no-sessions] [--egress open|restricted] [--cpus N] [--memory SIZE] [--disk-size SIZE] [--storage DIR]", `Create an isolated Linux VM from the newest build of
 ubuntu (26.04 LTS, the default) or debian (13)
 (defaults: 2 vCPUs, 4G, 32G; the disk can be at most
 64T): it has no network adapter and reaches only the
@@ -55,8 +55,12 @@ for its API key (glov secret grant gives it the
 secret), and the user glov signed in on tty1; --egress
 open lets it reach any public host, still only through
 the egress proxy; --no-sessions keeps no conversation
-records on this host (%LOCALAPPDATA%\glov\sessions\<vm>)`},
-		{"vm create <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--cpus N] [--memory SIZE] [--disk-size SIZE]", `Install Windows 11 on a new VM, unattended, and wait
+records on this host (%LOCALAPPDATA%\glov\sessions\<vm>);
+--storage keeps the VM's disk, template and snapshots in
+DIR\<vm>, such as on an external drive: DIR is an
+existing folder on a local NTFS drive, and the VM must
+be stopped before the drive is ejected`},
+		{"vm create <vm> --os windows [--language TAG] [--edition Professional|Core] [--time-zone ID] [--cpus N] [--memory SIZE] [--disk-size SIZE] [--storage DIR]", `Install Windows 11 on a new VM, unattended, and wait
 until its Guest Service answers (defaults: en-US,
 Professional, this PC's time zone, 6 vCPUs, 12G, 200G;
 at least 2 vCPUs, 4G and 64G). The first one downloads the
@@ -68,7 +72,8 @@ ssh. An install that fails or is interrupted
 (Ctrl+C) is not resumed: delete the VM. Windows is
 installed without a licence: activate each VM with
 one of your own. --time-zone takes a Windows ID, such
-as Taipei Standard Time (tzutil /l lists them)`},
+as Taipei Standard Time (tzutil /l lists them).
+--storage is as for a Linux VM`},
 	}},
 	{path: "vm list", summary: "List your VMs and their state", forms: []helpForm{
 		{"vm list", `List your VMs and their state (alias: vm ls)`},

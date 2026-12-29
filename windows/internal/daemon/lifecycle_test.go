@@ -79,6 +79,7 @@ type fakeRunner struct {
 }
 
 func (f *fakeRunner) CheckWindows(context.Context) error { return f.tooOld }
+func (f *fakeRunner) CheckStorage(context.Context) error { return f.tooOld }
 
 func (f *fakeRunner) ExecRunning(id string) int {
 	f.mu.Lock()

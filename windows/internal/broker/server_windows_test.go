@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,7 +131,10 @@ func (n *fakeNetworks) of(id string) string {
 	return n.attached[id]
 }
 
-func opens(string) (func(), error) { return func() {}, nil }
+func opens(path string) (string, func(), error) { return path, func() {}, nil }
+
+// opensDisk is opens for Caller.OpenDisk.
+func opensDisk(_, path string) (string, func(), error) { return opens(path) }
 
 func newServer(t *testing.T) (*Server, *fakeHCS) {
 	t.Helper()
@@ -142,7 +146,7 @@ func newServer(t *testing.T) (*Server, *fakeHCS) {
 // and a func that ends the connection and waits for the broker's cleanup.
 func connect(t *testing.T, s *Server, sid string, session uint32) (*rpc.Client, func()) {
 	t.Helper()
-	return connectAs(t, s, Caller{SID: sid, Session: session, OpenDisk: opens, OpenMedia: opens})
+	return connectAs(t, s, Caller{SID: sid, Session: session, OpenDisk: opensDisk, OpenMedia: opens})
 }
 
 func connectAs(t *testing.T, s *Server, caller Caller) (*rpc.Client, func()) {
@@ -337,11 +341,11 @@ func TestCreatingAgainLetsGoOfTheFirstCreatesDisks(t *testing.T) {
 	s, _ := newServer(t)
 	var mu sync.Mutex
 	pinned := 0
-	a, closeA := connectAs(t, s, Caller{SID: alice, Session: 1, OpenDisk: func(string) (func(), error) {
+	a, closeA := connectAs(t, s, Caller{SID: alice, Session: 1, OpenDisk: func(_, path string) (string, func(), error) {
 		mu.Lock()
 		defer mu.Unlock()
 		pinned++
-		return func() { mu.Lock(); pinned--; mu.Unlock() }, nil
+		return path, func() { mu.Lock(); pinned--; mu.Unlock() }, nil
 	}})
 	id := newID(t, a)
 	for _, keep := range []bool{false, true, true} {
@@ -460,8 +464,8 @@ func TestAVMCreatedAsItsConnectionEndsIsRemoved(t *testing.T) {
 	a, _ := connect(t, s, alice, 1)
 	id := newID(t, a)
 	pins := 0
-	c := Caller{SID: alice, OpenDisk: func(string) (func(), error) { pins++; return func() { pins-- }, nil }}
-	c.OpenMedia = c.OpenDisk
+	open := func(path string) (string, func(), error) { pins++; return path, func() { pins-- }, nil }
+	c := Caller{SID: alice, OpenDisk: func(_, path string) (string, func(), error) { return open(path) }, OpenMedia: open}
 	conn := newConnVMs()
 	created := make(chan error)
 	go func() { created <- s.create(conn, c, windowsVM(id)) }()
@@ -498,7 +502,7 @@ func TestAReleasedIDIsNotCreatedByAWaitingCall(t *testing.T) {
 	unlock := s.lock(id)
 	created := make(chan error)
 	go func() {
-		created <- s.create(newConnVMs(), Caller{SID: alice, OpenDisk: opens, OpenMedia: opens}, windowsVM(id))
+		created <- s.create(newConnVMs(), Caller{SID: alice, OpenDisk: opensDisk, OpenMedia: opens}, windowsVM(id))
 	}()
 	for waiting := false; !waiting; time.Sleep(time.Millisecond) {
 		s.vmLocksMu.Lock()
@@ -572,17 +576,17 @@ func TestInstallMediaAreCheckedAsMedia(t *testing.T) {
 	s, _ := newServer(t)
 	var disks, media []string
 	pinned := 0
-	open := func(to *[]string) func(string) (func(), error) {
-		return func(p string) (func(), error) {
+	open := func(to *[]string) func(string) (string, func(), error) {
+		return func(p string) (string, func(), error) {
 			if strings.Contains(p, "refused") {
-				return nil, errors.New("refused")
+				return "", nil, errors.New("refused")
 			}
 			*to = append(*to, p)
 			pinned++
-			return func() { pinned-- }, nil
+			return p, func() { pinned-- }, nil
 		}
 	}
-	a, _ := connectAs(t, s, Caller{SID: alice, Session: 1, OpenDisk: open(&disks), OpenMedia: open(&media)})
+	a, _ := connectAs(t, s, Caller{SID: alice, Session: 1, OpenDisk: func(_, path string) (string, func(), error) { return open(&disks)(path) }, OpenMedia: open(&media)})
 	id := newID(t, a)
 	p := windowsVM(id)
 	if err := call(t, a, MethodCreate, p, nil); err != nil {
@@ -624,6 +628,48 @@ func TestMediaPath(t *testing.T) {
 		if err := diskPath(home, path, mediaExts); (err == nil) != ok {
 			t.Errorf("diskPath(%s) = %v, want ok %v", path, err, ok)
 		}
+	}
+}
+
+func TestHCSGetsThePathsTheCheckFound(t *testing.T) {
+	s, h := newServer(t)
+	open := func(path string) (string, func(), error) { return "real " + path, func() {}, nil }
+	var storages []string
+	a, _ := connectAs(t, s, Caller{SID: alice, Session: 1, OpenMedia: open, OpenDisk: func(storage, path string) (string, func(), error) {
+		storages = append(storages, storage)
+		return open(path)
+	}})
+	linux, win := newID(t, a), newID(t, a)
+	if err := call(t, a, MethodCreate, CreateParams{ID: linux, CPUs: 1, MemoryMiB: 512, Storage: "store", Disk: "disk", Seed: "seed"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(t, a, MethodCreate, windowsVM(win), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Only the disk may be outside the glov home.
+	if !slices.Equal(storages, []string{"store", "", ""}) {
+		t.Errorf("storages = %q", storages)
+	}
+	if vm := h.systems[linux].vm.(hcs.LinuxVM); vm.Disk != "real disk" || vm.Seed != "real seed" {
+		t.Errorf("Linux VM: disk %q, seed %q", vm.Disk, vm.Seed)
+	}
+	vm := h.systems[win].vm.(hcs.WindowsVM)
+	for _, p := range append(vm.Media, vm.Disk) {
+		if !strings.HasPrefix(p, "real ") {
+			t.Errorf("Windows VM: %q is not the checked path", p)
+		}
+	}
+}
+
+func TestAnOlderBrokerIsNamedBeforeStorage(t *testing.T) {
+	old := &Client{Broker: Hello{Protocol: 2, Version: "0.10.0"}}
+	for what, err := range map[string]error{"CheckStorage": old.CheckStorage(), "Create": old.Create(t.Context(), CreateParams{ID: vm1, Storage: "x"})} {
+		if err == nil || !strings.Contains(err.Error(), "glov host install-broker") {
+			t.Errorf("%s with an older broker = %v, want glov host install-broker", what, err)
+		}
+	}
+	if err := (&Client{Broker: Hello{Protocol: Protocol}}).CheckStorage(); err != nil {
+		t.Errorf("CheckStorage with this broker = %v", err)
 	}
 }
 

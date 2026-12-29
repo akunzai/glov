@@ -35,7 +35,11 @@ func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, e
 	}
 	unlock = sync.OnceFunc(unlock)
 	defer unlock()
-	s, err := share.Check(p.Share, r.Shares, d.protected(r.Name, p.Share))
+	recs, err := d.Store.AllRecords()
+	if err != nil {
+		return api.ShareInfo{}, err
+	}
+	s, err := share.Check(p.Share, r.Shares, append(d.protected(r.Name, p.Share), d.storages(recs)...))
 	if err != nil {
 		return api.ShareInfo{}, proto.Errorf(proto.CodeInvalidParams, "%v", err)
 	}
@@ -90,7 +94,11 @@ func (d *Daemon) shareList(caller string, p api.VMParams) ([]api.ShareInfo, erro
 	}
 	list := make([]api.ShareInfo, 0, len(r.Shares))
 	for _, s := range r.Shares {
-		list = append(list, d.shareInfo(r, s))
+		info := d.shareInfo(r, s)
+		if err := d.exposes(s); err != nil {
+			info.Refused = err.Error()
+		}
+		list = append(list, info)
 	}
 	return list, nil
 }

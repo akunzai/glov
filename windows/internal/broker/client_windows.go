@@ -118,6 +118,11 @@ func (c *Client) Create(ctx context.Context, p CreateParams) error {
 			return err // an older broker would make a Linux VM of it
 		}
 	}
+	if p.Storage != "" {
+		if err := c.CheckStorage(); err != nil {
+			return err
+		}
+	}
 	err := c.call(ctx, MethodCreate, p, nil)
 	if e, ok := errors.AsType[*proto.Error](err); ok && e.Code == CodeAlreadyRunning {
 		return ErrAlreadyRunning
@@ -129,6 +134,15 @@ func (c *Client) Create(ctx context.Context, p CreateParams) error {
 func (c *Client) CheckWindows() error {
 	if c.Broker.Protocol < WindowsProtocol {
 		return fmt.Errorf("glov-broker %s is too old for Windows VMs: upgrade it with `glov host install-broker` in an elevated shell (your Linux VMs keep working either way)", c.Broker.Version)
+	}
+	return nil
+}
+
+// CheckStorage fails if the broker is too old to open disks outside the
+// glov home.
+func (c *Client) CheckStorage() error {
+	if c.Broker.Protocol < StorageProtocol {
+		return fmt.Errorf("glov-broker %s is too old for --storage: upgrade it with `glov host install-broker` in an elevated shell (your other VMs keep working either way)", c.Broker.Version)
 	}
 	return nil
 }
@@ -225,6 +239,10 @@ func (b *Conn) Create(ctx context.Context, p CreateParams) error {
 
 func (b *Conn) CheckWindows(ctx context.Context) error {
 	return b.Do(ctx, (*Client).CheckWindows)
+}
+
+func (b *Conn) CheckStorage(ctx context.Context) error {
+	return b.Do(ctx, (*Client).CheckStorage)
 }
 
 // Start starts a VM Create made on the same connection: a broken

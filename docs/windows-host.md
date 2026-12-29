@@ -96,7 +96,7 @@ glov runs in two parts:
 - **glov-broker**, a Windows service running as SYSTEM, makes the Host Compute Service calls a user cannot: it
   creates, starts and stops the VMs, and makes the [networks](networking.md#windows-vms-on-a-windows-host) Windows VMs
   are on. It builds each VM from a narrow request (CPUs, memory, disk and install media paths), opens those
-  files as the caller, refuses one under a link or junction or owned by someone else, and ties each VM to the user
+  files as the caller, takes a disk outside the glov home only from an NTFS volume, refuses one under a link or junction or owned by someone else, and ties each VM to the user
   who made it, so no other user sees or drives it. `glov host install-broker` copies it to
   `%ProgramFiles%\glov\broker` and starts it; it also removes the `glovd` service that earlier builds installed,
   leaving that service's data in `%ProgramData%\glov`. It also makes the
@@ -156,6 +156,32 @@ claude mcp add glov -- glov mcp           # or point any MCP client at `glov mcp
 
 `--no-start` leaves the new VM stopped. `glov help` lists the command groups and common commands; `glov help <group>` lists a group's commands and
 `glov help <group> <command>` shows one command's options, as does `--help` after it. `glov guide` prints the agent skill, which covers the Windows edition's pitfalls.
+
+## Disks on another drive
+
+```powershell
+glov vm create build --storage E:\glov         # disk, template and snapshots go in E:\glov\build
+```
+
+`--storage <DIR>`, for a Linux or Windows VM, keeps what grows (the VM's disk, template and snapshots) in `<DIR>\<vm>`,
+such as on an external drive. `vm.json`, secrets, SSH keys and logs stay in the glov home, and a Linux VM still reads its
+base image from the cache there. It is chosen when the VM is created; without it nothing leaves the glov home.
+
+- `<DIR>` is an existing folder on a local NTFS drive. A USB drive is fine, with a note that it may be slow. Other file
+  systems, network drives and folders that are, or are reached through, links or junctions are refused with the reason.
+- `glov` finds the drive by its volume, not its letter: the VM works on after the letter changes, and another drive under
+  the old letter is not mistaken for it.
+- While the folder is missing, `glov vm list` and `glov vm status` show `storage unavailable`, and starting, configuring,
+  snapshotting or deleting the VM fails and names the folder. Connect the drive and try again.
+- **Stop the VM before you eject the drive.** If the drive goes away under a running VM, `glovd` turns the VM off within
+  seconds, as if its power had been cut; start it again once the drive is back.
+- The folder is checked before each use, since the drive may have been elsewhere: one that others can open, that holds
+  links, or whose disks are not as glov left them is refused with the reason.
+- `glov vm delete` removes the VM's disks and `<DIR>\<vm>`, or keeps that folder if it holds other files. If the drive is lost for good, stop `glovd` and delete the VM's folder
+  `vms\<vm>` in the glov home by hand.
+- No share may hold a VM's folder in `<DIR>`, or lie inside one.
+- It needs the glov-broker of 0.11.0 or later: run `glov host install-broker` in an elevated shell. VMs without
+  `--storage` do not need that.
 
 ## Windows VMs
 
@@ -332,6 +358,7 @@ What it does not do:
 | `%ProgramData%\glov-broker` | glov-broker's log and which user owns each VM ID |
 | `%LOCALAPPDATA%\glov\bin` | `glov.exe`, `glovd.exe` and the Guest Service it installs into guests |
 | `%LOCALAPPDATA%\glov\vms\<vm>\` | `vm.json`, the VM's disks, `console.log`, `egress.log`, `secrets\` (SSH keys, a Windows VM's password), and each live share's state (`sync\`); only you, SYSTEM and administrators can open it |
+| `<DIR>\<vm>\` | The disk, template and snapshots of a VM created with [`--storage <DIR>`](#disks-on-another-drive) |
 | `%LOCALAPPDATA%\glov\cache\` | Cloud images converted to VHDX, shared by the VMs as their base disks. After `vm create` and `vm delete`, builds no VM uses are removed, except the newest of each distro, and both commands print what they removed |
 | `%LOCALAPPDATA%\glov\cache\windows\` | Windows 11's media as downloaded and as a bootable image per edition, the PowerShell 7 installer and wimlib; kept until you delete the folder |
 | `%LOCALAPPDATA%\glov\secrets\` | `glov secret` values, DPAPI-encrypted for you, and `secrets.json` (names, sources, hosts) |

@@ -205,6 +205,9 @@ type CreateParams struct {
 	Edition string `json:"edition,omitempty"`
 	// TimeZone is a Windows time zone ID; the default is the host's.
 	TimeZone string `json:"timeZone,omitempty"`
+	// Storage is an existing folder on a local NTFS drive to keep the VM's
+	// disks in, in a folder of the VM's name; empty is glovd's own.
+	Storage string `json:"storage,omitempty"`
 }
 
 // Windows is the OS of a VM that runs Windows 11.
@@ -592,8 +595,8 @@ const (
 // VMInfo is a VM's state, as vm.list and vm.status return it.
 type VMInfo struct {
 	Name string `json:"name"`
-	// "running", "stopped", or for a Windows VM StateInstalling or
-	// StateInstallFailed.
+	// "running", "stopped", StateStorageUnavailable, or for a Windows VM
+	// StateInstalling or StateInstallFailed.
 	State string `json:"state"`
 	// OS is Windows for a Windows VM, empty for a Linux one.
 	OS string `json:"os,omitempty"`
@@ -615,9 +618,15 @@ type VMInfo struct {
 	Project *Project `json:"project,omitempty"`
 	// ScreenFits: screen.fit can resize the VM's screen now (vm.status only).
 	ScreenFits bool `json:"screenFits,omitzero"`
+	// Storage is the folder of the VM's disks when created with --storage.
+	Storage string `json:"storage,omitempty"`
 	// Only while the VM runs.
 	GuestService *GuestService `json:"guestService,omitempty"`
 }
+
+// StateStorageUnavailable is the state of a VM whose folder outside glovd's
+// data directory (--storage) is missing, as with its drive unplugged.
+const StateStorageUnavailable = "storage unavailable"
 
 // A Windows VM's states until Windows is installed.
 const (
@@ -696,9 +705,12 @@ const (
 // the VM's subscription tokens that were removed, and those still stored
 // because another VM may use them or removing them failed.
 type VMDeleted struct {
-	RemovedTokens []string      `json:"removedTokens,omitempty"`
-	LeftTokens    []string      `json:"leftTokens,omitempty"`
-	PrunedImages  []PrunedImage `json:"prunedImages,omitzero"`
+	RemovedTokens []string `json:"removedTokens,omitempty"`
+	LeftTokens    []string `json:"leftTokens,omitempty"`
+	// LeftStorage is the VM's folder outside glovd's data directory when it
+	// stays, without the VM's disks, for the files in it that are not glov's.
+	LeftStorage  string        `json:"leftStorage,omitempty"`
+	PrunedImages []PrunedImage `json:"prunedImages,omitzero"`
 }
 
 // PrunedImage is a base image removed from glovd's cache because no
@@ -752,6 +764,9 @@ func (v VMInfo) describe() string {
 	if reason, _, _ := strings.Cut(v.InstallFailure, "\n"); reason != "" {
 		s += " (" + reason + ")"
 	}
+	if v.Storage != "" {
+		s += ", disks in " + v.Storage
+	}
 	if v.Template {
 		s += ", frozen (glov vm reset returns it to its template)"
 	}
@@ -789,6 +804,8 @@ type ShareInfo struct {
 	MountState     string  `json:"mountState,omitempty"`
 	MountProblem   string  `json:"mountProblem,omitempty"`
 	MountedSeconds float64 `json:"mountedSeconds,omitzero"`
+	// Refused is why nothing may use the share now (share.list only).
+	Refused string `json:"refused,omitempty"`
 }
 
 // MountState's values, as vm status has them on macOS.
@@ -808,6 +825,9 @@ func (s ShareInfo) Describe() string {
 	}
 	if s.MountProblem != "" {
 		line += ": " + s.MountProblem
+	}
+	if s.Refused != "" {
+		line += ", " + s.Refused
 	}
 	return line
 }

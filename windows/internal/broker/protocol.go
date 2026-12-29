@@ -26,14 +26,18 @@ const PipeName = `\\.\pipe\glov-broker`
 // stability improvement). Bump Revision only on functional broker changes
 // so routine glov releases do not prompt for elevation.
 const (
-	Protocol    = 2
+	Protocol    = 3
 	MinProtocol = 1
-	Revision    = 4
+	Revision    = 5
 )
 
 // WindowsProtocol is the first protocol whose vm.create makes Windows VMs,
 // with a display (DisplayPipe).
 const WindowsProtocol = 2
+
+// StorageProtocol is the first protocol whose vm.create takes
+// CreateParams.Storage; an older broker opens disks in the glov home only.
+const StorageProtocol = 3
 
 // Methods. Every method but hello and id.new names a VM ID, which must be
 // one the broker handed the calling user.
@@ -92,8 +96,8 @@ const Windows = "windows"
 
 // CreateParams is vm.create's spec. Disk and Seed must be virtual disks the
 // caller owns, under the VM directory root of the caller's glov home (see
-// UserHome); the broker opens them as the caller and refuses links and
-// junctions on the way.
+// UserHome) or, Disk only, under Storage; the broker opens them as the caller
+// and refuses links and junctions on the way.
 type CreateParams struct {
 	// OS is "" for a Linux VM, or Windows (WindowsProtocol): that VM gets
 	// a network adapter on its user's NAT network, which the broker makes.
@@ -103,6 +107,9 @@ type CreateParams struct {
 	MemoryMiB int    `json:"memoryMiB"`
 	// Disk is the VM's VHDX, which UEFI boots.
 	Disk string `json:"disk"`
+	// Storage, if set, is the folder outside the glov home that Disk lies
+	// under, on an NTFS volume named by its GUID (StorageProtocol).
+	Storage string `json:"storage,omitempty"`
 	// Seed, if set, is a NoCloud seed disk attached read-only.
 	Seed       string `json:"seed,omitempty"`
 	SecureBoot bool   `json:"secureBoot,omitempty"`

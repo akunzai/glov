@@ -36,13 +36,8 @@ func DataDirSDDL(user string) string {
 	return "O:" + user + "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + user + ")"
 }
 
-// CreateDataDir creates dir with DataDirSDDL(user). An existing directory
-// is repaired only if SYSTEM, an administrator or user created it: a
-// folder another user could create, as in %ProgramData% or a shared drive,
-// may hold planted files and is refused for an administrator to inspect.
-// The checks and the repair act on one handle opened without following
-// reparse points, so the path cannot be swapped for a junction in between.
-func CreateDataDir(dir, user string) error {
+// NewDataDir creates dir, which must not exist, with DataDirSDDL(user).
+func NewDataDir(dir, user string) error {
 	sd, err := windows.SecurityDescriptorFromString(DataDirSDDL(user))
 	if err != nil {
 		return err
@@ -52,12 +47,26 @@ func CreateDataDir(dir, user string) error {
 	if err != nil {
 		return err
 	}
-	err = windows.CreateDirectory(p, sa)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+	if err := windows.CreateDirectory(p, sa); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	return nil
+}
+
+// CreateDataDir creates dir with DataDirSDDL(user). An existing directory
+// is repaired only if SYSTEM, an administrator or user created it: a
+// folder another user could create, as in %ProgramData% or a shared drive,
+// may hold planted files and is refused for an administrator to inspect.
+// The checks and the repair act on one handle opened without following
+// reparse points, so the path cannot be swapped for a junction in between.
+func CreateDataDir(dir, user string) error {
+	err := NewDataDir(dir, user)
+	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString(DataDirSDDL(user))
+	if err != nil {
+		return err
 	}
 	h, err := openNoFollow(dir, windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER)
 	if err != nil {
@@ -168,6 +177,15 @@ func ProtectFile(path, user string) error {
 // (user, its owner) and glov-broker (user "") run it at startup, so a
 // directory another user could plant files in is never trusted.
 func CheckDataDir(dir, user string) error {
+	if err := CheckPrivateDir(dir, user); err != nil {
+		return fmt.Errorf("%w (run glov host install again)", err)
+	}
+	return nil
+}
+
+// CheckPrivateDir is CheckDataDir for a folder glov host install does not
+// repair, such as one on another drive.
+func CheckPrivateDir(dir, user string) error {
 	h, err := openNoFollow(dir, windows.READ_CONTROL)
 	if err != nil {
 		return err
@@ -185,7 +203,7 @@ func CheckDataDir(dir, user string) error {
 		return err
 	}
 	if control&windows.SE_DACL_PROTECTED == 0 {
-		return fmt.Errorf("unsafe data directory %s: its DACL inherits from the parent (run glov host install again)", dir)
+		return fmt.Errorf("unsafe data directory %s: its DACL inherits from the parent", dir)
 	}
 	if err := trustedSD(sd, dir, false, user); err != nil {
 		return err
@@ -305,26 +323,30 @@ func vmACE(ace *windows.ACCESS_ALLOWED_ACE, sid string) bool {
 // only narrow access.
 func trustedSD(sd *windows.SECURITY_DESCRIPTOR, path string, vmDisk bool, user string) error {
 	if err := trustedOwner(sd, path, user); err != nil {
-		return fmt.Errorf("%w (run glov host install again)", err)
+		return err
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
 		return err
 	}
 	if dacl == nil {
-		return fmt.Errorf("unsafe data directory: %s has no DACL, which grants everyone access (run glov host install again)", path)
+		return fmt.Errorf("unsafe data directory: %s has no DACL, which grants everyone access", path)
 	}
 	for i := range uint32(dacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return err
 		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+		switch ace.Header.AceType {
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+		case windows.ACCESS_DENIED_ACE_TYPE, 0x6, 0xA, 0xC: // the denied object and callback types
 			continue
+		default: // such as access on a condition
+			return fmt.Errorf("unsafe data directory: %s has a permission of type %#x, which glov does not read", path, ace.Header.AceType)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
 		if !trusted(sid, user) && !(vmDisk && vmACE(ace, sid)) {
-			return fmt.Errorf("unsafe data directory: %s grants access to %s (run glov host install again)", path, sid)
+			return fmt.Errorf("unsafe data directory: %s grants access to %s", path, sid)
 		}
 	}
 	return nil

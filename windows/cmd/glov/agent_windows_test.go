@@ -39,6 +39,7 @@ type stubRunner struct{}
 
 func (stubRunner) GuestEnds(string) int               { return 0 }
 func (stubRunner) CheckWindows(context.Context) error { return nil }
+func (stubRunner) CheckStorage(context.Context) error { return nil }
 func (stubRunner) NewID(context.Context) (string, error) {
 	id, err := guid.NewV4()
 	return id.String(), err

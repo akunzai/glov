@@ -58,7 +58,7 @@ func runShare(ctx context.Context, c *rpc.Client, cmd command) error {
 		}
 		if s.Mode == share.Live {
 			var vm api.VMInfo
-			if call(ctx, c, api.MethodVMStatus, api.VMParams{VM: cmd.vm}, &vm) == nil && vm.State != "stopped" {
+			if call(ctx, c, api.MethodVMStatus, api.VMParams{VM: cmd.vm}, &vm) == nil && vm.State != "stopped" && vm.State != api.StateStorageUnavailable {
 				if err := startShareAgent(vm.Name, s.Name); err != nil {
 					return fmt.Errorf("share %s added, but not kept in step: %w", s.Name, err)
 				}
@@ -103,9 +103,11 @@ func allowCopy(ctx context.Context, c caller, vm, path string, write bool) error
 	if err := call(ctx, c, api.MethodShareList, api.VMParams{VM: vm}, &list); err != nil {
 		return err
 	}
-	shares := make([]share.Share, len(list))
-	for i, s := range list {
-		shares[i] = s.Share
+	shares := make([]share.Share, 0, len(list))
+	for _, s := range list {
+		if s.Refused == "" {
+			shares = append(shares, s.Share)
+		}
 	}
 	scratch, err := scratchDir()
 	if err != nil {
