@@ -100,17 +100,18 @@ func fetchStopped(ctx context.Context, c caller, info api.VMInfo, yes bool) erro
 }
 
 // runLand is glov vm land (project.Repo's Land) on a running project VM.
-func runLand(ctx context.Context, c caller, vm, branch string, yes bool) error {
+// reviewed is --yes's commit, "" to ask.
+func runLand(ctx context.Context, c caller, vm, branch, reviewed string) error {
 	repo, err := projectRepo(ctx, c, vm)
 	if err != nil {
 		return err
 	}
-	return repo.Land(branch, func(question string) error {
-		if yes {
-			return nil
+	return repo.Land(branch, func(question, commit string) error {
+		if reviewed != "" {
+			return project.Reviewed(reviewed, commit)
 		}
 		if !isConsole(os.Stdin) {
-			return errors.New("landing them needs your yes: run in a terminal, or with --yes once you reviewed them")
+			return fmt.Errorf("landing them needs your yes: run in a terminal, or with --yes=%s once you reviewed them", commit)
 		}
 		if a := strings.ToLower(strings.TrimSpace(ask(question))); a != "y" && a != "yes" {
 			return errors.New("not landed")

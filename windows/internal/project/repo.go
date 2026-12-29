@@ -268,9 +268,9 @@ func (r *Repo) landedRef(branch string) string {
 // one by default) made again on the local branch, after the owner reviewed
 // them, so they are the owner's commits, signed as the owner signs; then
 // the branch goes back to the guest, which may push it and open a pull
-// request with the signatures intact. confirm gets the question, and its
-// error ends the land with nothing changed.
-func (r *Repo) Land(branch string, confirm func(question string) error) error {
+// request with the signatures intact. confirm gets the question and the
+// guest's commit it is about, and its error ends the land with nothing changed.
+func (r *Repo) Land(branch string, confirm func(question, commit string) error) error {
 	vm, current := r.VM, r.Branch()
 	if branch == "" {
 		branch = current
@@ -332,8 +332,8 @@ func (r *Repo) Land(branch string, confirm func(question string) error) error {
 	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--format=%h %s (%an)"}, picks...)...)
 	stat, _ := r.git(append([]string{"show", "--format=", "--stat=100"}, picks...)...)
 	r.say("%s/%s has %s for %s:\n%s\n%s", remote, branch, count(len(picks), "commit"), branch, indent(log), indent(lastLine(stat)))
-	r.say("review them first: git log -p %s..%s", branch, theirs)
-	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch)); err != nil {
+	r.say("review them first: git log -p %s..%s", branch, sha)
+	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch), sha); err != nil {
 		return err
 	}
 	tip, err := r.git("rev-parse", "HEAD")
@@ -357,6 +357,21 @@ func (r *Repo) Land(branch string, confirm func(question string) error) error {
 		return err
 	}
 	return r.pushBack(branch, sha)
+}
+
+// FullCommit reports whether s is a commit's full hash, SHA-1 or SHA-256: a
+// shorter one, or a ref, may come to name another commit.
+func FullCommit(s string) bool {
+	return (len(s) == 40 || len(s) == 64) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// Reviewed refuses to land the guest's branch at commit unless that is the
+// commit the owner reviewed.
+func Reviewed(reviewed, commit string) error {
+	if reviewed == commit {
+		return nil
+	}
+	return fmt.Errorf("not landed: the guest's branch is at %s, not at the commit you reviewed; see what differs (git log -p %s..%s), then run again with --yes=%s", commit, reviewed, commit, commit)
 }
 
 // unlanded are the commits of theirs not on branch, by content, oldest

@@ -134,10 +134,10 @@ func (p *pair) refused(err error, want string) {
 	}
 }
 
-func agree(string) error { return nil }
+func agree(string, string) error { return nil }
 
 // unasked is the confirm of a land that has nothing to ask.
-func (p *pair) unasked(q string) error {
+func (p *pair) unasked(q, _ string) error {
 	p.Errorf("asked %q", q)
 	return errors.New("not landed")
 }
@@ -310,15 +310,18 @@ func TestLandMakesTheGuestsCommitsTheOwnersSignedAndGivesTheBranchBack(t *testin
 		p.in(p.Dir, "config", "user.signingkey", filepath.ToSlash(key))
 		p.in(p.Dir, "config", "commit.gpgsign", "true")
 	}
-	asked := ""
-	if err := p.Land("", func(q string) error { asked = q; return nil }); err != nil {
+	asked, about, tip := "", "", p.in(p.guest, "rev-parse", "HEAD")
+	if err := p.Land("", func(q, commit string) error { asked, about = q, commit; return nil }); err != nil {
 		t.Fatal(err)
+	}
+	if about != tip {
+		t.Errorf("asked about %s, want %s", about, tip)
 	}
 	if asked != "make them again on main as your commits? [y/N] " {
 		t.Errorf("asked %q", asked)
 	}
 	p.said("glov-t/main has 2 commits for main:")
-	p.said("review them first: git log -p main..refs/remotes/glov-t/main")
+	p.said("review them first: git log -p main.." + tip)
 	p.said("main is yours now, here and in t")
 	if got := p.in(p.Dir, "log", "-2", "--format=%s|%an|%cn", "main"); got != "c.txt|agent|Owner\nb.txt|agent|Owner" {
 		t.Errorf("landed %q", got)
@@ -344,7 +347,7 @@ func TestARefusedLandChangesNothing(t *testing.T) {
 	p := newPair(t)
 	p.guestCommits("b.txt")
 	before := p.in(p.Dir, "rev-parse", "main")
-	p.refused(p.Land("", func(string) error { return errors.New("not landed") }), "not landed")
+	p.refused(p.Land("", func(string, string) error { return errors.New("not landed") }), "not landed")
 	p.refused(p.Land("other", p.unasked), "check other out in "+p.Dir+" first")
 	p.write(p.Dir, "a.txt", "dirty\n")
 	p.refused(p.Land("", p.unasked), "has changes not committed")
@@ -377,7 +380,7 @@ func TestAGuestThatCommittedMeanwhileKeepsItsBranch(t *testing.T) {
 	t.Parallel()
 	p := newPair(t)
 	p.guestCommits("b.txt")
-	p.refused(p.Land("", func(string) error { p.commit(p.guest, "c.txt", "c\n"); return nil }),
+	p.refused(p.Land("", func(string, string) error { p.commit(p.guest, "c.txt", "c\n"); return nil }),
 		"main is landed here, but the guest did not take it back")
 	if got := p.landRefs(); got != "refs/glov-land/t/main.landed" {
 		t.Errorf("land state %q", got)
@@ -451,5 +454,24 @@ func TestTheGuestsTextIsShownPlain(t *testing.T) {
 	p.said("ok[1Adone")
 	if text := strings.Join(p.log, "\n"); strings.ContainsAny(text, "\x1b\r\u202e") {
 		t.Errorf("said %q", text)
+	}
+}
+
+func TestAReviewLandsOnlyTheCommitReviewed(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	reviewed, before := p.in(p.guest, "rev-parse", "HEAD"), p.in(p.Dir, "rev-parse", "main")
+	yes := func(commit string) func(string, string) error {
+		return func(_, now string) error { return Reviewed(commit, now) }
+	}
+	p.commit(p.guest, "c.txt", "c\n")
+	now := p.in(p.guest, "rev-parse", "HEAD")
+	p.refused(p.Land("", yes(reviewed)), "run again with --yes="+now)
+	if got := p.in(p.Dir, "rev-parse", "main"); got != before || p.landRefs() != "" {
+		t.Errorf("main is at %s, land state %q", got, p.landRefs())
+	}
+	if err := p.Land("", yes(now)); err != nil {
+		t.Error(err)
 	}
 }
