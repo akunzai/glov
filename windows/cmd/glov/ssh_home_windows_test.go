@@ -73,7 +73,7 @@ func TestSSHHostsAreOfTheHomeInUse(t *testing.T) {
 	if !strings.Contains(hosts(moved), "Host glov-dev\n") {
 		t.Error("the VM's host is not in the home in use")
 	}
-	if err := new(hostRepo).useSSH("dev"); err != nil {
+	if err := useSSH(newRepo("", "dev")); err != nil {
 		t.Error(err)
 	}
 	removeSSHHost("dev")

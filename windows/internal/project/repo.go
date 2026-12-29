@@ -1,0 +1,460 @@
+package project
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"unicode"
+)
+
+// Repo is the project's repository on the host: git run in it, reaching the
+// repository of the project in VM's guest over SSH. Nothing of the guest's
+// runs here: fetches run no hooks of the guest's and copy no config.
+type Repo struct {
+	Dir, VM string
+	// SSH is GIT_SSH_COMMAND, if set.
+	SSH string
+	// Log gets warnings and progress, without a line end.
+	Log func(line string)
+}
+
+// GuestRun runs argv in the guest as "system" or "user", and returns its exit
+// code and output.
+type GuestRun func(ctx context.Context, as string, argv []string) (code int, out string, err error)
+
+// guestUser is the guest's user who owns the project there.
+const guestUser = "glov"
+
+func (r *Repo) say(format string, args ...any) { r.Log(plain(fmt.Sprintf(format, args...))) }
+
+// plain drops all control and format characters but line ends and tabs from
+// text that can quote the guest's, such as a commit's subject or author: it
+// must not drive the terminal.
+func plain(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c != '\n' && c != '\t' && unicode.In(c, unicode.Cc, unicode.Cf) {
+			return -1
+		}
+		return c
+	}, s)
+}
+
+// git runs git in the repository and returns its trimmed output.
+func (r *Repo) git(args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", r.Dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if r.SSH != "" {
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+r.SSH)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", errors.New("git not found: install Git for Windows")
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], plain(msg))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// fetchGuest fetches from the guest, whose branches land only under
+// refs/remotes/glov-<vm>/*. It does not follow the guest's .gitmodules into
+// submodule fetches.
+func (r *Repo) fetchGuest() error {
+	_, err := r.git("fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
+	return err
+}
+
+// pushGuest pushes branch ref to the guest, without this PC's pre-push
+// hooks: they are for its forges (git-lfs's would try to upload to the guest).
+func (r *Repo) pushGuest(ref string, options ...string) error {
+	args := append([]string{"push", "-q", "--no-verify"}, options...)
+	_, err := r.git(append(args, Remote(r.VM), ref+":"+ref)...)
+	return err
+}
+
+// RemoteURLs are the URLs of the repository's remotes other than glov's.
+func (r *Repo) RemoteURLs() []string {
+	out, _ := r.git("config", "--get-regexp", `^remote\..*\.url$`)
+	var urls []string
+	for _, line := range strings.Split(out, "\n") {
+		key, url, ok := strings.Cut(line, " ")
+		if ok && !strings.HasPrefix(key, "remote.glov-") {
+			urls = append(urls, url)
+		}
+	}
+	return urls
+}
+
+// Branch is the checked-out branch, "" for a detached HEAD.
+func (r *Repo) Branch() string {
+	branch, _ := r.git("symbolic-ref", "--short", "-q", "HEAD")
+	return branch
+}
+
+// ConfigTrue reports whether the git setting key is on.
+func (r *Repo) ConfigTrue(key string) bool {
+	v, _ := r.git("config", "--type=bool", "--get", key)
+	return v == "true"
+}
+
+// guestRepoScript makes $1 the guest's repository of the project as the
+// guest user: a new repository takes pushes to its checked-out branch
+// ($2) into the working tree. It commits as the owner ($3, $4), unsigned:
+// the owner's key stays on Windows. $5 is the host's origin, if any.
+const guestRepoScript = `set -e
+cd "$1"
+if [ ! -e .git ]; then
+	git init -q
+	git config receive.denyCurrentBranch updateInstead
+	git symbolic-ref HEAD "refs/heads/$2"
+fi
+git config user.name "$3"
+git config user.email "$4"
+git config commit.gpgsign false
+git config tag.gpgsign false
+if [ -n "$5" ]; then
+	git remote set-url origin "$5" 2>/dev/null || git remote add origin "$5"
+fi
+`
+
+// Connect sets up the guest's repository at guest and the project's remote
+// glov-<vm>.
+func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
+	if code, out, err := run(ctx, "system", []string{"install", "-d", "-o", guestUser, "-g", guestUser, guest}); err != nil {
+		return err
+	} else if code != 0 {
+		return fmt.Errorf("making %s in the guest exited %d: %s", guest, code, plain(strings.TrimSpace(out)))
+	}
+	branch := cmp.Or(r.Branch(), "main")
+	name, _ := r.git("config", "user.name")
+	email, _ := r.git("config", "user.email")
+	// A sign-in written into the URL stays here: the guest gets the forge's
+	// placeholder through glov secret instead.
+	origin, _ := r.git("config", "--get", "remote.origin.url")
+	origin = WithoutCredentials(origin)
+	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin}); err != nil {
+		return err
+	} else if code != 0 {
+		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, plain(strings.TrimSpace(out)))
+	}
+
+	remote, url := Remote(r.VM), Host(r.VM)+":"+guest
+	if got, err := r.git("remote", "get-url", remote); err != nil {
+		if _, err := r.git("remote", "add", remote, url); err != nil {
+			return err
+		}
+		r.say("added the remote %s (%s) to %s", remote, url, r.Dir)
+	} else if got != url {
+		if _, err := r.git("remote", "set-url", remote, url); err != nil {
+			return err
+		}
+	}
+	// The guest's tags stay out of the project's own.
+	_, err := r.git("config", "remote."+remote+".tagOpt", "--no-tags")
+	return err
+}
+
+// guestBranchScript checks the guest's repository ($1) out on branch $2,
+// unless it is there already.
+const guestBranchScript = `cd "$1" || exit 1
+[ "$(git symbolic-ref --short -q HEAD)" = "$2" ] && exit 0
+git checkout -q "$2"
+`
+
+// Push sends the current branch to the guest and checks it out there, and
+// returns the branch ("" for a detached HEAD). It fetches first and pushes
+// only what the guest's branch lacks: a guest ahead keeps its commits, and
+// one whose branch went another way, or with changes not committed, keeps
+// its state and glov says so. It never forces.
+func (r *Repo) Push(ctx context.Context, guest string, run GuestRun) string {
+	branch := r.Branch()
+	if branch == "" {
+		r.say("warning: HEAD is detached on Windows; nothing pushed to the guest")
+		return ""
+	}
+	// A push moves the guest's working tree (updateInstead), and a checkout
+	// switches it: not under a harness at work.
+	if code, busy, err := run(ctx, "user", []string{"/bin/sh", "-c", GuestBusyScript, "sh", guest}); err == nil && code == 0 {
+		program := cmp.Or(strings.TrimSpace(busy), "a program")
+		r.say("not pushed: %s runs in %s in the guest, whose tree stays as it is; end it (exit the harness, or detach and close what runs there), then run again to push %s", program, guest, branch)
+		return branch
+	}
+	if status, err := r.git("status", "--porcelain"); err == nil && status != "" {
+		r.say("warning: %d changes not committed stay on Windows; the guest gets only commits", len(strings.Split(status, "\n")))
+	}
+	remote := Remote(r.VM)
+	if err := r.fetchGuest(); err != nil {
+		r.say("warning: fetching from the guest failed: %v", err)
+	}
+	ref, theirs := "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch
+	if _, err := r.git("rev-parse", "--verify", "-q", theirs); err == nil {
+		if _, err := r.git("merge-base", "--is-ancestor", ref, theirs); err == nil {
+			// The guest has all of it, and maybe more: nothing to send.
+			return r.checkout(ctx, guest, branch, run)
+		}
+		if _, err := r.git("merge-base", "--is-ancestor", theirs, ref); err != nil {
+			r.say("warning: %s and %s/%s have diverged; the guest keeps its own (git log %s...%s/%s)", branch, remote, branch, branch, remote, branch)
+			return r.checkout(ctx, guest, branch, run)
+		}
+	}
+	if err := r.pushGuest(ref); err != nil {
+		r.say("warning: %s was not pushed to the guest, which keeps its own state: %v", branch, err)
+		return branch
+	}
+	r.say("pushed %s to the guest", branch)
+	return r.checkout(ctx, guest, branch, run)
+}
+
+// checkout puts the guest's repository on branch, unless changes not
+// committed there keep it where it is.
+func (r *Repo) checkout(ctx context.Context, guest, branch string, run GuestRun) string {
+	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestBranchScript, "sh", guest, branch}); err != nil || code != 0 {
+		r.say("warning: the guest stays on its own branch, not %s: %s", branch, strings.TrimSpace(out))
+	}
+	return branch
+}
+
+// Fetch brings the guest's branches back as refs/remotes/glov-<vm>/* and
+// says how far the guest's branch is ahead of the local one. It runs no
+// hooks and copies no config: nothing of the guest's runs on Windows.
+func (r *Repo) Fetch(branch string) bool {
+	remote := Remote(r.VM)
+	if err := r.fetchGuest(); err != nil {
+		r.say("warning: fetching from the guest failed: %v", err)
+		return false
+	}
+	if branch == "" {
+		return true
+	}
+	if n, err := r.git("rev-list", "--count", branch+".."+remote+"/"+branch); err == nil && n != "0" {
+		commits := "commits"
+		if n == "1" {
+			commits = "commit"
+		}
+		r.say("%s/%s is %s %s ahead of %s; review with git log %s..%s/%s", remote, branch, n, commits, branch, branch, remote, branch)
+	}
+	return true
+}
+
+// landRef keeps, while glov vm land is under way, the guest's commit it
+// lands: refs/glov-land/<vm>/<branch>. Fetches leave it alone, and the push
+// back expects the guest's branch there still. landBase keeps the local
+// branch as it was before: once the owner finished a stopped cherry-pick
+// the branch is past it, and if they aborted it, it is there.
+func (r *Repo) landRef(branch string) string { return "refs/glov-land/" + r.VM + "/" + branch }
+func (r *Repo) landBase(branch string) string {
+	return "refs/glov-land/" + r.VM + "/" + branch + ".base"
+}
+
+// landedRef is the guest's commit last landed whose push back the guest
+// refused, having committed since: the next land takes only what follows
+// it, since a commit whose conflict the owner resolved differs from the
+// guest's.
+func (r *Repo) landedRef(branch string) string {
+	return "refs/glov-land/" + r.VM + "/" + branch + ".landed"
+}
+
+// Land is glov vm land: the guest's new commits on branch (the current
+// one by default) made again on the local branch, after the owner reviewed
+// them, so they are the owner's commits, signed as the owner signs; then
+// the branch goes back to the guest, which may push it and open a pull
+// request with the signatures intact. confirm gets the question, and its
+// error ends the land with nothing changed.
+func (r *Repo) Land(branch string, confirm func(question string) error) error {
+	vm, current := r.VM, r.Branch()
+	if branch == "" {
+		branch = current
+	}
+	if branch == "" || branch != current {
+		return fmt.Errorf("check %s out in %s first: glov vm land makes the guest's commits again on the checked-out branch", cmp.Or(branch, "a branch"), r.Dir)
+	}
+	if r.pickInProgress() {
+		return fmt.Errorf("a cherry-pick is under way in %s: resolve it and git cherry-pick --continue (or --abort), then glov vm land %s again", r.Dir, vm)
+	}
+	remote := Remote(r.VM)
+	theirs, pending := "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
+
+	// A land that stopped at a conflict, now finished: only the push back
+	// is left.
+	if sha, err := r.git("rev-parse", "--verify", "-q", pending); err == nil {
+		base, _ := r.git("rev-parse", "--verify", "-q", r.landBase(branch))
+		tip, _ := r.git("rev-parse", "HEAD")
+		if _, err := r.git("merge-base", "--is-ancestor", base, tip); err == nil && base != "" && tip != base {
+			return r.pushBack(branch, sha)
+		}
+		r.git("update-ref", "-d", pending)
+		r.git("update-ref", "-d", r.landBase(branch))
+	}
+
+	if !r.Fetch("") {
+		return fmt.Errorf("fetching from %s failed", vm)
+	}
+	sha, err := r.git("rev-parse", "--verify", "-q", theirs)
+	if err != nil {
+		return fmt.Errorf("the guest has no branch %s", branch)
+	}
+	limit, _ := r.git("rev-parse", "--verify", "-q", r.landedRef(branch))
+	if _, err := r.git("merge-base", "--is-ancestor", cmp.Or(limit, "-"), sha); limit != "" && err != nil {
+		limit = "" // the guest's branch went another way since
+	}
+	exclude := "^" + branch
+	if limit != "" {
+		exclude = "^" + limit
+	}
+	if merges, _ := r.git("rev-list", "--merges", sha, "^"+branch, exclude); merges != "" {
+		return fmt.Errorf("%s/%s has merge commits that %s lacks: land them by hand (git log %s..%s)", remote, branch, branch, branch, theirs)
+	}
+	picks, err := r.unlanded(branch, sha, limit)
+	if err != nil {
+		return err
+	}
+	if len(picks) == 0 {
+		if _, err := r.git("merge-base", "--is-ancestor", sha, branch); err == nil {
+			r.say("%s/%s has nothing %s lacks", remote, branch, branch)
+			return nil
+		}
+		// Landed before, under other hashes: give the guest the local ones.
+		return r.pushBack(branch, sha)
+	}
+	if status, _ := r.git("status", "--porcelain", "--untracked-files=no"); status != "" {
+		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
+	}
+	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--format=%h %s (%an)"}, picks...)...)
+	stat, _ := r.git(append([]string{"show", "--format=", "--stat=100"}, picks...)...)
+	r.say("%s/%s has %s for %s:\n%s\n%s", remote, branch, count(len(picks), "commit"), branch, indent(log), indent(lastLine(stat)))
+	r.say("review them first: git log -p %s..%s", branch, theirs)
+	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch)); err != nil {
+		return err
+	}
+	tip, err := r.git("rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if _, err := r.git("update-ref", r.landBase(branch), tip); err != nil {
+		return err
+	}
+	if _, err := r.git("update-ref", pending, sha); err != nil {
+		return err
+	}
+	// cherry-pick keeps each author, makes the owner the committer and
+	// signs as commit.gpgsign says; one already applied is dropped.
+	if _, err := r.git(append([]string{"cherry-pick", "--empty=drop"}, picks...)...); err != nil {
+		if r.pickInProgress() {
+			return fmt.Errorf("%v\nthe cherry-pick stopped: fix that in %s and git cherry-pick --continue (or --abort), then glov vm land %s again to give the guest the branch", err, r.Dir, vm)
+		}
+		r.git("update-ref", "-d", pending)
+		r.git("update-ref", "-d", r.landBase(branch))
+		return err
+	}
+	return r.pushBack(branch, sha)
+}
+
+// unlanded are the commits of theirs not on branch, by content, oldest
+// first, after limit if set: a commit landed before under another hash is
+// not one of them.
+func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
+	args := []string{"cherry", branch, theirs}
+	if limit != "" {
+		args = append(args, limit)
+	}
+	out, err := r.git(args...)
+	if err != nil {
+		return nil, err
+	}
+	var picks []string
+	for _, line := range strings.Split(out, "\n") {
+		if sha, ok := strings.CutPrefix(line, "+ "); ok {
+			picks = append(picks, sha)
+		}
+	}
+	return picks, nil
+}
+
+// pickInProgress reports a cherry-pick stopped at a conflict.
+func (r *Repo) pickInProgress() bool {
+	_, err := r.git("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
+	return err == nil
+}
+
+// pushBack gives the guest the local branch, the landed commits in place
+// of its own, unless its branch moved on since glov fetched sha.
+func (r *Repo) pushBack(branch, sha string) error {
+	ref := "refs/heads/" + branch
+	err := r.pushGuest(ref, "--force-with-lease="+ref+":"+sha)
+	r.git("update-ref", "-d", r.landRef(branch))
+	r.git("update-ref", "-d", r.landBase(branch))
+	if err != nil {
+		r.git("update-ref", r.landedRef(branch), sha)
+		return fmt.Errorf("%s is landed here, but the guest did not take it back (it committed since, or has changes not committed): glov vm land %s again lands what it added\n%v", branch, r.VM, err)
+	}
+	r.git("update-ref", "-d", r.landedRef(branch))
+	r.Fetch("")
+	r.say("%s is yours now, here and in %s: the agent may push it and open the pull request (new commits there need another glov vm land)", branch, r.VM)
+	return nil
+}
+
+// Unlanded is what glov vm delete would lose: a line per guest branch fetched
+// with commits that, by content, the local branch of its name (else HEAD)
+// lacks.
+func (r *Repo) Unlanded() ([]string, error) {
+	remote := Remote(r.VM)
+	refs, err := r.git("for-each-ref", "--format=%(refname:short)", "refs/remotes/"+remote+"/")
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, ref := range strings.Fields(refs) {
+		base, ok := strings.CutPrefix(ref, remote+"/")
+		if !ok || base == "HEAD" {
+			continue // the remote's HEAD names one of its branches
+		}
+		if _, err := r.git("rev-parse", "--verify", "-q", "refs/heads/"+base); err != nil {
+			base = "HEAD"
+		}
+		if picks, _ := r.unlanded(base, ref, ""); len(picks) > 0 {
+			lines = append(lines, fmt.Sprintf("%s: %s %s lacks", ref, count(len(picks), "commit"), base))
+		}
+	}
+	return lines, nil
+}
+
+// Forget removes the VM's remote (its remote-tracking branches with it) and
+// land state from the project.
+func (r *Repo) Forget() {
+	r.git("remote", "remove", Remote(r.VM))
+	if refs, err := r.git("for-each-ref", "--format=%(refname)", "refs/glov-land/"+r.VM+"/"); err == nil {
+		for _, ref := range strings.Fields(refs) {
+			r.git("update-ref", "-d", ref)
+		}
+	}
+}
+
+// count is n things, in the plural unless one.
+func count(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
+}
+
+func indent(s string) string {
+	if s == "" {
+		return s
+	}
+	return "  " + strings.ReplaceAll(s, "\n", "\n  ")
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	return s[strings.LastIndexByte(s, '\n')+1:]
+}

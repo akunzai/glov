@@ -1,0 +1,455 @@
+package project
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// pair is a project's repository and, as the remote glov-t, the guest's in
+// another folder: a path in place of the SSH host.
+type pair struct {
+	*testing.T
+	*Repo
+	guest string
+	// busy is the program at work in the guest's tree, if any.
+	busy string
+	log  []string
+}
+
+// TestMain keeps the user's git settings out of the tests.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "glov-project")
+	if err != nil {
+		panic(err)
+	}
+	config := filepath.Join(dir, "gitconfig")
+	text := "[user]\n\tname = Owner\n\temail = owner@example.com\n[core]\n\tautocrlf = false\n[protocol \"file\"]\n\tallow = always\n[init]\n\tdefaultBranch = main\n"
+	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
+		panic(err)
+	}
+	os.Setenv("GIT_CONFIG_GLOBAL", config)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func newPair(t *testing.T) *pair {
+	t.Helper()
+	p := &pair{T: t, guest: filepath.ToSlash(t.TempDir())}
+	p.Repo = &Repo{Dir: t.TempDir(), VM: "t", Log: func(line string) { p.log = append(p.log, line) }}
+	p.in(p.Dir, "init", "-q")
+	p.commit(p.Dir, "a.txt", "one\n")
+	if code, out, err := p.run(t.Context(), "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", p.guest, "main", "Owner", "owner@example.com", ""}); err != nil || code != 0 {
+		t.Fatalf("the guest's repository: %d, %s, %v", code, out, err)
+	}
+	p.in(p.Dir, "remote", "add", "glov-t", p.guest)
+	return p
+}
+
+// run is a GuestRun that runs the guest's scripts here, in the shell git
+// brings: Windows has no /bin/sh of its own.
+func (p *pair) run(ctx context.Context, _ string, argv []string) (int, string, error) {
+	if slices.Contains(argv, GuestBusyScript) {
+		if p.busy == "" {
+			return 1, "", nil
+		}
+		return 0, p.busy + "\n", nil
+	}
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", `alias.guest=!f() { "$@"; }; f`, "guest"}, argv...)...)
+	cmd.Dir = filepath.Dir(p.guest)
+	out, err := cmd.CombinedOutput()
+	if e, ok := errors.AsType[*exec.ExitError](err); ok {
+		return e.ExitCode(), string(out), nil
+	}
+	return 0, string(out), err
+}
+
+// in runs git in dir.
+func (p *pair) in(dir string, args ...string) string {
+	p.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		p.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (p *pair) write(dir, file, text string) {
+	p.Helper()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+		p.Fatal(err)
+	}
+}
+
+func (p *pair) read(dir, file string) string {
+	b, _ := os.ReadFile(filepath.Join(dir, file))
+	return string(b)
+}
+
+// commit commits file in dir as the agent.
+func (p *pair) commit(dir, file, text string) {
+	p.Helper()
+	p.write(dir, file, text)
+	p.in(dir, "add", file)
+	p.in(dir, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", file)
+}
+
+func (p *pair) push() string {
+	p.log = nil
+	return p.Push(p.Context(), p.guest, p.run)
+}
+
+// guestCommits pushes the branch to the guest and commits files there.
+func (p *pair) guestCommits(files ...string) {
+	p.Helper()
+	p.push()
+	for _, f := range files {
+		p.commit(p.guest, f, f+"\n")
+	}
+}
+
+func (p *pair) said(want string) {
+	p.Helper()
+	if text := strings.Join(p.log, "\n"); !strings.Contains(text, want) {
+		p.Errorf("said %q, want %q", text, want)
+	}
+}
+
+func (p *pair) landRefs() string {
+	return p.in(p.Dir, "for-each-ref", "--format=%(refname)", "refs/glov-land/")
+}
+
+// refused checks that a land fails with want in its error.
+func (p *pair) refused(err error, want string) {
+	p.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		p.Errorf("land = %v, want %q", err, want)
+	}
+}
+
+func agree(string) error { return nil }
+
+// unasked is the confirm of a land that has nothing to ask.
+func (p *pair) unasked(q string) error {
+	p.Errorf("asked %q", q)
+	return errors.New("not landed")
+}
+
+func TestTheBranchGoesToTheGuestAndItsCommitsComeBack(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	if got := p.push(); got != "main" {
+		t.Errorf("Push = %q", got)
+	}
+	p.said("pushed main to the guest")
+	if got := p.read(p.guest, "a.txt"); got != "one\n" {
+		t.Errorf("the guest's a.txt = %q", got)
+	}
+	p.commit(p.guest, "b.txt", "two\n")
+	if !p.Fetch("main") {
+		t.Error("Fetch failed")
+	}
+	p.said("glov-t/main is 1 commit ahead of main; review with git log main..glov-t/main")
+	if got := p.in(p.Dir, "log", "-1", "--format=%s", "glov-t/main"); got != "b.txt" {
+		t.Errorf("fetched %q", got)
+	}
+	if got := p.read(p.Dir, "b.txt"); got != "" {
+		t.Error("the guest's commit landed on the local branch")
+	}
+}
+
+func TestConnectMakesTheGuestsRepositoryAndTheRemote(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.in(p.Dir, "remote", "set-url", "glov-t", "elsewhere")
+	p.in(p.Dir, "remote", "add", "origin", "https://me:hunter2@example.com/a/b.git")
+	run := func(ctx context.Context, as string, argv []string) (int, string, error) {
+		if argv[0] == "install" { // it makes the folder, which is there
+			if as != "system" {
+				t.Errorf("install as %s", as)
+			}
+			return 0, "", nil
+		}
+		return p.run(ctx, as, argv)
+	}
+	if err := p.Connect(t.Context(), p.guest, run); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.in(p.Dir, "remote", "get-url", "glov-t"), "glov-t:"+p.guest; got != want {
+		t.Errorf("remote = %q, want %q", got, want)
+	}
+	if got := p.in(p.guest, "remote", "get-url", "origin"); got != "https://example.com/a/b.git" {
+		t.Errorf("the guest's origin = %q", got)
+	}
+	if got := p.RemoteURLs(); len(got) != 1 || !strings.Contains(got[0], "example.com") {
+		t.Errorf("RemoteURLs = %q", got)
+	}
+}
+
+func TestAGuestAheadOrDivergedKeepsItsOwn(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	ahead := p.in(p.guest, "rev-parse", "HEAD")
+	if got := p.push(); got != "main" || len(p.log) != 0 {
+		t.Errorf("Push = %q, said %q", got, p.log)
+	}
+	p.commit(p.Dir, "c.txt", "three\n")
+	p.push()
+	p.said("main and glov-t/main have diverged; the guest keeps its own")
+	if got := p.in(p.guest, "rev-parse", "HEAD"); got != ahead {
+		t.Errorf("the guest moved to %s", got)
+	}
+}
+
+func TestUncommittedChangesStayAndADetachedHeadSendsNothing(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.write(p.Dir, "a.txt", "dirty\n")
+	p.push()
+	p.said("not committed stay on Windows")
+	if got := p.read(p.guest, "a.txt"); got != "one\n" {
+		t.Errorf("the guest's a.txt = %q", got)
+	}
+	p.in(p.Dir, "checkout", "-q", "--detach")
+	if got := p.push(); got != "" {
+		t.Errorf("Push = %q", got)
+	}
+	p.said("HEAD is detached on Windows; nothing pushed")
+}
+
+func TestNoPushWhileAProgramWorksInTheGuestsTree(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.push()
+	p.commit(p.Dir, "b.txt", "b\n")
+	before := p.in(p.guest, "rev-parse", "HEAD")
+	p.busy = "claude"
+	p.push()
+	p.said("not pushed: claude runs in " + p.guest)
+	if got := p.in(p.guest, "rev-parse", "HEAD"); got != before {
+		t.Error("the guest's tree moved")
+	}
+	p.busy = ""
+	p.push()
+	if got := p.in(p.guest, "rev-parse", "HEAD"); got != p.in(p.Dir, "rev-parse", "main") {
+		t.Error("not pushed once the program ended")
+	}
+}
+
+func TestPushesToTheGuestSkipThePrePushHook(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	hooks := filepath.Join(p.Dir, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, "pre-push"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.push()
+	p.said("pushed main to the guest")
+	p.commit(p.guest, "b.txt", "b\n")
+	if err := p.Land("", agree); err != nil {
+		t.Errorf("land = %v", err)
+	}
+}
+
+func TestFetchesFromTheGuestLeaveSubmodulesAlone(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	sub := t.TempDir()
+	p.in(sub, "init", "-q")
+	p.commit(sub, "s.txt", "s\n")
+	p.in(p.Dir, "submodule", "--quiet", "add", filepath.ToSlash(sub), "sub")
+	p.in(p.Dir, "commit", "-q", "-m", "add sub")
+	p.push()
+
+	// The guest moves the submodule to a commit the host does not have.
+	p.in(p.guest, "update-index", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",sub")
+	p.in(p.guest, "commit", "-q", "-m", "move sub")
+
+	p.in(p.Dir, "config", "fetch.recurseSubmodules", "true")
+	p.in(filepath.Join(p.Dir, "sub"), "remote", "set-url", "origin", filepath.ToSlash(filepath.Join(sub, "gone")))
+	if !p.Fetch("") {
+		t.Errorf("the fetch went into the submodule: %q", p.log)
+	}
+}
+
+func TestGitNeverPromptsInTheTerminal(t *testing.T) {
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	p := newPair(t)
+	p.in(p.Dir, "config", "alias.prompt", `!echo "$GIT_TERMINAL_PROMPT"`)
+	for _, ssh := range []string{"", "ssh"} {
+		p.SSH = ssh
+		if got, err := p.git("prompt"); err != nil || got != "0" {
+			t.Errorf("GIT_TERMINAL_PROMPT = %q, %v with GIT_SSH_COMMAND %q, want 0", got, err, ssh)
+		}
+	}
+}
+
+func TestLandMakesTheGuestsCommitsTheOwnersSignedAndGivesTheBranchBack(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt", "c.txt")
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err == nil {
+		key := filepath.Join(t.TempDir(), "signing")
+		if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen: %v: %s", err, out)
+		}
+		p.in(p.Dir, "config", "gpg.format", "ssh")
+		p.in(p.Dir, "config", "gpg.ssh.program", filepath.ToSlash(keygen))
+		p.in(p.Dir, "config", "user.signingkey", filepath.ToSlash(key))
+		p.in(p.Dir, "config", "commit.gpgsign", "true")
+	}
+	asked := ""
+	if err := p.Land("", func(q string) error { asked = q; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if asked != "make them again on main as your commits? [y/N] " {
+		t.Errorf("asked %q", asked)
+	}
+	p.said("glov-t/main has 2 commits for main:")
+	p.said("review them first: git log -p main..refs/remotes/glov-t/main")
+	p.said("main is yours now, here and in t")
+	if got := p.in(p.Dir, "log", "-2", "--format=%s|%an|%cn", "main"); got != "c.txt|agent|Owner\nb.txt|agent|Owner" {
+		t.Errorf("landed %q", got)
+	}
+	if keygen != "" && !strings.Contains(p.in(p.Dir, "cat-file", "commit", "main"), "gpgsig -----BEGIN SSH SIGNATURE-----") {
+		t.Error("the landed commit is not signed")
+	}
+	if got := p.in(p.guest, "rev-parse", "HEAD"); got != p.in(p.Dir, "rev-parse", "main") || p.read(p.guest, "c.txt") != "c.txt\n" {
+		t.Error("the guest did not get the branch back")
+	}
+	if got := p.landRefs(); got != "" {
+		t.Errorf("left %q", got)
+	}
+	p.log = nil
+	if err := p.Land("", p.unasked); err != nil {
+		t.Error(err)
+	}
+	p.said("glov-t/main has nothing main lacks")
+}
+
+func TestARefusedLandChangesNothing(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	before := p.in(p.Dir, "rev-parse", "main")
+	p.refused(p.Land("", func(string) error { return errors.New("not landed") }), "not landed")
+	p.refused(p.Land("other", p.unasked), "check other out in "+p.Dir+" first")
+	p.write(p.Dir, "a.txt", "dirty\n")
+	p.refused(p.Land("", p.unasked), "has changes not committed")
+	if got := p.in(p.Dir, "rev-parse", "main"); got != before || p.landRefs() != "" {
+		t.Errorf("main is at %s, land state %q", got, p.landRefs())
+	}
+}
+
+func TestAConflictStopsAndTheNextLandOnlyGivesTheBranchBack(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.push()
+	p.commit(p.guest, "a.txt", "guest\n")
+	p.commit(p.Dir, "a.txt", "host\n")
+	p.refused(p.Land("", agree), "the cherry-pick stopped: fix that in "+p.Dir)
+	p.refused(p.Land("", p.unasked), "a cherry-pick is under way")
+	p.write(p.Dir, "a.txt", "both\n")
+	p.in(p.Dir, "add", "a.txt")
+	p.in(p.Dir, "-c", "core.editor=true", "cherry-pick", "--continue")
+	if err := p.Land("", p.unasked); err != nil {
+		t.Fatal(err)
+	}
+	p.said("main is yours now")
+	if got := p.read(p.guest, "a.txt"); got != "both\n" || p.landRefs() != "" {
+		t.Errorf("the guest's a.txt = %q, land state %q", got, p.landRefs())
+	}
+}
+
+func TestAGuestThatCommittedMeanwhileKeepsItsBranch(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.refused(p.Land("", func(string) error { p.commit(p.guest, "c.txt", "c\n"); return nil }),
+		"main is landed here, but the guest did not take it back")
+	if got := p.landRefs(); got != "refs/glov-land/t/main.landed" {
+		t.Errorf("land state %q", got)
+	}
+	p.log = nil
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("glov-t/main has 1 commit for main:")
+	if got := p.in(p.Dir, "log", "--format=%s", "main"); got != "c.txt\nb.txt\na.txt" || p.landRefs() != "" {
+		t.Errorf("main has %q, land state %q", got, p.landRefs())
+	}
+}
+
+func TestMergeCommitsFromTheGuestAreLandedByHand(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.push()
+	p.in(p.guest, "checkout", "-q", "-b", "side")
+	p.commit(p.guest, "b.txt", "b\n")
+	p.in(p.guest, "checkout", "-q", "main")
+	p.commit(p.guest, "c.txt", "c\n")
+	p.in(p.guest, "merge", "-q", "--no-edit", "side")
+	p.refused(p.Land("", p.unasked), "glov-t/main has merge commits that main lacks: land them by hand")
+}
+
+func TestUnlandedAreTheGuestsCommitsNoLocalBranchHas(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	unlanded := func(want ...string) {
+		t.Helper()
+		if got, err := p.Unlanded(); err != nil || !slices.Equal(got, want) {
+			t.Errorf("Unlanded = %q, %v, want %q", got, err, want)
+		}
+	}
+	unlanded() // nothing fetched yet
+	p.guestCommits("b.txt", "c.txt")
+	p.in(p.guest, "checkout", "-q", "-b", "side")
+	p.commit(p.guest, "d.txt", "d\n")
+	p.Fetch("")
+	unlanded("glov-t/main: 2 commits main lacks", "glov-t/side: 3 commits HEAD lacks")
+	p.in(p.guest, "checkout", "-q", "main")
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	unlanded("glov-t/side: 1 commit HEAD lacks")
+}
+
+func TestForgetRemovesTheRemoteAndTheLandState(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.in(p.Dir, "update-ref", "refs/glov-land/t/main.landed", "HEAD")
+	p.Forget()
+	if got := p.in(p.Dir, "remote") + p.in(p.Dir, "for-each-ref", "refs/remotes/", "refs/glov-land/"); got != "" {
+		t.Errorf("left %q", got)
+	}
+}
+
+func TestTheGuestsTextIsShownPlain(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.push()
+	p.write(p.guest, "c.txt", "c\n")
+	p.in(p.guest, "add", "c.txt")
+	p.in(p.guest, "-c", "user.name=a\x1b[2Jgent", "-c", "user.email=a@example.com", "commit", "-q", "-m", "ok\x1b[1A\u202e\rdone")
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("ok[1Adone")
+	if text := strings.Join(p.log, "\n"); strings.ContainsAny(text, "\x1b\r\u202e") {
+		t.Errorf("said %q", text)
+	}
+}

@@ -184,7 +184,7 @@ func TestCreateProjectVMThroughGitAllowsSessionsAndRefusesProtectedShares(t *tes
 
 	cmd := command{name: "agent", agent: agentOptions{harness: "claude", allowRemotes: true}}
 	refreshed := map[string]bool{}
-	info, err := createProjectVM(t.Context(), c, cmd, vm, root, hostRepo{dir: root}, prof, api.SyncGit, true, refreshed)
+	info, err := createProjectVM(t.Context(), c, cmd, vm, root, newRepo(root, vm), prof, api.SyncGit, true, refreshed)
 	if err != nil {
 		t.Fatalf("createProjectVM: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestCreateProjectVMLiveShareAddsSessionsAndProjectShares(t *testing.T) {
 	}
 
 	cmd := command{name: "agent", egress: "open", agent: agentOptions{harness: "claude", sync: api.SyncLive}}
-	info, err := createProjectVM(t.Context(), c, cmd, vm, root, hostRepo{dir: root}, prof, api.SyncLive, true, map[string]bool{})
+	info, err := createProjectVM(t.Context(), c, cmd, vm, root, newRepo(root, vm), prof, api.SyncLive, true, map[string]bool{})
 	if err != nil {
 		t.Fatalf("createProjectVM(--sync live): %v", err)
 	}

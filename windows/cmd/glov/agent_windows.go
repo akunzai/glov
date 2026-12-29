@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,8 +46,8 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	if !isGit && cmd.agent.sync == api.SyncGit {
 		return fmt.Errorf("%s is in no git repository: git init and commit first, or --sync live", cwd)
 	}
-	repo := hostRepo{dir: root}
 	vm := project.VMName(root)
+	repo := newRepo(root, vm)
 	fmt.Fprintf(os.Stderr, "%s: VM %s\n", root, vm)
 
 	// By exact name: vm.status would take a VM whose name starts with it.
@@ -140,17 +139,17 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 			fmt.Fprintf(os.Stderr, "%s is live in %s: do not run git here while the agent works there\n", root, vm)
 		}
 	} else {
-		if err := repo.connect(ctx, c, vm, guest); err != nil {
+		if err := connectRepo(ctx, c, repo, guest); err != nil {
 			return err
 		}
-		branch = repo.push(ctx, c, vm, guest)
+		branch = repo.Push(ctx, guest, guestRunner(c, vm))
 	}
 
 	if cmd.agent.herdr {
 		attached, err := runHerdr(ctx, cmd, vm, root, guest, prof)
 		if attached && !live {
 			// Whatever the session's end, bring the guest's commits back.
-			repo.fetch(vm, branch)
+			repo.Fetch(branch)
 		}
 		if _, ok := errors.AsType[exitCode](err); ok {
 			return nil
@@ -178,7 +177,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	sshErr := runSSH(ctx, c, vm, []string{"-t", tmux})
 	if !live {
 		// Whatever the session's end, bring the guest's commits back.
-		repo.fetch(vm, branch)
+		repo.Fetch(branch)
 	}
 	return sessionEnd(sshErr)
 }
@@ -242,15 +241,14 @@ func fetchBeforeStop(ctx context.Context, c caller, vm string) {
 // guest again first, as glov ssh does: a VM turned off right after it was
 // set up may have lost the key.
 func projectFetch(ctx context.Context, c caller, info api.VMInfo) error {
-	repo := hostRepo{dir: info.Project.Path}
+	repo := newRepo(info.Project.Path, info.Name)
 	if _, err := sshHost(ctx, c, info.Name); err != nil {
 		return err
 	}
-	if err := repo.useSSH(info.Name); err != nil {
+	if err := useSSH(repo); err != nil {
 		return err
 	}
-	branch, _ := repo.git("symbolic-ref", "--short", "-q", "HEAD")
-	if !repo.fetch(info.Name, branch) {
+	if !repo.Fetch(repo.Branch()) {
 		return fmt.Errorf("fetching from %s failed", info.Name)
 	}
 	return nil
@@ -260,7 +258,7 @@ func projectFetch(ctx context.Context, c caller, info api.VMInfo) error {
 // a live project's shares), grants the harness's stored secrets and, once
 // the owner agrees, lets it reach the repositories of the project's
 // remotes.
-func createProjectVM(ctx context.Context, c *rpc.Client, cmd command, vm, root string, repo hostRepo, prof harness.Profile, mode string, isGit bool, refreshed map[string]bool) (api.VMInfo, error) {
+func createProjectVM(ctx context.Context, c *rpc.Client, cmd command, vm, root string, repo *project.Repo, prof harness.Profile, mode string, isGit bool, refreshed map[string]bool) (api.VMInfo, error) {
 	p := api.CreateParams{VM: vm, Isolated: true, Harnesses: []string{prof.Name}, Open: cmd.egress == "open",
 		Project: &api.Project{Path: root, Sync: mode}}
 	var info api.VMInfo
@@ -353,9 +351,9 @@ func refreshGranted(ctx context.Context, c caller, vm string, refreshed map[stri
 // allowProjectRepos lets the VM reach the repositories the project's
 // remotes name, grants the git secrets of their hosts and allows those
 // hosts, once the owner confirms (project.Remotes).
-func allowProjectRepos(ctx context.Context, c caller, vm, root string, repo hostRepo, allowFlag bool) error {
+func allowProjectRepos(ctx context.Context, c caller, vm, root string, repo *project.Repo, allowFlag bool) error {
 	var repos []egress.RepoPattern
-	for _, url := range repo.remoteURLs() {
+	for _, url := range repo.RemoteURLs() {
 		if p, ok := project.RepoOf(url); ok && !slices.Contains(repos, p) {
 			repos = append(repos, p)
 		}
@@ -461,140 +459,43 @@ func glovUserDir() (string, error) {
 	return dir, os.MkdirAll(dir, 0o700)
 }
 
-// hostRepo is the project's repository on Windows. glov's own git calls
-// reach the guest with Windows' ssh and glov's ssh_config, whatever the
-// user's ssh setup.
-type hostRepo struct {
-	dir string
-	// sshCommand is GIT_SSH_COMMAND, set by connect.
-	sshCommand string
+// newRepo is VM vm's project repository at dir on Windows.
+func newRepo(dir, vm string) *project.Repo {
+	return &project.Repo{Dir: dir, VM: vm, Log: func(line string) { fmt.Fprintln(os.Stderr, line) }}
 }
 
-// git runs git in the repository and returns its trimmed output.
-func (r hostRepo) git(args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", r.dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if r.sshCommand != "" {
-		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+r.sshCommand)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return "", errors.New("git not found: install Git for Windows")
+// guestRunner runs a project repository's commands in vm's guest.
+func guestRunner(c caller, vm string) project.GuestRun {
+	return func(ctx context.Context, as string, argv []string) (int, string, error) {
+		if as == "user" {
+			var out bytes.Buffer
+			code, err := runAsUser(ctx, c, vm, argv, &out)
+			return code, out.String(), err
 		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], msg)
+		code, out, err := guestRun(ctx, c, vm, argv)
+		return code, string(out), err
 	}
-	return strings.TrimSpace(stdout.String()), nil
 }
 
-// fetchGuest fetches from the guest, whose branches land only under
-// refs/remotes/glov-<vm>/*. It does not follow the guest's .gitmodules into
-// submodule fetches.
-func (r hostRepo) fetchGuest(vm string) error {
-	_, err := r.git("fetch", "-q", "--no-recurse-submodules", project.Remote(vm))
-	return err
-}
-
-// pushGuest pushes branch ref to the guest, without this PC's pre-push
-// hooks: they are for its forges (git-lfs's would try to upload to the guest).
-func (r hostRepo) pushGuest(vm, ref string, options ...string) error {
-	args := append([]string{"push", "-q", "--no-verify"}, options...)
-	_, err := r.git(append(args, project.Remote(vm), ref+":"+ref)...)
-	return err
-}
-
-// remoteURLs are the URLs of the repository's remotes other than glov's.
-func (r hostRepo) remoteURLs() []string {
-	out, _ := r.git("config", "--get-regexp", `^remote\..*\.url$`)
-	var urls []string
-	for _, line := range strings.Split(out, "\n") {
-		key, url, ok := strings.Cut(line, " ")
-		if ok && !strings.HasPrefix(key, "remote.glov-") {
-			urls = append(urls, url)
-		}
-	}
-	return urls
-}
-
-// guestRepoScript makes $1 the guest's repository of the project as the
-// guest user: a new repository takes pushes to its checked-out branch
-// ($2) into the working tree. It commits as the owner ($3, $4), unsigned:
-// the owner's key stays on Windows. $5 is the host's origin, if any.
-const guestRepoScript = `set -e
-cd "$1"
-if [ ! -e .git ]; then
-	git init -q
-	git config receive.denyCurrentBranch updateInstead
-	git symbolic-ref HEAD "refs/heads/$2"
-fi
-git config user.name "$3"
-git config user.email "$4"
-git config commit.gpgsign false
-git config tag.gpgsign false
-if [ -n "$5" ]; then
-	git remote set-url origin "$5" 2>/dev/null || git remote add origin "$5"
-fi
-`
-
-// connect sets up SSH to the guest (glov's ssh_config, and an Include in
-// ~/.ssh/config once the owner agrees), the guest's repository at guest,
-// and the repository's remote glov-<vm>.
-func (r *hostRepo) connect(ctx context.Context, c caller, vm, guest string) error {
-	path, err := sshHost(ctx, c, vm)
+// connectRepo sets up SSH to repo's guest (glov's ssh_config, and an Include
+// in ~/.ssh/config once the owner agrees) and the repositories on both sides.
+func connectRepo(ctx context.Context, c caller, repo *project.Repo, guest string) error {
+	path, err := sshHost(ctx, c, repo.VM)
 	if err != nil {
 		return err
 	}
 	includeSSHConfig(path)
-	if err := r.useSSH(vm); err != nil {
+	if err := useSSH(repo); err != nil {
 		return err
 	}
-
-	if code, out, err := guestRun(ctx, c, vm, []string{"install", "-d", "-o", sshUser, "-g", sshUser, guest}); err != nil {
-		return err
-	} else if code != 0 {
-		return fmt.Errorf("making %s in the guest exited %d: %s", guest, code, strings.TrimSpace(string(out)))
-	}
-	branch, _ := r.git("symbolic-ref", "--short", "-q", "HEAD")
-	if branch == "" {
-		branch = "main"
-	}
-	name, _ := r.git("config", "user.name")
-	email, _ := r.git("config", "user.email")
-	// A sign-in written into the URL stays here: the guest gets the forge's
-	// placeholder through glov secret instead.
-	origin, _ := r.git("config", "--get", "remote.origin.url")
-	origin = project.WithoutCredentials(origin)
-	var out bytes.Buffer
-	if code, err := runAsUser(ctx, c, vm, []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin}, &out); err != nil {
-		return err
-	} else if code != 0 {
-		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, strings.TrimSpace(out.String()))
-	}
-
-	remote, url := project.Remote(vm), project.Host(vm)+":"+guest
-	if got, err := r.git("remote", "get-url", remote); err != nil {
-		if _, err := r.git("remote", "add", remote, url); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "added the remote %s (%s) to %s\n", remote, url, r.dir)
-	} else if got != url {
-		if _, err := r.git("remote", "set-url", remote, url); err != nil {
-			return err
-		}
-	}
-	// The guest's tags stay out of the project's own.
-	_, err = r.git("config", "remote."+remote+".tagOpt", "--no-tags")
-	return err
+	return repo.Connect(ctx, guest, guestRunner(c, repo.VM))
 }
 
-// useSSH makes git reach the guest with Windows' ssh and glov's ssh_config,
-// which must hold VM vm's host (connect writes it).
-func (r *hostRepo) useSSH(vm string) error {
+// useSSH makes repo's git reach the guest with Windows' ssh and glov's
+// ssh_config, whatever the user's ssh setup; it must hold the VM's host
+// (connectRepo writes it).
+func useSSH(repo *project.Repo) error {
+	vm := repo.VM
 	config := sshConfigPath()
 	if text, _ := os.ReadFile(config); !strings.Contains(string(text), "Host "+project.Host(vm)+"\n") {
 		return fmt.Errorf("%s has no host %s: run glov claude (or codex, agy) in the project first", config, project.Host(vm))
@@ -603,95 +504,8 @@ func (r *hostRepo) useSSH(vm string) error {
 	if err != nil {
 		return err
 	}
-	r.sshCommand = `"` + filepath.ToSlash(ssh) + `" -F "` + filepath.ToSlash(config) + `"`
+	repo.SSH = `"` + filepath.ToSlash(ssh) + `" -F "` + filepath.ToSlash(config) + `"`
 	return nil
-}
-
-// guestBranchScript checks the guest's repository ($1) out on branch $2,
-// unless it is there already.
-const guestBranchScript = `cd "$1" || exit 1
-[ "$(git symbolic-ref --short -q HEAD)" = "$2" ] && exit 0
-git checkout -q "$2"
-`
-
-// push sends the current branch to the guest and checks it out there, and
-// returns the branch ("" for a detached HEAD). It fetches first and pushes
-// only what the guest's branch lacks: a guest ahead keeps its commits, and
-// one whose branch went another way, or with changes not committed, keeps
-// its state and glov says so. It never forces.
-func (r hostRepo) push(ctx context.Context, c caller, vm, guest string) string {
-	branch, _ := r.git("symbolic-ref", "--short", "-q", "HEAD")
-	if branch == "" {
-		fmt.Fprintln(os.Stderr, "warning: HEAD is detached on Windows; nothing pushed to the guest")
-		return ""
-	}
-	// A push moves the guest's working tree (updateInstead), and a checkout
-	// switches it: not under a harness at work.
-	var busy bytes.Buffer
-	if code, err := runAsUser(ctx, c, vm, []string{"/bin/sh", "-c", project.GuestBusyScript, "sh", guest}, &busy); err == nil && code == 0 {
-		program := strings.TrimSpace(busy.String())
-		if program == "" {
-			program = "a program"
-		}
-		fmt.Fprintf(os.Stderr, "not pushed: %s runs in %s in the guest, whose tree stays as it is; end it (exit the harness, or detach and close what runs there), then run again to push %s\n", program, guest, branch)
-		return branch
-	}
-	if status, err := r.git("status", "--porcelain"); err == nil && status != "" {
-		fmt.Fprintf(os.Stderr, "warning: %d changes not committed stay on Windows; the guest gets only commits\n", len(strings.Split(status, "\n")))
-	}
-	remote := project.Remote(vm)
-	if err := r.fetchGuest(vm); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: fetching from the guest failed: %v\n", err)
-	}
-	ref, theirs := "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch
-	if _, err := r.git("rev-parse", "--verify", "-q", theirs); err == nil {
-		if _, err := r.git("merge-base", "--is-ancestor", ref, theirs); err == nil {
-			// The guest has all of it, and maybe more: nothing to send.
-			return r.checkout(ctx, c, vm, guest, branch)
-		}
-		if _, err := r.git("merge-base", "--is-ancestor", theirs, ref); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: %s and %s/%s have diverged; the guest keeps its own (git log %s...%s/%s)\n", branch, remote, branch, branch, remote, branch)
-			return r.checkout(ctx, c, vm, guest, branch)
-		}
-	}
-	if err := r.pushGuest(vm, ref); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s was not pushed to the guest, which keeps its own state: %v\n", branch, err)
-		return branch
-	}
-	fmt.Fprintf(os.Stderr, "pushed %s to the guest\n", branch)
-	return r.checkout(ctx, c, vm, guest, branch)
-}
-
-// checkout puts the guest's repository on branch, unless changes not
-// committed there keep it where it is.
-func (r hostRepo) checkout(ctx context.Context, c caller, vm, guest, branch string) string {
-	var out bytes.Buffer
-	if code, err := runAsUser(ctx, c, vm, []string{"/bin/sh", "-c", guestBranchScript, "sh", guest, branch}, &out); err != nil || code != 0 {
-		fmt.Fprintf(os.Stderr, "warning: the guest stays on its own branch, not %s: %s\n", branch, strings.TrimSpace(out.String()))
-	}
-	return branch
-}
-
-// fetch brings the guest's branches back as refs/remotes/glov-<vm>/* and
-// says how far the guest's branch is ahead of the local one. It runs no
-// hooks and copies no config: nothing of the guest's runs on Windows.
-func (r hostRepo) fetch(vm, branch string) bool {
-	remote := project.Remote(vm)
-	if err := r.fetchGuest(vm); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: fetching from the guest failed: %v\n", err)
-		return false
-	}
-	if branch == "" {
-		return true
-	}
-	if n, err := r.git("rev-list", "--count", branch+".."+remote+"/"+branch); err == nil && n != "0" {
-		commits := "commits"
-		if n == "1" {
-			commits = "commit"
-		}
-		fmt.Fprintf(os.Stderr, "%s/%s is %s %s ahead of %s; review with git log %s..%s/%s\n", remote, branch, n, commits, branch, branch, remote, branch)
-	}
-	return true
 }
 
 // sshConfigPath is glov's ssh_config, in the glov home.
