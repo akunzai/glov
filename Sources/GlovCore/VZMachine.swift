@@ -224,7 +224,8 @@ public actor VZMachine: Machine {
     }
 
     /// A live snapshot: pauses the guest, saves its machine state, clones the disk and the variable store, resumes it.
-    public func createSnapshot(_ name: String) async throws {
+    /// `egress` is the VM's policy now, which may have changed since this machine started.
+    public func createSnapshot(_ name: String, egress: VMConfig.Egress?) async throws {
         guard let vm, vm.state == .running else { throw GlovError.notRunning }
         let staging = try VZSnapshots.begin(config, name: name)
         let state = VZSnapshots.stagedStatePath(config, name)
@@ -236,7 +237,7 @@ public actor VZMachine: Machine {
                 vm.saveMachineStateTo(url: URL(fileURLWithPath: state)) { error in if let error { c.resume(throwing: error) } else { c.resume() } }
             }
             let size = (try FileManager.default.attributesOfItem(atPath: state)[.size] as? NSNumber)?.intValue ?? 0
-            try VZSnapshots.commit(config, name: name, staging: staging, stateSize: max(size, 1))
+            try VZSnapshots.commit(config, name: name, staging: staging, stateSize: max(size, 1), egress: egress)
         } catch {
             VZSnapshots.discard(config, name: name)
             if paused { try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in vm.resume { c.resume(with: $0) } } }

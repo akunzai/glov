@@ -68,7 +68,7 @@ public enum VZSnapshots {
     /// A disk-only snapshot of a stopped VM.
     public static func createStopped(_ config: VMConfig, name: String) throws {
         let staging = try begin(config, name: name)
-        do { try commit(config, name: name, staging: staging, stateSize: 0) } catch {
+        do { try commit(config, name: name, staging: staging, stateSize: 0, egress: config.egress) } catch {
             discard(config, name: name)
             throw error
         }
@@ -92,13 +92,14 @@ public enum VZSnapshots {
     }
 
     /// Clones the disk and the variable store into `staging` and makes it the snapshot `name`. The guest must not run.
-    static func commit(_ config: VMConfig, name: String, staging: String, stateSize: Int) throws {
+    /// `egress` is apart from `config` because a running machine only knows the settings it started with.
+    static func commit(_ config: VMConfig, name: String, staging: String, stateSize: Int, egress: VMConfig.Egress?) throws {
         guard let disk = config.disk else { throw SnapshotError.noDisk }
         try clone(disk, to: bulkDirectory(config, partial(name)) + "/" + diskFile, noFollow: config.storage != nil)
         try clone(config.firmwareVars, to: staging + "/" + varsFile)
         let info = SnapshotInfo(name: name, created: ISO8601DateFormatter().string(from: Date()), vmStateSize: stateSize, live: stateSize > 0)
         try JSONEncoder().encode(info).write(to: URL(fileURLWithPath: staging + "/" + infoFile))
-        if let egress = config.egress { try JSONEncoder().encode(egress).write(to: URL(fileURLWithPath: staging + "/" + egressFile)) }
+        if let egress { try JSONEncoder().encode(egress).write(to: URL(fileURLWithPath: staging + "/" + egressFile)) }
         if config.storage != nil {
             try FileManager.default.moveItem(atPath: bulkDirectory(config, partial(name)), toPath: bulkDirectory(config, name))
         }

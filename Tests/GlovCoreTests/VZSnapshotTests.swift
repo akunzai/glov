@@ -53,6 +53,16 @@ private struct VZDiskFixture {
         #expect(!FileManager.default.fileExists(atPath: f.config.snapshotsDirectory + "/clean"))
     }
 
+    @Test func aLiveSnapshotKeepsTheEgressPolicyOfItsMomentNotOfTheMachinesStart() throws {
+        let f = try VZDiskFixture()
+        defer { f.cleanup() }
+        var started = f.config
+        started.egress = .init(allow: ["example.com", "example.org"])
+        let staging = try VZSnapshots.begin(started, name: "live")
+        try VZSnapshots.commit(started, name: "live", staging: staging, stateSize: 1, egress: .init(allow: ["example.org"]))
+        #expect(VZSnapshots.savedEgress(started, "live") == .init(allow: ["example.org"]))
+    }
+
     @Test func namesDuplicatesAndUnknownSnapshotsAreRefusedLikeQEMU() throws {
         let f = try VZDiskFixture()
         defer { f.cleanup() }
@@ -70,7 +80,7 @@ private struct VZDiskFixture {
         let staging = try VZSnapshots.begin(f.config, name: "half")
         try FileManager.default.createDirectory(atPath: VZSnapshots.directory(f.config, "nojson"), withIntermediateDirectories: true)
         #expect(try VZSnapshots.list(f.config).isEmpty)
-        try VZSnapshots.commit(f.config, name: "half", staging: staging, stateSize: 42)
+        try VZSnapshots.commit(f.config, name: "half", staging: staging, stateSize: 42, egress: nil)
         #expect(try VZSnapshots.list(f.config).map(\.live) == [true])
         #expect(!FileManager.default.fileExists(atPath: staging))
     }
