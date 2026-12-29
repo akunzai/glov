@@ -21,8 +21,10 @@ public enum SnapshotError: Error, Equatable, CustomStringConvertible {
     case notFound(String, known: [String])
     case noDisk
     case needsStoppedVM(String)
-    /// A live snapshot whose machine differs from the one the VM would start now: QEMU could not load it.
-    case machineChanged(String, vm: String, changes: [SnapshotMachine.Change])
+    /// A live snapshot whose machine differs from the one the VM would start now: `hypervisor` could not load it.
+    case machineChanged(String, vm: String, changes: [SnapshotMachine.Change], hypervisor: String = "QEMU")
+    /// The VM's settings match the live snapshot, but the machine that runs, and would be restarted into it, has older ones.
+    case runsWithOldSettings(String, vm: String, changes: [SnapshotMachine.Change])
     /// macOS restores no saved machine state while the screen is locked.
     case screenLocked(String)
     case failed(String)
@@ -35,11 +37,14 @@ public enum SnapshotError: Error, Equatable, CustomStringConvertible {
             "no snapshot \(String(reflecting: n))" + (known.isEmpty ? " (this VM has none)" : " (known: \(known.joined(separator: ", ")))")
         case .noDisk: "this VM has no system disk, so there is nothing to snapshot"
         case .needsStoppedVM(let n): "snapshot \(String(reflecting: n)) holds only the disk, not the running machine: stop the VM first (vm_stop), then revert"
-        case .machineChanged(let n, let vm, let changes):
+        case .machineChanged(let n, let vm, let changes, let hypervisor):
             "live snapshot \(String(reflecting: n)) was taken on another machine than VM \(vm) would start now ("
-                + changes.map { "\($0.field) \($0.old) → \($0.new)" }.joined(separator: "; ")
-                + "), so QEMU could not load it: put it back (" + changes.map(\.fix).joined(separator: "; ")
+                + SnapshotMachine.Change.list(changes)
+                + "), so \(hypervisor) could not load it: put it back (" + changes.map(\.fix).joined(separator: "; ")
                 + "), or revert a disk-only snapshot with the VM stopped, or take a new live snapshot"
+        case .runsWithOldSettings(let n, let vm, let changes):
+            "VM \(vm) still runs with settings that have changed since (snapshot \(String(reflecting: n)) → running: "
+                + SnapshotMachine.Change.list(changes) + "), so macOS could not load the snapshot. Stop it (glov vm stop \(vm)), then revert"
         case .screenLocked(let n):
             "macOS cannot restore live snapshot \(String(reflecting: n)) while this Mac's screen is locked, so the VM was left as it is: unlock the Mac, then revert again"
         case .failed(let m): "snapshot failed: \(m)"
@@ -74,6 +79,8 @@ public struct SnapshotMachine: Codable, Sendable, Equatable {
 
     public struct Change: Sendable, Equatable {
         public var field: String, old: String, new: String, fix: String
+
+        static func list(_ changes: [Change]) -> String { changes.map { "\($0.field) \($0.old) → \($0.new)" }.joined(separator: "; ") }
     }
 
     /// How `now` differs from this snapshot's machine, each with how to put it back for VM `vm`, whose balloon setting is

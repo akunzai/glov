@@ -92,6 +92,8 @@ import Testing
         #expect(try files(f.drive + "/ext/snapshots").isEmpty && files(config.snapshotsDirectory).isEmpty)
         try VZSnapshots.createStopped(config, name: "s")
         #expect(try VZSnapshots.list(config).map(\.name) == ["s"])
+        try VZSnapshots.commit(config, name: "live", staging: try VZSnapshots.begin(config, name: "live"), stateSize: 1, egress: nil)
+        #expect(try files(config.snapshotsDirectory + "/live") == ["efi-vars.fd", "machine.json", "snapshot.json"])
     }
 
     @Test func aVMWhoseDriveIsAwayKeepsItsSettingsAndRefusesWhatNeedsTheDisk() async throws {

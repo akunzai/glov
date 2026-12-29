@@ -2,15 +2,17 @@ import Foundation
 
 /// Snapshots of a VZ guest, one directory each under `config.snapshotsDirectory`: APFS clones of the raw disk and the
 /// EFI variable store, `snapshot.json` (a `SnapshotInfo`), and for a live snapshot the saved machine state
-/// (`VZVirtualMachine.saveMachineStateTo`). A directory is complete once `snapshot.json` is in it; one being written
-/// is named `.partial-<name>`, which no valid snapshot name can be. A VM with `storage` keeps the disk clone and the machine
-/// state in `<storage>/snapshots/<name>` instead, as a clone must be on its source's volume; the rest stays with vm.json,
-/// so whoever can write to that drive cannot change the egress policy a revert restores.
+/// (`VZVirtualMachine.saveMachineStateTo`) and the settings of its machine (`VZSnapshotMachine`). A directory is complete
+/// once `snapshot.json` is in it; one being written is named `.partial-<name>`, which no valid snapshot name can be. A VM
+/// with `storage` keeps the disk clone and the machine state in `<storage>/snapshots/<name>` instead, as a clone must be
+/// on its source's volume; the rest stays with vm.json, so whoever can write to that drive cannot change the egress
+/// policy a revert restores.
 public enum VZSnapshots {
     static let diskFile = "disk.img"
     static let varsFile = "efi-vars.fd"
     static let stateFile = "machine.vzvmsave"
     static let infoFile = "snapshot.json"
+    static let machineFile = "machine.json"
     /// An isolated VM's egress policy when the snapshot was taken, which reverting restores.
     public static let egressFile = "egress.json"
 
@@ -65,6 +67,25 @@ public enum VZSnapshots {
         }
     }
 
+    /// Refuses a revert to live snapshot `name` when VZ could not restore it into the machine it would use: the one that
+    /// runs, restarted with the settings `running` it started with, else one started with `config`. A snapshot taken
+    /// before glov recorded its machine is not checked.
+    public static func requireMachine(_ config: VMConfig, running: VMConfig?, name: String) throws {
+        let path = directory(config, name) + "/" + machineFile
+        guard let data = FileManager.default.contents(atPath: path) else { return }
+        let saved: VZSnapshotMachine
+        do { saved = try JSONDecoder().decode(VZSnapshotMachine.self, from: data) } catch {
+            throw SnapshotError.failed("cannot read \(path): \(error)")
+        }
+        let used = saved.changes(to: VZSnapshotMachine(running ?? config), vm: config.name)
+        guard !used.isEmpty else { return }
+        var changes = saved.changes(to: VZSnapshotMachine(config), vm: config.name)
+        if changes.isEmpty { throw SnapshotError.runsWithOldSettings(name, vm: config.name, changes: used) }
+        // Settings put back reach the machine only at its next start.
+        if running != nil { changes[0].fix = "glov vm stop \(config.name); " + changes[0].fix }
+        throw SnapshotError.machineChanged(name, vm: config.name, changes: changes, hypervisor: "macOS")
+    }
+
     /// A disk-only snapshot of a stopped VM.
     public static func createStopped(_ config: VMConfig, name: String) throws {
         let staging = try begin(config, name: name)
@@ -99,6 +120,7 @@ public enum VZSnapshots {
         try clone(config.firmwareVars, to: staging + "/" + varsFile)
         let info = SnapshotInfo(name: name, created: ISO8601DateFormatter().string(from: Date()), vmStateSize: stateSize, live: stateSize > 0)
         try JSONEncoder().encode(info).write(to: URL(fileURLWithPath: staging + "/" + infoFile))
+        if info.live { try JSONEncoder().encode(VZSnapshotMachine(config)).write(to: URL(fileURLWithPath: staging + "/" + machineFile)) }
         if let egress { try JSONEncoder().encode(egress).write(to: URL(fileURLWithPath: staging + "/" + egressFile)) }
         if config.storage != nil {
             try FileManager.default.moveItem(atPath: bulkDirectory(config, partial(name)), toPath: bulkDirectory(config, name))
@@ -155,5 +177,47 @@ public enum VZSnapshots {
         guard clonefile(source, target, noFollow ? UInt32(CLONE_NOFOLLOW) : 0) == 0 else {
             throw SnapshotError.failed("cannot clone \(source) to \(target): \(String(cString: strerror(errno)))")
         }
+    }
+}
+
+/// What decides whether VZ can restore a live snapshot into a machine: written as `machine.json` in the snapshot's
+/// directory. Of the shares VZ compares only the names (the virtiofs tags) and their order; the rest is kept to name the
+/// command that puts one back.
+struct VZSnapshotMachine: Codable {
+    var cpus: Int
+    var memory: String
+    var shares: [VMConfig.Share]
+
+    init(_ config: VMConfig) { (cpus, memory, shares) = (config.cpus, config.memory, config.shares) }
+
+    /// How `now` differs from this machine, each with how to put it back for VM `vm`.
+    func changes(to now: VZSnapshotMachine, vm: String) -> [SnapshotMachine.Change] {
+        var changes: [SnapshotMachine.Change] = []
+        if VZConfiguration.cpuCount(cpus) != VZConfiguration.cpuCount(now.cpus) {
+            changes.append(.init(field: "cpus", old: "\(cpus)", new: "\(now.cpus)", fix: "glov vm configure \(vm) --cpus \(cpus)"))
+        }
+        if VZConfiguration.memorySize(memory) != VZConfiguration.memorySize(now.memory) {
+            changes.append(.init(field: "memory", old: memory, new: now.memory, fix: "glov vm configure \(vm) --memory \(memory)"))
+        }
+        if shares.map(\.name) != now.shares.map(\.name) {
+            func names(_ shares: [VMConfig.Share]) -> String { shares.isEmpty ? "none" : shares.map(\.name).joined(separator: ", ") }
+            changes.append(.init(field: "shares", old: names(shares), new: names(now.shares), fix: shareFix(now.shares, vm: vm)))
+        }
+        return changes
+    }
+
+    /// `share add` appends, so only the shares that already lead in the snapshot's order can stay.
+    private func shareFix(_ now: [VMConfig.Share], vm: String) -> String {
+        var kept = 0
+        var commands: [String] = []
+        for share in now {
+            if kept < shares.count, share.name == shares[kept].name { kept += 1 } else { commands.append("glov share remove \(vm) \(share.name)") }
+        }
+        for old in shares[kept...] {
+            let share = now.first { $0.name == old.name } ?? old  // one only moved keeps its folder and mode of now
+            commands.append("glov share add \(vm) \(share.name) " + ProjectAgent.shellQuote(share.hostPath) + " " + ProjectAgent.shellQuote(share.guestPath)
+                + (share.mode == .ro ? " --ro" : ""))
+        }
+        return commands.joined(separator: "; ")
     }
 }

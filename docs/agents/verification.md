@@ -270,6 +270,9 @@ tools/build.sh debug && tools/linux-vm/sign-daemon.sh   # also builds glov-image
   again). Then `vm_stop`, `snapshot_create` (disk only), boot and change the disk, `vm_stop`, `snapshot_revert`, boot: the
   change is gone; reverting it while running is refused. `snapshot_revert` of the live one on the stopped VM starts it
   into the snapshot. `snapshot_list` shows `live` and `disk only`; `snapshot_delete` removes `<vm>/snapshots/<name>/`.
+  With a share added, or `--cpus` or `--memory` changed, since the live one, its revert is refused naming each change and
+  its fix, and the VM and disk stay as they were; after `share remove` on a VM started with that share, it says to stop
+  the VM, and works once stopped.
 - Screen and input: `screenshot <vm> -o out.png` is the 1280x800 `tty1` console with its `login:` prompt; `type` and
   `key enter` through `glov mcp` show at that prompt (`ctrl+alt+f2` switches to `tty2`). The text console ignores the
   pointer, so watch it in the guest: `exec` a reader of `/dev/input/event2` ("Apple Inc. Virtual USB Digitizer", see

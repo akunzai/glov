@@ -284,6 +284,7 @@ struct VZEngine: VMEngine {
         try VZSnapshots.requireClones(config, found)
         let vm = await running(machine)
         if vm != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
+        if found.live { try VZSnapshots.requireMachine(config, running: vm?.config, name: snapshot) }
         // Its restore fails with "permission denied" then, after the running machine was given up.
         if found.live, screenLocked() { throw SnapshotError.screenLocked(snapshot) }
         if vm != nil || found.live { try checkStart() }

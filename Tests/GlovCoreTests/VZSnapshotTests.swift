@@ -85,6 +85,72 @@ private struct VZDiskFixture {
         #expect(!FileManager.default.fileExists(atPath: staging))
     }
 
+    /// The refusal to revert to a live snapshot taken on `saved`, now that vm.json holds `config`.
+    private func refusal(taken saved: VMConfig, now config: VMConfig, running: VMConfig? = nil) throws -> SnapshotError? {
+        if try VZSnapshots.list(saved).isEmpty {
+            try VZSnapshots.commit(saved, name: "live", staging: try VZSnapshots.begin(saved, name: "live"), stateSize: 1, egress: nil)
+        }
+        do { try VZSnapshots.requireMachine(config, running: running, name: "live") } catch let e as SnapshotError { return e }
+        return nil
+    }
+
+    private func share(_ name: String, _ hostPath: String? = nil, _ mode: VMConfig.Share.Mode = .rw) -> VMConfig.Share {
+        .init(name: name, hostPath: hostPath ?? "/host/\(name)", guestPath: "/mnt/\(name)", mode: mode)
+    }
+
+    @Test func aLiveSnapshotOfAnotherMachineIsRefusedNamingEachChangeAndItsFix() throws {
+        let f = try VZDiskFixture()
+        defer { f.cleanup() }
+        var saved = f.config, now = f.config
+        (saved.cpus, saved.memory, saved.shares) = (2, "2G", [share("a", "/host/my a", .ro)])
+        (now.cpus, now.memory, now.shares) = (3, "3G", [share("b")])
+        let e = try refusal(taken: saved, now: now)
+        #expect(e?.description == #"live snapshot "live" was taken on another machine than VM ubuntu would start now (cpus 2 → 3; memory 2G → 3G; shares a → b), so macOS could not load it: put it back (glov vm configure ubuntu --cpus 2; glov vm configure ubuntu --memory 2G; glov share remove ubuntu b; glov share add ubuntu a '/host/my a' /mnt/a --ro), or revert a disk-only snapshot with the VM stopped, or take a new live snapshot"#)
+
+        // The same commands need a running VM stopped first.
+        guard case .machineChanged(_, _, let changes, _)? = try refusal(taken: saved, now: now, running: now) else { Issue.record("not refused"); return }
+        #expect(changes.first?.fix == "glov vm stop ubuntu; glov vm configure ubuntu --cpus 2")
+    }
+
+    /// VZ compares the shares' names in order, and `share add` only appends.
+    @Test(arguments: [
+        ("", "a", "none → a", "glov share remove ubuntu a"),
+        ("a", "", "a → none", "glov share add ubuntu a /host/a /mnt/a"),
+        ("ab", "ba", "a, b → b, a", "glov share remove ubuntu b; glov share add ubuntu b /host/b /mnt/b"),
+        ("abc", "ac", "a, b, c → a, c", "glov share remove ubuntu c; glov share add ubuntu b /host/b /mnt/b; glov share add ubuntu c /host/c /mnt/c"),
+    ])
+    func changedSharesNameTheCommandsThatPutThemBack(old: String, new: String, change: String, fix: String) throws {
+        let f = try VZDiskFixture()
+        defer { f.cleanup() }
+        var saved = f.config, now = f.config
+        (saved.shares, now.shares) = (old.map { share("\($0)") }, new.map { share("\($0)") })
+        guard case .machineChanged(_, _, let changes, _)? = try refusal(taken: saved, now: now) else { Issue.record("not refused"); return }
+        #expect(changes.map { "\($0.old) → \($0.new)" } == [change] && changes.map(\.fix) == [fix])
+    }
+
+    @Test func whatVZRestoresAnywayIsNotRefused() throws {
+        let f = try VZDiskFixture()
+        defer { f.cleanup() }
+        var saved = f.config, now = f.config
+        (saved.memory, saved.shares) = ("2G", [share("a")])
+        (now.memory, now.shares) = ("2097153K", [.init(name: "a", hostPath: "/elsewhere", guestPath: "/srv/a", mode: .ro)])
+        #expect(try refusal(taken: saved, now: now) == nil)
+        try FileManager.default.removeItem(atPath: VZSnapshots.directory(saved, "live") + "/" + VZSnapshots.machineFile)
+        now.cpus += 1
+        #expect(try refusal(taken: saved, now: now) == nil, "taken before glov recorded the machine")
+    }
+
+    /// A revert of a running VM restarts its machine with the settings it started with.
+    @Test func theMachineThatRunsIsComparedRatherThanTheSettingsOfNow() throws {
+        let f = try VZDiskFixture()
+        defer { f.cleanup() }
+        var shared = f.config
+        shared.shares = [share("a")]
+        let e = try refusal(taken: f.config, now: f.config, running: shared)
+        #expect(e?.description == #"VM ubuntu still runs with settings that have changed since (snapshot "live" → running: shares none → a), so macOS could not load the snapshot. Stop it (glov vm stop ubuntu), then revert"#)
+        #expect(try refusal(taken: f.config, now: shared, running: f.config) == nil)
+    }
+
     @Test func aVMWithoutADiskHasNothingToSnapshot() throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
