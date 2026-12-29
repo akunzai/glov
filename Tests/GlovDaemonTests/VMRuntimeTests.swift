@@ -70,7 +70,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         _ = try await vm.start()
         let service = try #require(await vm.guestService())
-        async let reverted = vm.revert(to: "clean") { _ in }
+        async let reverted = vm.revert(to: "clean", mcp: false, profiles: [])
         await gate.reached()
         // As `vm.list` asks, between the old machine's end and the new one's start.
         #expect(await vm.running() == nil)
@@ -125,7 +125,8 @@ private struct RevertingEngine: VMEngine {
     func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws {}
     func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws {}
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
         await running?.stop(timeout: .zero)
         await gate.pass()

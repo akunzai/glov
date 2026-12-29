@@ -83,6 +83,10 @@ import Testing
         #expect(f.syncs.last == ["cred": "{\"token\":\"v1\"}"])
         #expect(await f.dispatcher.guestServiceForTesting("box")?.holdsTmpfsSecrets == true)
 
+        // A live snapshot would save them.
+        await f.dispatcher.attachMachineForTesting(FixtureMachine(config: try f.home.loadConfig("box")))
+        #expect(try await f.call(Method.snapshotCreate, Params.Snapshot(vm: "box", name: "s")).error?.message.contains("tmpfs secrets") == true)
+
         // A new value reaches the guest at once.
         _ = try await f.call(Method.secretSet, Params.Secret(name: "cred", hosts: ["t.example.com"], value: "{\"token\":\"v2\"}"))
         #expect(f.syncs.last == ["cred": "{\"token\":\"v2\"}"])

@@ -99,6 +99,7 @@ struct FixtureEngine: VMEngine {
     func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
     func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { throw GlovError.unsupported("no snapshots") }
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert { throw GlovError.unsupported("no snapshots") }
 }

@@ -372,9 +372,10 @@ private struct LaunchedQEMU: VMEngine {
         try await qemu.deleteSnapshot(snapshot, of: config, running: running)
     }
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
-        try await qemu.revertSnapshot(snapshot, of: config, running: running, restoreEgress: restoreEgress)
+        try await qemu.revertSnapshot(snapshot, of: config, running: running, checkStart: checkStart, restoreEgress: restoreEgress)
     }
 
     private final class Machines: @unchecked Sendable {

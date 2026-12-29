@@ -374,27 +374,29 @@ public actor Dispatcher {
             return try JSONValue(encoding: await rebootVM(try resolve(p.vm), timeout: p.timeout ?? Params.Reboot.defaultTimeout, force: p.force == true))
         case Method.snapshotList:
             let name = try resolve(params.decode(Params.VM.self).vm)
-            return try await exclusive(name) { try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.listSnapshots(name))) }
+            return try await exclusive(name) { try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.runtime(name).snapshots())) }
         case Method.snapshotCreate:
             let p = try params.decode(Params.Snapshot.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                try await self.createSnapshot(name, p.name)
-                return try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.listSnapshots(name)))
+                try await self.runtime(name).takeSnapshot(p.name)
+                return try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.runtime(name).snapshots()))
             }
         case Method.snapshotRevert:
             let p = try params.decode(Params.Snapshot.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                try await self.revertSnapshot(name, p.name, mcp: p.mcp == true)
+                if let started = try await self.runtime(name).revert(to: p.name, mcp: p.mcp == true, profiles: self.harnessProfiles) {
+                    await self.install(name).follow(started)
+                }
                 return try JSONValue(encoding: await self.info(name))
             }
         case Method.snapshotDelete:
             let p = try params.decode(Params.Snapshot.self)
             let name = try resolve(p.vm)
             return try await exclusive(name) {
-                try await self.deleteSnapshot(name, p.name)
-                return try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.listSnapshots(name)))
+                try await self.runtime(name).deleteSnapshot(p.name)
+                return try JSONValue(encoding: Results.SnapshotList(snapshots: try await self.runtime(name).snapshots()))
             }
         case Method.vmWait:
             let p = try params.decode(Params.Wait.self)
@@ -788,41 +790,6 @@ public actor Dispatcher {
 
     /// The machine of `name` while it runs.
     private func machineIfRunning(_ name: String) async -> (any Machine)? { await runtimes[name]?.running() }
-
-    private func listSnapshots(_ name: String) async throws -> [SnapshotInfo] {
-        let config = try home.loadConfig(name)
-        try GlovHome.requireStorage(config)
-        return try await engine(config).listSnapshots(config, running: await machineIfRunning(name))
-    }
-
-    private func createSnapshot(_ name: String, _ snapshot: String) async throws {
-        let config = try home.loadConfig(name)
-        try GlovHome.requireStorage(config)
-        let running = await machineIfRunning(name)
-        // A live snapshot saves the guest's memory, tmpfs included.
-        if running != nil, await guestService(name)?.holdsTmpfsSecrets == true {
-            throw RPCError(code: RPCError.failed, message: "VM \(name) was given tmpfs secrets since it booted, and a live snapshot would save them: stop it (glov vm stop \(name)) to take a disk-only snapshot")
-        }
-        try await engine(config).createSnapshot(snapshot, of: config, running: running)
-    }
-
-    private func deleteSnapshot(_ name: String, _ snapshot: String) async throws {
-        let config = try home.loadConfig(name)
-        try GlovHome.requireStorage(config)
-        try await engine(config).deleteSnapshot(snapshot, of: config, running: await machineIfRunning(name))
-    }
-
-    /// An isolated VM first gets its restored egress (`VMConfig.Egress.restored`), when its engine saved egress
-    /// settings with the snapshot; the guest is switched to match at its next Guest Service session.
-    private func revertSnapshot(_ name: String, _ snapshot: String, mcp: Bool) async throws {
-        let home = home, profiles = harnessProfiles
-        let started = try await runtime(name).revert(to: snapshot) { saved in
-            _ = try home.update(name) { config in
-                config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
-            }
-        }
-        if let started { await install(name).follow(started) }
-    }
 
     private func ok() throws -> JSONValue { try JSONValue(encoding: Results.OK()) }
 
