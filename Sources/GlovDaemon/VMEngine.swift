@@ -30,11 +30,13 @@ protocol VMEngine: Sendable {
     /// A live snapshot of a running VM, a disk-only one of a stopped VM.
     func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws
     func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws
-    /// Reverts the VM to `snapshot`, or says what the dispatcher must do to finish it. An engine that saves egress
+    /// Reverts the VM to `snapshot`, or says what `VMRuntime` must do to finish it. When the guest runs afterwards, calls
+    /// `checkStart`, which throws what would keep it from starting, before giving anything up. An engine that saves egress
     /// settings with a snapshot hands them to `restoreEgress` once the revert can no longer be refused for its own
     /// reasons, before the guest runs from the snapshot.
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert
 }
 
@@ -176,13 +178,16 @@ struct QEMUEngine: VMEngine {
     }
 
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running machine: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running machine: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
         if let vm = await running(machine) {
             // snapshot-load into a running guest aborts QEMU, so the running machine is discarded (it is being
             // replaced anyway) and QEMU is started afresh straight into the snapshot.
             try await vm.requireLiveSnapshot(snapshot)
             try await Snapshots.requireMachine(config, name: snapshot)
+            try checkStart()
+            if let refusal = WindowsInstall.refusal(config.name, config.install) { throw GlovError.unsupported(refusal) }
             await vm.stop(timeout: .zero)
             return .start(keepGuestService: true)
         }
@@ -272,7 +277,8 @@ struct VZEngine: VMEngine {
     /// leaves it so. An isolated VM first gets the egress settings saved with the snapshot; a refused revert leaves its
     /// policy alone.
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running machine: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running machine: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
         let found = try VZSnapshots.find(config, snapshot)
         try VZSnapshots.requireClones(config, found)
@@ -280,6 +286,7 @@ struct VZEngine: VMEngine {
         if vm != nil, !found.live { throw SnapshotError.needsStoppedVM(snapshot) }
         // Its restore fails with "permission denied" then, after the running machine was given up.
         if found.live, screenLocked() { throw SnapshotError.screenLocked(snapshot) }
+        if vm != nil || found.live { try checkStart() }
         if let egress = VZSnapshots.savedEgress(config, snapshot) { try restoreEgress(egress) }
         if let vm {
             // VZ restores only into a stopped machine. The same actor is restarted, so the Guest Service channel's

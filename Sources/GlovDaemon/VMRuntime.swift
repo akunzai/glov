@@ -22,7 +22,7 @@ actor AsyncMutex {
 /// every way in (start, attach, revert) and out (stop, a guest that powers itself off). It outlives the machine: the
 /// dispatcher keeps one per VM name, also while the VM is stopped.
 ///
-/// The methods that change it (start, stop, revert, balloon) are for a caller inside `exclusive`; the others are not.
+/// The methods that change it (start, stop, snapshots, balloon) are for a caller inside `exclusive`; the others are not.
 actor VMRuntime {
     /// What a runtime needs of the daemon.
     struct Host: Sendable {
@@ -218,15 +218,57 @@ actor VMRuntime {
 
     // MARK: snapshots
 
-    /// Reverts to `snapshot` (`VMEngine.revertSnapshot`), and returns what it started when that took a new machine.
-    func revert(to snapshot: String, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void) async throws -> Started? {
+    // Each refuses before it gives anything up, and tells the engine the settings of now: a machine only knows those it
+    // started with.
+
+    private func storedConfig() throws -> VMConfig {
         let config = try host.home.loadConfig(name)
         try GlovHome.requireStorage(config)
+        return config
+    }
+
+    func snapshots() async throws -> [SnapshotInfo] {
+        let config = try storedConfig()
+        return try await host.engine(config).listSnapshots(config, running: await running())
+    }
+
+    /// A live snapshot of a running VM, a disk-only one of a stopped VM.
+    func takeSnapshot(_ snapshot: String) async throws {
+        let config = try storedConfig()
         let running = await running()
+        // A live snapshot saves the guest's memory, tmpfs included.
+        if running != nil, await service?.holdsTmpfsSecrets == true {
+            throw RPCError(code: RPCError.failed, message: "VM \(name) was given tmpfs secrets since it booted, and a live snapshot would save them: stop it (glov vm stop \(name)) to take a disk-only snapshot")
+        }
+        try await host.engine(config).createSnapshot(snapshot, of: config, running: running)
+    }
+
+    func deleteSnapshot(_ snapshot: String) async throws {
+        let config = try storedConfig()
+        try await host.engine(config).deleteSnapshot(snapshot, of: config, running: await running())
+    }
+
+    /// Reverts to `snapshot` (`VMEngine.revertSnapshot`), and returns what it started when that took a new machine. An
+    /// isolated VM first gets its restored egress (`VMConfig.Egress.restored`), when its engine saved egress settings with
+    /// the snapshot; the guest is switched to match at its next Guest Service session.
+    func revert(to snapshot: String, mcp: Bool, profiles: [HarnessProfile]) async throws -> Started? {
+        let config = try storedConfig()
+        let engine = host.engine(config), running = await running()
         reverts += 1
         defer { reverts += 1 }
         openConsole = nil  // the guest is about to run from the snapshot
-        switch try await host.engine(config).revertSnapshot(snapshot, of: config, running: running, restoreEgress: restoreEgress) {
+        switch try await engine.revertSnapshot(snapshot, of: config, running: running, checkStart: { [home = host.home, name] in
+            try home.checkBeforeStart(config)
+            // A machine in glovd is restarted with the settings it has.
+            guard engine.runsInDaemon, let running else { return }
+            do { try home.checkBeforeStart(running.config) } catch {
+                throw RPCError(code: RPCError.failed, message: "VM \(name) still runs with settings that have changed since: \(error). Stop it (glov vm stop \(name)), then revert")
+            }
+        }, restoreEgress: { [home = host.home, name] saved in
+            _ = try home.update(name) { config in
+                config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
+            }
+        }) {
         case .reverted: return nil
         case .resumed:
             if let service { await service.guestRestored() } else { await startGuestService(config, clockStood: true) }

@@ -10,11 +10,16 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [String] = []
     var calls: [String] { lock.withLock { _calls } }
+    private var _createdWith: VMConfig?
+    /// The settings the last snapshot was taken with.
+    var createdWith: VMConfig? { lock.withLock { _createdWith } }
     let revert: SnapshotRevert
     let savedEgress: VMConfig.Egress?
-    init(revert: SnapshotRevert = .reverted, savedEgress: VMConfig.Egress? = nil) { self.revert = revert; self.savedEgress = savedEgress }
+    let runsInDaemon: Bool
+    init(revert: SnapshotRevert = .reverted, savedEgress: VMConfig.Egress? = nil, runsInDaemon: Bool = false) {
+        (self.revert, self.savedEgress, self.runsInDaemon) = (revert, savedEgress, runsInDaemon)
+    }
 
-    var runsInDaemon: Bool { false }
     var reboot: RebootStrategy { .guest }
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
         record("start \(config.name)" + (loadSnapshot.map { " into \($0)" } ?? ""), nil)
@@ -34,12 +39,18 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         record("list \(config.name)", running)
         return [SnapshotInfo(name: "clean", created: "", vmStateSize: 0, live: running != nil)]
     }
-    func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { record("create \(snapshot)", running) }
+    func createSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws {
+        record("create \(snapshot)", running)
+        lock.withLock { _createdWith = config }
+    }
     func deleteSnapshot(_ snapshot: String, of config: VMConfig, running: (any Machine)?) async throws { record("delete \(snapshot)", running) }
     func revertSnapshot(
-        _ snapshot: String, of config: VMConfig, running: (any Machine)?, restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
+        _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
+        restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert {
         record("revert \(snapshot)", running)
+        if revert != .reverted { try checkStart() }
+        record("gave up \(snapshot)", running)
         if let savedEgress { try restoreEgress(savedEgress) }
         return revert
     }
@@ -67,7 +78,7 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         #expect(await call(d, Method.snapshotDelete, ["vm": "win11", "name": "a"]).error == nil)
 
         #expect(qemu.calls == ["list win11 stopped", "delete a stopped", "list win11 stopped"])
-        #expect(vz.calls == ["create a running", "list ubuntu running", "revert a running"])
+        #expect(vz.calls == ["create a running", "list ubuntu running", "revert a running", "gave up a running"])
     }
 
     @Test func theEgressAnEngineRestoresIsNarrowedForAnMCPRevert() async throws {
@@ -85,6 +96,64 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         #expect(try home.loadConfig("iso").egress == .init(allow: ["example.com", "old.example"], mcpEdits: true))
     }
 
+    /// The VM's settings of now, not those its machine started with, and no engine call for a revert its next start refuses.
+    @Test func snapshotsUseTheCurrentSettingsAndARefusedRevertGivesNothingUp() async throws {
+        let home = GlovHome(path: try #require(HostPath.realpath(shortTempDir())))
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        func add(_ name: String) throws -> VMConfig {
+            let config = VMConfig(
+                name: name, directory: home.directory(of: name), engine: .vz, firmwareCode: "", tpm: false, guestService: false, isolated: true,
+                egress: .init(allow: ["example.com"]))
+            try home.create(config)
+            return config
+        }
+        let engine = RecordingEngine(revert: .start(keepGuestService: false), savedEgress: .init(allow: ["old.example"]))
+        let d = Dispatcher(home: home, engines: [.qemu: RecordingEngine(), .vz: engine])
+        let machine = FixtureMachine(config: try add("iso"))
+        await d.attachMachineForTesting(machine)
+
+        let now = VMConfig.Egress(allow: ["example.org"])
+        try home.update("iso") { $0.egress = now }
+        #expect(await call(d, Method.snapshotCreate, ["vm": "iso", "name": "a"]).error == nil)
+        #expect(engine.createdWith?.egress == now)
+
+        // As when another VM's disk was moved into a shared folder by hand.
+        let shared = home.path + "-shared"
+        try FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: shared) }
+        try home.addShare(vm: "iso", .init(name: "p", hostPath: shared, guestPath: ""))
+        _ = try add("moved")
+        try home.update("moved") { $0.storage = shared }
+        #expect(await call(d, Method.snapshotRevert, ["vm": "iso", "name": "a"]).error?.message.contains("holds a VM's disk") == true)
+        #expect(!engine.calls.contains { $0.hasPrefix("gave up") })
+        #expect(await machine.isRunning)
+        #expect(try home.loadConfig("iso").egress == now)
+
+        // A disk-only revert starts nothing.
+        let stopped = RecordingEngine()
+        let other = Dispatcher(home: home, engines: [.qemu: RecordingEngine(), .vz: stopped])
+        #expect(await call(other, Method.snapshotRevert, ["vm": "iso", "name": "a"]).error == nil)
+        #expect(stopped.calls.contains("gave up a stopped"))
+    }
+
+    /// VZ restarts the same machine, whose settings are those of its start.
+    @Test func aRevertOfAMachineInGlovdAlsoChecksTheSettingsItRunsWith() async throws {
+        let home = GlovHome(path: try #require(HostPath.realpath(shortTempDir()))), shared = home.path + "-shared"
+        defer { for path in [home.path, shared] { try? FileManager.default.removeItem(atPath: path) } }
+        try FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
+        for name in ["a", "moved"] {
+            try home.create(VMConfig(name: name, directory: home.directory(of: name), engine: .vz, firmwareCode: "", tpm: false, guestService: false))
+        }
+        try home.addShare(vm: "a", .init(name: "p", hostPath: shared, guestPath: ""))
+        let engine = RecordingEngine(revert: .resumed, runsInDaemon: true)
+        let d = Dispatcher(home: home, engines: [.qemu: RecordingEngine(), .vz: engine])
+        await d.attachMachineForTesting(FixtureMachine(config: try home.loadConfig("a")))
+        try home.update("moved") { $0.storage = shared }
+        try home.removeShare(vm: "a", "p")
+        #expect(await call(d, Method.snapshotRevert, ["vm": "a", "name": "s"]).error?.message.contains("glov vm stop a") == true)
+        #expect(!engine.calls.contains { $0.hasPrefix("gave up") })
+    }
+
     @Test func aRevertIntoALiveSnapshotStartsTheVMThroughItsEngine() async throws {
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
@@ -92,7 +161,7 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         let vz = RecordingEngine(revert: .start(keepGuestService: false))
         let d = Dispatcher(home: home, engines: [.qemu: RecordingEngine(), .vz: vz])
         #expect(await call(d, Method.snapshotRevert, ["vm": "ubuntu", "name": "live"]).error == nil)
-        #expect(vz.calls == ["revert live stopped", "start ubuntu into live stopped"])
+        #expect(vz.calls == ["revert live stopped", "gave up live stopped", "start ubuntu into live stopped"])
         #expect(try #require(await call(d, Method.vmStatus, ["vm": "ubuntu"]).result).decode(Results.VMInfo.self).state == "running")
     }
 
@@ -138,7 +207,7 @@ private final class RecordingEngine: VMEngine, @unchecked Sendable {
         vz.screenLocked = { true }
         let restored = Box("")
         func revert(_ snapshot: String) async throws -> SnapshotRevert {
-            try await vz.revertSnapshot(snapshot, of: config, running: nil) { _ in restored.value = "egress" }
+            try await vz.revertSnapshot(snapshot, of: config, running: nil, checkStart: {}, restoreEgress: { _ in restored.value = "egress" })
         }
         await #expect(throws: SnapshotError.screenLocked("live")) { try await revert("live") }
         #expect(restored.value.isEmpty, "a refused revert leaves the policy alone")
