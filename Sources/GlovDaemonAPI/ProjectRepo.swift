@@ -215,11 +215,9 @@ public struct ProjectRepo: Sendable {
         if let status = try? await git(["status", "--porcelain", "--untracked-files=no"]), !status.isEmpty {
             throw Failure("\(dir) has changes not committed: commit or stash them first")
         }
-        let log = (try? await git(["log", "--no-walk=unsorted", "--format=%h %s (%an)"] + picks)) ?? ""
-        let stat = (try? await git(["show", "--format=", "--stat=100"] + picks)) ?? ""
+        let log = (try? await git(["log", "--no-walk=unsorted", "--shortstat", "--format=%h %s (%an)"] + picks)) ?? ""
         let indent = { (text: String) in text.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n") }
-        say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(indent(log))"
-            + (stat.isEmpty ? "" : "\n" + indent(String(stat.split(separator: "\n").last ?? ""))))
+        say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(indent(log))")
         say("review them first: git log -p \(branch)..\(sha)")
         guard try await confirm("make them again on \(branch) as your commits? [y/N] ", sha) else { throw Failure("not landed") }
         let tip = try await git(["rev-parse", "HEAD"])

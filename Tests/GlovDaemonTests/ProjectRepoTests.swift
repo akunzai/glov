@@ -173,6 +173,7 @@ import Testing
         #expect(asked == "make them again on main as your commits? [y/N] ")
         #expect(about == tip)
         #expect(f.log.text.contains("glov-t/main has 2 commits for main:"))
+        #expect(f.log.text.components(separatedBy: "(t)\n   1 file changed").count == 3, "each commit with its changes: \(f.log.text)")
         #expect(f.log.text.contains("review them first: git log -p main..\(tip)"))
         #expect(f.log.text.contains("main is yours now, here and in t"))
         let landed = try await Fixture.git(["-C", f.mac, "log", "-2", "--format=%s|%an|%cn", "main"])
