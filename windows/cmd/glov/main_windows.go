@@ -270,7 +270,7 @@ func run(cmd command) error {
 		removeSSHFiles(cmd.vm)
 		removeSSHHost(cmd.vm)
 		if repo != nil {
-			repo.forget(cmd.vm)
+			repo.Forget()
 		}
 		fmt.Println("deleted", cmd.vm)
 		if res.LeftStorage != "" {

@@ -148,7 +148,7 @@ func waitInStep(ctx context.Context, c caller, vm string) error {
 // core.autocrlf and core.untrackedCache as Windows' git has them, so both
 // sides see one work tree and read the index Windows' git writes without a
 // warning.
-func prepareLiveGuest(ctx context.Context, c caller, vm, root, guest string, repo hostRepo) error {
+func prepareLiveGuest(ctx context.Context, c caller, vm, root, guest string, repo *project.Repo) error {
 	gitdir := ""
 	if wt, ok := project.GitDirectory(root); ok {
 		common, err := share.Canonical(wt.Common)
@@ -163,7 +163,7 @@ func prepareLiveGuest(ctx context.Context, c caller, vm, root, guest string, rep
 	}
 	var set []string
 	for _, k := range []string{"core.autocrlf", "core.untrackedCache"} {
-		if v, _ := repo.git("config", "--type=bool", "--get", k); v == "true" {
+		if repo.ConfigTrue(k) {
 			set = append(set, k)
 		}
 	}
