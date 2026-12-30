@@ -28,9 +28,9 @@ snapshot's egress settings without giving back hosts, private hosts or MCP edits
 
 ## Requirements
 
-- An x64 PC on Windows 11 with **Virtual Machine Platform** turned on (Turn Windows features on or off,
-  `optionalfeatures.exe`). The Hyper-V feature itself is not needed. Verified on Windows 11 Pro x64.
-- The [GitHub CLI](https://cli.github.com) (`gh`) to download a release; to build from source instead,
+- An x64 PC on Windows 11 with the feature **Virtual Machine Platform** on: run `optionalfeatures`,
+  tick it and restart Windows. The Hyper-V feature itself is not needed. Verified on Windows 11 Pro x64.
+- Nothing else to install a release; to build from source instead,
   [mise](https://mise.jdx.dev), which installs the Go version in `mise.toml`, and Git. PowerShell or Git Bash both
   work.
 - An administrator account, once, to install glov-broker. Everything else, `glov host install` included, runs from a
@@ -41,8 +41,24 @@ snapshot's egress settings without giving back hosts, private hosts or MCP edits
 
 ## Install a release
 
-Each release has a Windows x64 archive with `glov.exe`, `glovd.exe`, `glov-broker.exe` and the Guest Services,
-and its SHA-256 file. Download and unpack it in a normal PowerShell:
+In a normal PowerShell, not an elevated one:
+
+```powershell
+irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1 | iex
+```
+
+The script downloads the latest release, checks its SHA-256 and runs its `glov host install`. When glov-broker is
+missing or too old, `glov host install` on a console has Windows ask for administrator approval and installs it. If
+Virtual Machine Platform is off, it asks nothing and says to turn that on first.
+Without a console, or when you decline, it prints the command to run from an elevated PowerShell. Running the script again upgrades, asking first
+if `glovd` is running. To pass options (`-Version <tag>`, or `-Yes` to skip that question):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1))) -Version <tag>
+```
+
+To install by hand instead, take the Windows x64 archive with `glov.exe`, `glovd.exe`, `glov-broker.exe` and the Guest
+Services, and its SHA-256 file:
 
 ```powershell
 $dir = New-Item -ItemType Directory -Force "$env:TEMP\glov-release"; Set-Location $dir
@@ -51,20 +67,7 @@ gh release download -R akunzai/glov -p 'glov-*-windows-x64.zip*'
 $zip = Get-Item glov-*-windows-x64.zip
 (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split(' ')[0]   # must print True
 Expand-Archive $zip .
-$glov = (Resolve-Path glov-*-windows-x64\glov.exe).Path; $glov
-```
-
-The first time, install glov-broker from an elevated PowerShell (Run as administrator), with the path the last line
-printed:
-
-```powershell
-& '<path printed above>' host install-broker
-```
-
-Then, back in the normal PowerShell:
-
-```powershell
-& $glov host install
+& (Resolve-Path glov-*-windows-x64\glov.exe).Path host install
 ```
 
 To upgrade, in a normal PowerShell:
@@ -79,15 +82,16 @@ glov host upgrade           # download, check the SHA-256, unpack, and run its g
 refuses without `--yes`: glovd restarts, which cuts off running `exec` jobs and share syncs, while VMs keep running. `--version <tag>` picks another release, `--dry-run` shows the
 plan, `--json` prints the result for scripts (`--check` exits 0 either way; read `update_available`), and
 `--no-install` only unpacks the release and prints where. Routine releases that leave glov-broker unchanged need no
-elevation. When glov-broker is missing or its protocol is older than the release requires, `glov host upgrade` flags a
-required `host install-broker` step (`broker_update: "required"` in `--json`); when only a newer non-breaking broker
+elevation. When glov-broker is missing or its protocol is older than the release requires, `glov host upgrade` has
+Windows ask for administrator approval on a console, and elsewhere, or when that fails, flags a required
+`host install-broker` step (`broker_update: "required"` in `--json`); when only a newer non-breaking broker
 revision is available, `glovd` still upgrades cleanly and prints a non-blocking optional note (`broker_update: "optional"`),
 omitting `broker_update` when nothing changed. A development build (`dev`, `-dirty`, or run from `.build`) is never replaced;
 `mise run windows:install` installs those. Management commands also check at most once a day on a console and print
-one line to stderr when a newer release exists; `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
+one line to stderr when a newer release exists; `glov claude`, `codex` and `agy` print it before the session, from the
+last check, and check again in the background. `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
 
-You can also upgrade by hand: run the steps above with the newer release, skipping `host install-broker` unless the
-release notes say glov-broker changed. Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a
+You can also upgrade by hand: run the steps above with the newer release. Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a
 release other than the latest. The download folder can be deleted afterwards: `glov host install` copies what it
 needs, `glov-broker.exe` included, so the installed `glov host install-broker` works later.
 

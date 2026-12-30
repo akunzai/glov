@@ -3,18 +3,17 @@
 ## Requirements
 
 - An Apple silicon Mac on macOS 26 or later
-- To install a release: the [GitHub CLI](https://cli.github.com/) (`gh`), signed in to
-  GitHub. No administrator rights, Xcode, Command Line Tools, Go or Homebrew.
+- To install a release: nothing else. No administrator rights, `gh`, Xcode, Command Line Tools, Go or Homebrew.
 - To build from source: Xcode or the Command Line Tools with Swift 6.2 or later, and Go 1.27 or later (for the Guest
   Service and `glov-image`, the helper that converts and checks Linux cloud images)
-- `brew install qemu swtpm wimlib`, for Windows guests: QEMU and its UEFI firmware, a software TPM, and `wimlib-imagex`
-  to build the install ISO
-- Optional, for Windows guests: `brew install akunzai/tap/glov-qemu`, a QEMU build whose virtio-balloon gives the memory a
-  guest hands over back to macOS (Homebrew's `qemu` keeps it on macOS), for `glov vm balloon`, and which lets Windows
-  restart after a live snapshot ([windows.md](windows.md#restarting-after-a-live-snapshot)). It is keg-only, so it
-  stays off `PATH` and leaves `qemu` alone; `glovd` uses it for Windows VMs whenever it is installed, with the UEFI
-  firmware that ships with it, so upgrading one formula never pairs its firmware with the other's QEMU. Keep `qemu`
-  installed as well: VMs fall back to it, and its firmware, if `glov-qemu` is removed.
+- `brew install akunzai/tap/glov-qemu swtpm wimlib`, for Windows guests: QEMU and its UEFI firmware, a software TPM, and
+  `wimlib-imagex` to build the install ISO. `glov-qemu` is a QEMU build whose virtio-balloon gives the memory a guest
+  hands over back to macOS, for `glov vm balloon`, and which lets Windows restart after a live snapshot
+  ([windows.md](windows.md#restarting-after-a-live-snapshot)); Homebrew's `qemu` does neither, but works otherwise.
+  `glov-qemu` is keg-only, so it stays off `PATH` and leaves `qemu` alone. With both installed, `glovd` uses `glov-qemu`
+  with the firmware that ships with it. A live snapshot reverts only under the QEMU it was taken with, so on a Mac that
+  has `qemu` the install script asks before it adds `glov-qemu`; a VM made before then
+  needs [a change too](windows.md#give-memory-back-to-macos) to give memory back
 - Nothing from Homebrew for Linux guests: `glov-image`, shipped and installed with glov, converts the cloud image and
   checks Ubuntu's signature
 - Disk space: a Windows VM disk grows to tens of GiB. Install media and cloud images add several GiB more.
@@ -31,9 +30,20 @@ Linux guests need no manual download either: `glov vm create --engine vz` fetche
 
 ## Install a release
 
-Each release has a macOS arm64 archive with `glov`, `glovd`, `glov-image` and the Guest Services, and its SHA-256
-file (the Windows x64 archive is in [Windows host](windows-host.md#install-a-release)). Unpack it under your home folder and install the daemon; nothing here asks for `sudo`. `~/.local/bin` must be on your
-`PATH`:
+```sh
+curl -fsSL https://raw.githubusercontent.com/akunzai/glov/main/install.sh | bash
+```
+
+The script downloads the latest release, checks its SHA-256, puts it in `~/.local/opt/glov` with a link in
+`~/.local/bin`, and runs `glov host install`. Nothing asks for `sudo` or needs `gh`. On a terminal it asks whether you will
+run Windows guests, and if so installs what is missing of `glov-qemu`, `swtpm` and `wimlib` with Homebrew, or points to
+[brew.sh](https://brew.sh) when there is no Homebrew. Options go after `bash -s --`: `--version <tag>` picks a release,
+and `--windows-guests` or `--no-windows-guests` answers the question beforehand. Running it again upgrades, asking first if that
+interrupts running VMs or work (`--yes` skips that, and is needed without a terminal). For a Windows PC,
+see [Windows host](windows-host.md#install-a-release).
+
+To install by hand instead (`~/.local/bin` must be on your `PATH`), take the macOS arm64 archive with `glov`, `glovd`,
+`glov-image` and the Guest Services, and its SHA-256 file:
 
 ```sh
 cd "$(mktemp -d)"
@@ -53,9 +63,9 @@ glov host upgrade --check
 glov host upgrade
 ```
 
-`glov host upgrade` fetches releases over HTTPS without requiring `gh` (if `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent only to `api.github.com` metadata requests, never to asset downloads), asks once before interrupting running Linux VMs or jobs, and passes `--version <tag>` when you want a specific release. Management commands also check at most once every 24 hours on an interactive terminal and print a one-line notice to stderr when a newer release exists (set `GLOV_SKIP_UPDATE_CHECK=1` to mute it).
+`glov host upgrade` fetches releases over HTTPS without requiring `gh` (if `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent only to `api.github.com` metadata requests, never to asset downloads), asks once before interrupting running Linux VMs or jobs, and passes `--version <tag>` when you want a specific release. Management commands also check at most once every 24 hours on an interactive terminal and print a one-line notice to stderr when a newer release exists; `glov claude`, `codex` and `agy` print it before the session, from the last check, and check again in the background (set `GLOV_SKIP_UPDATE_CHECK=1` to mute it).
 
-You can also upgrade manually using the installation steps above: unpacking replaces the files in `~/.local/opt/glov`, and `glov host install` switches the daemon to the new `glovd` (see [Run the daemon](#run-the-daemon)). Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a release other than the latest.
+You can also upgrade by hand with the steps above: unpacking replaces the files in `~/.local/opt/glov`, and `glov host install` switches the daemon to the new `glovd` (see [Run the daemon](#run-the-daemon)). Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a release other than the latest.
 
 `gh release download` and `curl` leave no quarantine attribute on the archive, so Gatekeeper does not check the
 binaries. An archive fetched with a browser carries one; clear it before unpacking with

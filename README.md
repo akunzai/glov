@@ -42,20 +42,28 @@ flowchart LR
   hcs -- hv_sock --> ha["Guest Service"]
 ```
 
-Status: glov is in early use by its author. Each release has a macOS arm64 and a Windows x64 archive, installed without administrator rights except for the Windows broker, once ([Install a release](docs/install.md#install-a-release), [Windows host](docs/windows-host.md#install-a-release)); the quick start below builds from source.
+Status: glov is in early use by its author. Each release has a macOS arm64 and a Windows x64 archive, installed without administrator rights except for the Windows broker, once ([Install a release](docs/install.md#install-a-release), [Windows host](docs/windows-host.md#install-a-release)).
 
 ## Quick start
 
-On a Windows PC, follow [Windows host](docs/windows-host.md) instead. On a Mac, you need an Apple silicon Mac on macOS 26 or later, Swift 6.2 or later (Xcode or the Command Line Tools), Go 1.27 or
-later, and for Windows guests `brew install qemu swtpm wimlib`. [Install and run](docs/install.md) has the details.
-
-Build the host binaries and Guest Services, link `glov` into `~/.local/bin` (which must be on your `PATH`), install the
-LaunchAgent that starts `glovd` now and at login, and add the MCP server (or point any MCP client at `glov mcp`):
+On an Apple silicon Mac with macOS 26 or later, this installs the latest release and starts `glovd` now and at login
+(it asks whether to install the Homebrew packages Windows guests need):
 
 ```sh
-tools/build.sh
-mkdir -p ~/.local/bin && ln -sf "$PWD/.build/release/glov" ~/.local/bin/glov
-glov host install
+curl -fsSL https://raw.githubusercontent.com/akunzai/glov/main/install.sh | bash
+```
+
+On an x64 Windows 11 PC, in a normal PowerShell, then follow [Windows host](docs/windows-host.md#first-vm):
+
+```powershell
+irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1 | iex
+```
+
+Run the same line again, or `glov host upgrade`, to upgrade; `glov` says when a newer release is out.
+[Install and run](docs/install.md) has the details and how to build from source. Then add the MCP server (or point any
+MCP client at `glov mcp`):
+
+```sh
 claude mcp add glov -- glov mcp
 ```
 
