@@ -287,13 +287,13 @@ import Testing
             findQEMUImg: { try none("qemu-img") },
             find: none)
         #expect(allMissing.map(\.tool) == ["qemu-system-aarch64", "qemu-img", "swtpm", "wimlib-imagex"])
-        #expect(WindowsProvisioner.brewPackages(for: allMissing) == ["qemu", "swtpm", "wimlib"])
+        #expect(WindowsProvisioner.brewPackages(for: allMissing) == ["akunzai/tap/glov-qemu", "swtpm", "wimlib"])
         #expect(
             WindowsProvisioner.missingHostToolsMessage(allMissing)
-                == "missing host tools for Windows VMs: qemu-system-aarch64, qemu-img, swtpm, wimlib-imagex (brew install qemu swtpm wimlib)")
+                == "missing host tools for Windows VMs: qemu-system-aarch64, qemu-img, swtpm, wimlib-imagex (brew install akunzai/tap/glov-qemu swtpm wimlib)")
         #expect(
             WindowsProvisioner.missingHostToolsNote(allMissing)
-                == "note: Windows VMs need qemu-system-aarch64, qemu-img, swtpm, wimlib-imagex (brew install qemu swtpm wimlib); Linux VMs need none of them")
+                == "note: Windows VMs need qemu-system-aarch64, qemu-img, swtpm, wimlib-imagex (brew install akunzai/tap/glov-qemu swtpm wimlib); Linux VMs need none of them")
 
         let partial = WindowsProvisioner.missingHostTools(
             findQEMU: { "/opt/homebrew/opt/glov-qemu/bin/qemu-system-aarch64" },
@@ -303,8 +303,8 @@ import Testing
                 throw GlovError.executableNotFound(name)
             })
         #expect(partial.map(\.tool) == ["qemu-img", "swtpm"])
-        #expect(WindowsProvisioner.brewPackages(for: partial) == ["qemu", "swtpm"])
-        #expect(WindowsProvisioner.missingHostToolsMessage(partial) == "missing host tools for Windows VMs: qemu-img, swtpm (brew install qemu swtpm)")
+        #expect(WindowsProvisioner.brewPackages(for: partial) == ["akunzai/tap/glov-qemu", "swtpm"])
+        #expect(WindowsProvisioner.missingHostToolsMessage(partial) == "missing host tools for Windows VMs: qemu-img, swtpm (brew install akunzai/tap/glov-qemu swtpm)")
 
         let onlySwtpm = WindowsProvisioner.missingHostTools(
             findQEMU: { "/opt/homebrew/bin/qemu-system-aarch64" },

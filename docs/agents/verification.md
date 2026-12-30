@@ -440,7 +440,7 @@ checked against the SHA-256 pinned in `WindowsMedia`.
 
 Run once, by a person. The start command fails until they are done.
 
-- [ ] `brew install qemu swtpm wimlib`
+- [ ] `brew install akunzai/tap/glov-qemu swtpm wimlib`
 - [ ] A Windows VM: `glov vm create <vm> --guest-service <glov-guest.exe>`, which starts it and waits for the install (see Windows guest end to end)
 - [ ] In the guest, VS Build Tools with `--includeRecommended` (without it MSBuild cannot resolve the .NET SDK). Through
   `glov exec`: `curl.exe -sSL -o C:\vs_buildtools.exe https://aka.ms/vs/stable/vs_buildtools.exe`, then run it with

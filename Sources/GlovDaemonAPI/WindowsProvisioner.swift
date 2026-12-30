@@ -80,8 +80,8 @@ public struct WindowsProvisioner {
 
     /// Host tools required by the Windows VM create and start path, in install order.
     public static let hostTools: [HostToolRequirement] = [
-        .init(tool: "qemu-system-aarch64", package: "qemu"),
-        .init(tool: "qemu-img", package: "qemu"),
+        .init(tool: "qemu-system-aarch64", package: "akunzai/tap/glov-qemu"),
+        .init(tool: "qemu-img", package: "akunzai/tap/glov-qemu"),
         .init(tool: "swtpm", package: "swtpm"),
         .init(tool: "wimlib-imagex", package: "wimlib"),
     ]
@@ -209,7 +209,7 @@ public struct WindowsProvisioner {
         do {
             data = try storage.map { try home.makeStorage(name, in: $0) }
             let qemuImg: String
-            do { qemuImg = try VirtualMachine.findQEMUImg() } catch { throw ProvisionError("\(error) (brew install qemu)") }
+            do { qemuImg = try VirtualMachine.findQEMUImg() } catch { throw ProvisionError("\(error) (brew install akunzai/tap/glov-qemu)") }
             let disk = Self.diskPath(data ?? dir)
             let r = try run(qemuImg, ["create", "-q", "-f", "qcow2", "-o", "cluster_size=1M,lazy_refcounts=on", disk, String(diskSize)])
             guard r.status == 0 else { throw ProvisionError("qemu-img create failed: \(r.output)") }
