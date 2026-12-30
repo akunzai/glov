@@ -14,7 +14,7 @@ struct UpgradeCommand: AsyncParsableCommand {
 
             Source builds (under .build/ or untagged development builds) and Homebrew installs are never overwritten; \
             --check still reports whether a newer release exists. Set GLOV_SKIP_UPDATE_CHECK=1 to silence the daily \
-            interactive terminal notice.
+            interactive terminal notice, which glov claude, codex and agy print before their session.
             """,
         aliases: ["update"])
 

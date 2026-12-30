@@ -278,17 +278,31 @@ func printJSON(v any) error {
 }
 
 // startNotice asks for the update notice in the background, when args may
-// print it; the channel gets the line, or "", within NoticeTimeout.
-func startNotice(args []string) <-chan string {
+// print it; the channel gets the line, or "", within NoticeTimeout. An
+// agent's session takes the console over for hours, so its notice is printed
+// here, from the last check, and this check is left to the next run.
+func startNotice(name string, args []string) <-chan string {
+	if name == "agent" {
+		args = append([]string{name}, args[1:]...) // glov claude is glov agent claude
+	}
 	self, _ := os.Executable()
 	if !upgrade.ShouldNotice(args, os.Getenv, isConsole(os.Stderr), version, self) {
 		return nil
 	}
+	state := upgrade.StatePath(service.Home())
+	if name == "agent" {
+		if line := upgrade.CachedNotice(version, state); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
 	ch := make(chan string, 1)
 	go func() {
 		client := upgrade.NewClient("glov/"+version, os.Getenv)
-		ch <- upgrade.CheckNotice(context.Background(), client, version, upgrade.StatePath(service.Home()), time.Now())
+		ch <- upgrade.CheckNotice(context.Background(), client, version, state, time.Now())
 	}()
+	if name == "agent" {
+		return nil
+	}
 	return ch
 }
 

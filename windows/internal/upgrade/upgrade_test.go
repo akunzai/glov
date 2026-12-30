@@ -268,7 +268,8 @@ func TestShouldNotice(t *testing.T) {
 		{[]string{"share", "agent", "vm", "s"}, false},
 		{[]string{"exec", "vm", "--", "ls"}, false},
 		{[]string{"mcp"}, false},
-		{[]string{"claude"}, false},
+		{[]string{"agent", "claude"}, true},
+		{[]string{"agent", "claude", "--help"}, false},
 		{[]string{"cp", "a", "vm:b"}, false},
 		{nil, false},
 	} {
@@ -318,6 +319,13 @@ func TestCheckNotice(t *testing.T) {
 	// Within a day: from the state, without asking.
 	if got := CheckNotice(t.Context(), f, "0.4.0", path, now.Add(time.Hour)); got == "" || f.calls != 1 {
 		t.Errorf("cached notice = %q after %d calls", got, f.calls)
+	}
+	// An agent's notice comes from the state alone, however old.
+	if got := CachedNotice("0.4.0", path); !strings.Contains(got, "glov v0.5.0") || f.calls != 1 {
+		t.Errorf("agent notice = %q after %d calls", got, f.calls)
+	}
+	if got := CachedNotice("0.5.0", path); got != "" {
+		t.Errorf("agent notice when current = %q", got)
 	}
 	if got := CheckNotice(t.Context(), f, "0.5.0", path, now.Add(time.Hour)); got != "" {
 		t.Errorf("notice when current = %q", got)

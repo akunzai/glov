@@ -38,9 +38,17 @@ if arguments.first == "view" {
         let layout = SelfUpgrade.classifyInstall(executablePath: exePath, version: version)
         let statePath = UpdateCheck.statePath(environment: env)
         let fetcher = SelfUpgrade.GitHubReleaseFetcher(userAgent: "glov/\(version)", environment: env)
-        return Task {
+        // An agent's session takes the terminal over for hours: tell the user before it, from the last check, and leave
+        // this one to the next run.
+        let isAgent = arguments.first == AgentCommand.configuration.commandName
+        if isAgent, let line = UpdateCheck.cachedNotice(currentVersion: version, layout: layout, statePath: statePath) {
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        let check = Task {
             await UpdateCheck.checkNotice(currentVersion: version, layout: layout, statePath: statePath, fetcher: fetcher)
         }
+        if isAgent { AgentCommand.updateCheck = check }
+        return isAgent ? nil : check
     }()
     Task {
         await Glov.main(arguments)  // exits the process itself on failure or --help

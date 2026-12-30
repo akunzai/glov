@@ -38,7 +38,8 @@ protocol or revision changed. --version installs
 that tag, --force the same version again, --dry-run
 shows the plan. Refused for a development build.
 Management commands also check once a day on a
-console and print a line when a release is newer;
+console and print a line when a release is newer, and
+glov claude, codex and agy before their session;
 GLOV_SKIP_UPDATE_CHECK=1 mutes it`},
 	}},
 	{path: "vm create", summary: "Create an isolated Linux VM, or a Windows 11 VM", forms: []helpForm{

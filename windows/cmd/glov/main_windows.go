@@ -52,7 +52,7 @@ func main() {
 	}
 	var notice <-chan string
 	if cmd.remote.host == "" && cmd.name != "relay" {
-		notice = startNotice(os.Args[1:])
+		notice = startNotice(cmd.name, os.Args[1:])
 	}
 	if err := run(cmd); err != nil {
 		if code, ok := errors.AsType[exitCode](err); ok {

@@ -52,6 +52,9 @@ struct AgentCommand: AsyncParsableCommand {
 
     static let readyTimeout: Double = 300
 
+    /// The update check main.swift started, which saves what the next run tells the user. Set once, before `run`.
+    nonisolated(unsafe) static var updateCheck: Task<String?, Never>?
+
     func run() async throws {
         let next: Next, back: FetchBack?
         do { (next, back) = try await prepare() } catch let e as ExitCode { throw e } catch {
@@ -64,6 +67,8 @@ struct AgentCommand: AsyncParsableCommand {
         case .exec(let p, let a): (path, argv) = (p, a)
         case .done: return
         }
+        // Replacing the process would end the check unsaved, run after run; it gives up after UpdateCheck.noticeTimeout.
+        if back == nil { _ = await Self.updateCheck?.value }
         guard let back else { try SSH.replaceProcess(with: argv, path: path) }
         // Git mode fetches the guest's commits once the session returns (the harness exited, or a detach), so glov waits.
         let code = try SSH.runChild(argv, path: path)
