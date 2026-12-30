@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -55,10 +57,9 @@ func legacyDataDir() string {
 	return filepath.Join(knownFolder(windows.FOLDERID_ProgramData, "ProgramData"), "glov")
 }
 
-// InstallBroker, run elevated, enables VirtualMachinePlatform if needed,
-// removes the legacy LocalSystem glovd, and installs or upgrades
-// glov-broker from srcDir and starts it. VMs keep running across an
-// upgrade.
+// InstallBroker, run elevated with VirtualMachinePlatform on, removes the
+// legacy LocalSystem glovd, and installs or upgrades glov-broker from srcDir
+// and starts it. VMs keep running across an upgrade.
 func InstallBroker(srcDir string, out io.Writer) error {
 	if !winsec.Elevated() {
 		return errors.New("glov host install-broker needs an elevated shell (Run as administrator), once")
@@ -137,6 +138,90 @@ func InstallBroker(srcDir string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "glov-broker installed in %s and running; now run glov host install from a non-elevated shell\n", BrokerInstallDir())
 	return nil
+}
+
+// InstallBrokerElevated has Windows ask for administrator approval (UAC) and
+// runs glov's host install-broker with it. It asks nothing while
+// VirtualMachinePlatform is off, and returns errPlatformOff.
+func InstallBrokerElevated(glov string) error {
+	// https://learn.microsoft.com/windows/win32/cimwin32prov/win32-optionalfeature
+	state, err := runPowerShell(`(Get-CimInstance Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'").InstallState`)
+	if err == nil && platformOff(state) {
+		return errPlatformOff
+	}
+	fmt.Fprintln(os.Stderr, "glov-broker, the Windows service that starts VMs, is missing or too old: Windows now asks for administrator approval to install it")
+	// Approval takes the user a while: until the elevated glov ends, nothing
+	// may replace what it runs and installs as LocalSystem.
+	for _, name := range []string{filepath.Base(glov), BrokerBinary} {
+		h, err := lockFile(filepath.Join(filepath.Dir(glov), name))
+		if err != nil {
+			return err
+		}
+		defer windows.CloseHandle(h)
+	}
+	// -Wait alone hides the exit code. The new console closes with its output,
+	// so on failure the caller names the command to run by hand.
+	_, err = runPowerShell(elevateScript(glov))
+	return elevatedError(err)
+}
+
+// platformOff reports whether a Win32_OptionalFeature InstallState says the
+// feature is not on. An unknown one is left to install-broker, which asks DISM.
+func platformOff(installState string) bool { return installState == "2" || installState == "3" }
+
+// elevatedError says what ended elevateScript.
+func elevatedError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, ok := errors.AsType[*exec.ExitError](err); ok {
+		switch uint32(e.ExitCode()) {
+		case notElevated:
+			return errors.New("Windows got no administrator approval")
+		case uint32(windows.STATUS_CONTROL_C_EXIT):
+			return errors.New("the elevated install was interrupted: its window was closed or got Ctrl+C")
+		}
+	}
+	return fmt.Errorf("the elevated install failed: %w", err)
+}
+
+// lockFile keeps path from being written, renamed or deleted until the
+// handle is closed; others can still read and run it.
+func lockFile(path string) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return 0, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return h, nil
+}
+
+// notElevated is elevateScript's exit code when Windows started nothing,
+// mostly because the user declined: Win32's ERROR_CANCELLED. PowerShell's own
+// message is in the display language and the console's code page.
+const notElevated = 1223
+
+func elevateScript(glov string) string {
+	return "try { $p = Start-Process -FilePath '" + strings.ReplaceAll(glov, "'", "''") +
+		"' -ArgumentList 'host','install-broker' -Verb RunAs -Wait -PassThru } catch { exit " + strconv.Itoa(notElevated) + " }; exit $p.ExitCode"
+}
+
+// runPowerShell runs script in Windows PowerShell and returns what it prints.
+func runPowerShell(script string) (string, error) {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command(filepath.Join(dir, `WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; "+script)
+	// Started from PowerShell 7, glov has its module path, whose modules
+	// Windows PowerShell cannot load; without one it uses its own.
+	// https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_psmodulepath
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(strings.ToUpper(v), "PSMODULEPATH=") })
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
 }
 
 const brokerDescription = "Starts and stops glov's VMs for each user's glovd (glov)."
@@ -263,8 +348,13 @@ func setPreShutdownTimeout(s *mgr.Service, d time.Duration) error {
 	return nil
 }
 
+// errPlatformOff leaves turning the feature on to the user: DISM fetches it
+// through Windows Update, and hung for 30 minutes on a PC with a cumulative
+// update pending, where the user saw only a glov that did not finish.
+var errPlatformOff = errors.New("the Windows feature Virtual Machine Platform is off: turn it on in Windows Features (run optionalfeatures), restart Windows, then run glov host install again")
+
 // checkPlatform makes sure the VirtualMachinePlatform feature, the only one
-// glov needs, is enabled, and enables it if not.
+// glov needs, is enabled.
 func checkPlatform(out io.Writer) error {
 	state, err := featureState()
 	if err != nil {
@@ -277,19 +367,7 @@ func checkPlatform(out io.Writer) error {
 		fmt.Fprintln(out, "VirtualMachinePlatform is enabled but needs a Windows restart before VMs can start")
 		return nil
 	}
-	fmt.Fprintln(out, "enabling the VirtualMachinePlatform feature...")
-	cmd := exec.Command("dism.exe", "/Online", "/Enable-Feature", "/FeatureName:VirtualMachinePlatform", "/All", "/NoRestart", "/English")
-	cmd.Stdout, cmd.Stderr = out, out
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3010 { // ERROR_SUCCESS_REBOOT_REQUIRED
-		err = nil
-	}
-	if err != nil {
-		return fmt.Errorf("enable VirtualMachinePlatform: %w", err)
-	}
-	fmt.Fprintln(out, "VirtualMachinePlatform enabled: restart Windows before starting VMs")
-	return nil
+	return errPlatformOff
 }
 
 // featureState reads VirtualMachinePlatform's state from DISM, in English

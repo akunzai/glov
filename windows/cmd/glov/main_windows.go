@@ -90,7 +90,11 @@ func run(cmd command) error {
 				return err
 			}
 		}
-		return service.Install(filepath.Dir(self), cache, os.Stdout)
+		var elevate func(string) error
+		if isConsole(os.Stdin) && isConsole(os.Stderr) {
+			elevate = service.InstallBrokerElevated
+		}
+		return service.Install(filepath.Dir(self), cache, elevate, os.Stdout)
 	case "service uninstall":
 		return service.Uninstall(os.Stdout)
 	case "service install-broker":

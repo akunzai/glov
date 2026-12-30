@@ -174,7 +174,9 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 	if o.json {
 		cmd.Stdout, cmd.Stderr = &captured, &captured
 	} else {
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		// With a console, glov host install asks Windows for the administrator
+		// approval glov-broker needs.
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	}
 	if err := cmd.Run(); err != nil {
 		keep = true
@@ -186,6 +188,9 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 	}
 
 	chk.Status = "upgraded"
+	// glov host install may have brought glov-broker up to date.
+	bs = checkBrokerUpdate(ctx, newBroker)
+	chk.BrokerUpdate, chk.BrokerUpdateReason = bs.Update, bs.Reason
 	// glov host install puts glov-broker.exe beside glov.exe in BinDir;
 	// an older release, without that, has it only in the unpacked folder.
 	brokerFrom := filepath.Join(service.BinDir(), "glov.exe")

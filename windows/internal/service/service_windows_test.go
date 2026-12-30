@@ -1,9 +1,16 @@
 package service
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/broker"
@@ -17,6 +24,85 @@ func TestParseFeatureState(t *testing.T) {
 	}
 	if _, err := parseFeatureState("Error: 87\r\n"); err == nil {
 		t.Fatal("parseFeatureState accepted output without a state")
+	}
+}
+
+// Only a missing or old glov-broker is worth asking for administrator
+// approval: installing one does not settle a pipe someone else owns.
+func TestNeedsBroker(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		h    broker.Hello
+		err  error
+		want bool
+	}{
+		{"missing", broker.Hello{}, fmt.Errorf("dial: %w", broker.ErrNotInstalled), true},
+		{"too old", broker.Hello{Protocol: broker.MinProtocol - 1}, nil, true},
+		{"current", broker.Hello{Protocol: broker.Protocol}, nil, false},
+		{"other failure", broker.Hello{}, errors.New("not owned by LocalSystem"), false},
+	} {
+		if got := needsBroker(tc.h, tc.err); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLockFileKeepsTheFileInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "glov.exe")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := lockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.WriteFile(path, []byte("b"), 0o600) == nil || os.Rename(path, path+".old") == nil {
+		t.Error("a locked file was replaced")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "a" {
+		t.Errorf("read %q, %v", b, err)
+	}
+	windows.CloseHandle(h)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Error(err)
+	}
+}
+
+// What InstallBrokerElevated asks, from a PowerShell 7 that left its module path.
+func TestRunPowerShellIgnoresPowerShell7Modules(t *testing.T) {
+	t.Setenv("PSModulePath", `C:\Program Files\PowerShell\7\Modules`)
+	if out, err := runPowerShell("(Get-CimInstance Win32_OperatingSystem).ProductType; $null = Get-Command Start-Process"); err != nil || out == "" {
+		t.Fatalf("%q, %v", out, err)
+	}
+}
+
+// A file that is not there fails before Windows asks for approval, as a
+// declined prompt does after.
+func TestElevateScriptTellsWhenNothingStarted(t *testing.T) {
+	_, err := runPowerShell(elevateScript(filepath.Join(t.TempDir(), "none.exe")))
+	if e, ok := errors.AsType[*exec.ExitError](err); !ok || e.ExitCode() != notElevated {
+		t.Fatalf("err = %v, want exit code %d", err, notElevated)
+	}
+}
+
+func TestElevatedErrorNamesAnInterruption(t *testing.T) {
+	_, err := runPowerShell("exit -1073741510") // STATUS_CONTROL_C_EXIT, as Start-Process reports it
+	if got := elevatedError(err); got == nil || !strings.Contains(got.Error(), "interrupted") {
+		t.Fatalf("elevatedError(%v) = %v", err, got)
+	}
+}
+
+func TestPlatformOff(t *testing.T) {
+	for state, want := range map[string]bool{"1": false, "2": true, "3": true, "4": false, "": false} {
+		if got := platformOff(state); got != want {
+			t.Errorf("InstallState %q: %v, want %v", state, got, want)
+		}
+	}
+}
+
+func TestElevateScriptQuotesThePath(t *testing.T) {
+	if got := elevateScript(`C:\Users\O'Neil\glov.exe`); !strings.Contains(got, `-FilePath 'C:\Users\O''Neil\glov.exe' `) {
+		t.Fatalf("elevateScript = %s", got)
 	}
 }
 
