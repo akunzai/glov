@@ -22,8 +22,8 @@ import (
 type State struct {
 	Dir   bool
 	Other bool
-	// Held, with Other: a file that could not be read this time, as while a
-	// program holds it without sharing it.
+	// Held, with Other: something that could not be read this time, as a
+	// file while a program holds it without sharing it.
 	Held  bool `json:"-"`
 	Hash  string
 	Mtime int64
@@ -231,15 +231,15 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 				continue
 			}
 		}
+		if heldAt(host, p) || heldAt(guest, p) {
+			if res.Retry == nil {
+				res.Retry = map[string]error{}
+			}
+			res.Retry[p] = ErrHeld
+			continue
+		}
 		h, g, b := host.at(p), guest.at(p), e.Base.at(p)
 		if h != nil && h.Other || g != nil && g.Other {
-			if h != nil && h.Held || g != nil && g.Held {
-				if res.Retry == nil {
-					res.Retry = map[string]error{}
-				}
-				res.Retry[p] = ErrHeld
-				continue
-			}
 			res.Skipped = append(res.Skipped, p)
 			continue
 		}
@@ -300,6 +300,17 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	return res, nil
 }
 
+// heldAt reports whether p or a directory above it could not be read: what
+// p holds is then unknown, not nothing.
+func heldAt(s Snapshot, p string) bool {
+	for ; p != "." && p != ""; p = path.Dir(p) {
+		if st := s.at(p); st != nil && st.Held {
+			return true
+		}
+	}
+	return false
+}
+
 // worktreeFiles are what git needs of a worktree and deletes only with it.
 var worktreeFiles = []string{"gitdir", "commondir", "HEAD", "index", "logs/HEAD"}
 
@@ -334,6 +345,9 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 	}
 	if !gone && !slices.Contains(worktreeFiles, file) {
 		return false, nil
+	}
+	if heldAt(host, dir+"/gitdir") {
+		return true, nil // unknown whose: a deletion can wait
 	}
 	if st := host.at(dir + "/gitdir"); st == nil || st.Dir || st.Other {
 		return false, nil

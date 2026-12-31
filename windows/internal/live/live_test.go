@@ -515,3 +515,30 @@ func TestAHeldFileIsTriedAgainNotSkipped(t *testing.T) {
 		t.Errorf("once let go: %+v, guest %v", r, p.guest.files)
 	}
 }
+
+// Taken for deleted, a held file in step would be deleted in the guest too.
+func TestAHeldPathInStepIsNotDeletedOnTheOtherSide(t *testing.T) {
+	p := newPair(t)
+	p.host.files["a"], p.host.dirs["d"], p.host.files["d/b"] = "1", true, "2"
+	p.round(true)
+	p.inStep()
+	delete(p.host.files, "a")
+	delete(p.host.dirs, "d")
+	delete(p.host.files, "d/b")
+	p.host.held["a"], p.host.held["d"] = true, true
+	for _, full := range []bool{true, false} {
+		r := p.round(full, "a", "d")
+		for _, q := range []string{"a", "d", "d/b"} {
+			if !errors.Is(r.Retry[q], ErrHeld) {
+				t.Errorf("full %v: %s: %v", full, q, r.Retry[q])
+			}
+		}
+		if p.guest.files["a"] != "1" || p.guest.files["d/b"] != "2" || !p.guest.dirs["d"] {
+			t.Fatalf("full %v: the guest lost it: %v %v", full, p.guest.files, p.guest.dirs)
+		}
+	}
+	p.host.held = map[string]bool{}
+	p.host.files["a"], p.host.dirs["d"], p.host.files["d/b"] = "new", true, "2"
+	p.round(false, "a", "d", "d/b")
+	p.inStep()
+}

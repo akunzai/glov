@@ -31,12 +31,18 @@ func TestAFileHeldWithoutSharingIsSeenAsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := h.List("")
+	look := func(want string, ok func(State) bool) {
+		t.Helper()
+		listed, err := h.List("")
+		if err != nil || !ok(listed["a.db"]) {
+			t.Errorf("%s: listed %+v, %v", want, listed["a.db"], err)
+		}
+		looked, err := h.Stat([]string{"a.db", "gone"})
+		if _, gone := looked["gone"]; err != nil || !ok(looked["a.db"]) || gone {
+			t.Errorf("%s: looked up %+v, %v", want, looked, err)
+		}
+	}
+	look("held", func(s State) bool { return s.Held })
 	windows.CloseHandle(held)
-	if err != nil || !snap["a.db"].Held {
-		t.Errorf("held: %+v, %v", snap["a.db"], err)
-	}
-	if snap, err = h.List(""); err != nil || snap["a.db"].Held || snap["a.db"].Hash == "" {
-		t.Errorf("let go: %+v, %v", snap["a.db"], err)
-	}
+	look("let go", func(s State) bool { return !s.Held && s.Hash != "" })
 }
