@@ -66,7 +66,7 @@ func TestSnapshots(t *testing.T) {
 	if l := list(); len(l.Snapshots) != 0 || l.Describe() != "no snapshots" {
 		t.Errorf("new VM's snapshots = %+v", l)
 	}
-	for _, bad := range []string{"", ".hidden", "a/b", "a b", strings.Repeat("x", 65)} {
+	for _, bad := range []string{"", ".hidden", "a/b", "a b", "a.", strings.Repeat("x", 65)} {
 		if err := call(api.MethodSnapshotCreate, api.SnapshotParams{VM: "dev", Name: bad}, nil); !isInvalid(err) {
 			t.Errorf("create %q err = %v", bad, err)
 		}

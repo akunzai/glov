@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -219,17 +220,25 @@ func keys(m map[string]string) (ks []string) {
 	return ks
 }
 
-// Windows names the folder of snapshot "a." "a".
+// Windows names the folder of snapshot "a." "a". An older glov made such
+// snapshots.
 func TestASnapshotWhoseNameEndsInADot(t *testing.T) {
 	v := newDiskVM(t, false)
-	v.must("create", "a.")
-	v.must("create", "b")
+	v.refuses("create", "a.", "ends in a dot")
+	v.must("create", "a")
 	if runtime.GOOS != "windows" {
-		dir := filepath.Join(v.dir, SnapshotsDir)
-		if err := errors.Join(os.Rename(filepath.Join(dir, "a."), filepath.Join(dir, "a")), os.Symlink("a", filepath.Join(dir, "a."))); err != nil {
+		if err := os.Symlink("a", filepath.Join(v.dir, SnapshotsDir, "a.")); err != nil {
 			t.Fatal(err)
 		}
 	}
+	r := v.record()
+	r.Snapshots[0].Name, r.Head = "a.", "a."
+	f, err := readDisk(v.disk())
+	f.Parent = v.snap("a.")
+	if err := errors.Join(err, writeDisk(v.disk(), f), v.d.Store.Save(r)); err != nil {
+		t.Fatal(err)
+	}
+	v.must("create", "b")
 	v.write("work")
 	v.stopAt(1, errCrash)
 	if died, err := v.crash("create", "c"); !died {
@@ -248,6 +257,56 @@ func TestASnapshotWhoseNameEndsInADot(t *testing.T) {
 	v.must("start", "")
 	if _, err := os.Stat(v.snap("a.")); err != nil {
 		t.Error(err)
+	}
+	v.must("revert", "a.")
+	v.write("kept")
+	v.must("delete", "a.")
+	v.wants("kept")
+}
+
+// The disk of a snapshot that an older glov deleted from vm.json but not from
+// the drive is not taken for the VM's, which a failed revert of that glov
+// removed.
+func TestADeletedSnapshotDoesNotBecomeTheDisk(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		v := newDiskVM(t, stored)
+		v.must("create", "a")
+		v.write("deleted")
+		v.must("create", "s")
+		v.must("revert", "s")
+		orphan, err := os.ReadFile(v.snap("s"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.must("revert", "a")
+		v.must("delete", "s")
+		v.must("create", "b") // so that s builds on another than the current one
+		v.write("live")
+		if err := errors.Join(os.MkdirAll(filepath.Dir(v.snap("s")), 0o700), os.WriteFile(v.snap("s"), orphan, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Beside a disk that create moved, it is told by its parent.
+		v.stopAt(2, errCrash)
+		if died, err := v.crash("create", "c"); !died {
+			t.Fatal(err)
+		}
+		v.hit = nil
+		v.must("start", "")
+		v.wants("live")
+
+		if err := os.Remove(v.disk()); err != nil {
+			t.Fatal(err)
+		}
+		was := v.tree()
+		v.run("start", "")
+		if now := v.tree(); !maps.Equal(now, was) {
+			t.Errorf("the files were %v, are %v", was, now)
+		}
+		v.must("revert", "b")
+		if _, err := os.Stat(v.snap("s")); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

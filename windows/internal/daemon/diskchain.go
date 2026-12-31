@@ -432,14 +432,22 @@ func (c diskChain) successor(f found) (string, error) {
 			moved = append(moved, c.snapshot(name))
 		}
 	}
-	// An older glov may have left one more, which the others build on.
-	all := append(slices.Clone(moved), c.path(TemplateFile))
+	// An older glov may have left more: the disk of a snapshot it deleted,
+	// which builds on another disk than the VM's did, or one that the VM's
+	// disk builds on.
+	unlisted, listed := slices.Clone(moved), []string{c.path(TemplateFile)}
 	for _, s := range c.r.Snapshots {
-		all = append(all, c.snapshot(s.Name))
+		listed = append(listed, c.snapshot(s.Name))
 	}
-	moved = slices.DeleteFunc(moved, func(parent string) bool {
-		return slices.ContainsFunc(all, func(disk string) bool { return disk != parent && c.builds(disk, parent) })
+	moved = slices.DeleteFunc(moved, func(disk string) bool {
+		onAnother := func(o string) bool { return o != disk && c.builds(disk, o) }
+		belowAnother := func(o string) bool { return o != disk && c.builds(o, disk) }
+		return !c.builds(disk, c.below(c.r.Head)) && !slices.ContainsFunc(unlisted, onAnother) ||
+			slices.ContainsFunc(slices.Concat(unlisted, listed), belowAnother)
 	})
+	if len(unlisted) > 0 && len(moved) == 0 {
+		slog.Warn("the VM has no disk, and disks that vm.json does not list are not taken for it", "vm", c.r.Name, "disks", unlisted)
+	}
 	switch len(moved) {
 	case 0:
 		return "", nil

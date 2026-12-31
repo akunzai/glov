@@ -14,12 +14,18 @@ import (
 )
 
 // snapshotName is macOS glov's rule: 1 to 64 characters from A-Z a-z 0-9
-// . _ -, not starting with a dot.
+// . _ -, not starting with a dot. A new snapshot's name does not end in one
+// either: Windows leaves it out of the folder's name, or, by the volume path
+// of --storage, does not find the disk in it.
 var snapshotName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
 
+// validSnapshotName is for a new snapshot.
 func validSnapshotName(name string) error {
 	if !snapshotName.MatchString(name) {
 		return proto.Errorf(proto.CodeInvalidParams, "invalid snapshot name %q: use 1 to 64 characters from A-Z a-z 0-9 . _ -, not starting with .", name)
+	}
+	if strings.HasSuffix(name, ".") {
+		return proto.Errorf(proto.CodeInvalidParams, "invalid snapshot name %q: it ends in a dot, which Windows leaves out of folder names", name)
 	}
 	return nil
 }
