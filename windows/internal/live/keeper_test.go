@@ -34,8 +34,9 @@ type fakeGlovd struct {
 	guest   string // the Guest Service's state
 	conns   []*proto.Conn
 	holder  *proto.Conn // of the live share
+	next    *proto.Conn // takes it once the holder's connection ends
 	release time.Duration
-	begins  int
+	begins  int // how often the share was asked for
 	inStep  int
 	watches int
 	// on, if set, runs before method is answered; an error is the answer.
@@ -127,6 +128,12 @@ func (g *fakeGlovd) serve(conn *proto.Conn) {
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.deleted {
+			return api.ShareSyncBegun{}, proto.Errorf(proto.CodeNotFound, "no VM named dev")
+		}
+		if len(g.shares) == 0 {
+			return api.ShareSyncBegun{}, proto.Errorf(proto.CodeNotFound, "no share named sessions")
+		}
 		if g.state != "running" {
 			return api.ShareSyncBegun{}, errors.New("VM dev is not running: glov vm start dev")
 		}
@@ -190,7 +197,7 @@ func (g *fakeGlovd) serve(conn *proto.Conn) {
 	time.Sleep(release)
 	g.set(func() {
 		if g.holder == conn {
-			g.holder = nil
+			g.holder = g.next
 		}
 	})
 }
@@ -547,5 +554,59 @@ func TestKeeperEndsForTheRightReasonAtEveryStep(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+func TestKeeperWaitsForGlovdToLetGoOfItsLastHold(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeGlovd)
+	}{
+		{"after a reset", func(g *fakeGlovd) { g.set(func() { g.disk++ }) }},
+		{"after a lost connection", func(g *fakeGlovd) { g.restart(false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGlovd()
+				g.release = 10 * time.Second // sync.unwatch and sync.cancel, 5 s each
+				r := keep(t, g)
+				r.after(10 * time.Second)
+				tc.change(g)
+				r.after(20 * time.Second)
+				r.want(2)
+				r.stop()
+				time.Sleep(g.release)
+			})
+		})
+	}
+}
+
+func TestKeeperEndsWhileItsLastHoldIsNotReleased(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeGlovd)
+		within time.Duration
+		want   string
+	}{
+		{"another agent took the share", func(*fakeGlovd) {}, releaseTimeout + 2*retryAfter, "already kept in step by another glov share agent"},
+		{"VM stopped", func(g *fakeGlovd) { g.state = "stopped" }, retryAfter, "VM dev is not running"},
+		{"VM deleted", func(g *fakeGlovd) { g.deleted = true }, retryAfter, "no VM named dev"},
+		{"share removed", func(g *fakeGlovd) { g.shares = nil }, retryAfter, "no share named sessions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := keep(t, newGlovd())
+				r.after(10 * time.Second)
+				r.g.set(func() { r.g.disk++; r.g.next = &proto.Conn{} })
+				r.after(2*retryAfter + time.Second)
+				r.want(1)
+				if r.g.begins < 2 {
+					t.Fatalf("asked for the share %d times", r.g.begins)
+				}
+				r.g.set(func() { tc.change(r.g) })
+				r.after(tc.within)
+				r.wantEnd(tc.want)
+			})
+		})
 	}
 }

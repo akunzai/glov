@@ -35,6 +35,10 @@ const (
 	// reconnect is how long an agent whose glovd went away (restarted by
 	// glov host install, say) keeps trying to take its share again.
 	reconnect = 2 * time.Minute
+	// releaseTimeout is how long glovd may still hold the share for this
+	// agent's last connection: it first tells the guest to stop, in two
+	// calls of up to 5 s each.
+	releaseTimeout = 30 * time.Second
 	// guestReadyTimeout is how long, in seconds, a new VM's Guest Service
 	// may take to answer.
 	guestReadyTimeout = 900
@@ -81,6 +85,9 @@ const (
 	// reset: glov vm reset gave the VM another disk, so the share is taken
 	// again, against an empty base (Load).
 	reset
+	// refused: glovd did not give the share, of a VM that runs. Right after
+	// this agent held it, glovd may only not have let go yet.
+	refused
 )
 
 // end is how a session ended.
@@ -100,38 +107,46 @@ func call(ctx context.Context, c *rpc.Client, method string, params, result any)
 	return err
 }
 
-// look asks glovd how the VM of the share begun is. ended is set once the
-// agent has nothing left to keep in step on this connection: the VM stopped,
-// was deleted or was reset, or the share was removed (or added again with
-// another folder or mode). err is glovd not answering, which says neither.
-func look(ctx context.Context, c *rpc.Client, begun api.ShareSyncBegun) (info api.VMInfo, ended *end, err error) {
-	vm, sh := begun.VM, begun.Share
-	over := func(format string, args ...any) *end { return &end{gone, fmt.Errorf(format, args...)} }
-	// c.Call, not call: a VM no longer there is a *proto.Error, which call
-	// turns into its bare message. A VM stopped and deleted between two
-	// polls is only ever seen as not found.
-	notFound := func(err error) bool {
-		pe, ok := errors.AsType[*proto.Error](err)
-		return ok && pe.Code == proto.CodeNotFound
-	}
+// notFound reports that glovd knows no such VM or share.
+func notFound(err error) bool {
+	pe, ok := errors.AsType[*proto.Error](err)
+	return ok && pe.Code == proto.CodeNotFound
+}
+
+// lookVM asks glovd how vm is. ended is set once it stopped or was deleted;
+// err is glovd not answering, which says neither.
+func lookVM(ctx context.Context, c *rpc.Client, vm string) (info api.VMInfo, ended *end, err error) {
+	// c.Call, not call, which would drop the error's code. A VM stopped and
+	// deleted between two polls is only ever seen as not found.
 	if err := c.Call(ctx, api.MethodVMStatus, api.VMParams{VM: vm}, &info); notFound(err) {
-		return info, over("VM %s deleted", vm), nil
+		return info, &end{gone, fmt.Errorf("VM %s deleted", vm)}, nil
 	} else if err != nil {
 		return info, nil, err
 	}
 	if info.State == "stopped" || info.State == api.StateStorageUnavailable {
-		return info, over("VM %s stopped", vm), nil
+		return info, &end{gone, fmt.Errorf("VM %s stopped", vm)}, nil
+	}
+	return info, nil, nil
+}
+
+// look is lookVM for the share begun: ended is set too once the VM was reset
+// or the share was removed (or added again with another folder or mode).
+func look(ctx context.Context, c *rpc.Client, begun api.ShareSyncBegun) (info api.VMInfo, ended *end, err error) {
+	vm, sh := begun.VM, begun.Share
+	info, ended, err = lookVM(ctx, c, vm)
+	if ended != nil || err != nil {
+		return info, ended, err
 	}
 	var shares []api.ShareInfo
 	if err := c.Call(ctx, api.MethodShareList, api.VMParams{VM: vm}, &shares); notFound(err) {
-		return info, over("VM %s deleted", vm), nil
+		return info, &end{gone, fmt.Errorf("VM %s deleted", vm)}, nil
 	} else if err != nil {
 		return info, nil, err
 	}
 	if !slices.ContainsFunc(shares, func(s api.ShareInfo) bool {
 		return s.Name == sh.Name && s.HostPath == sh.HostPath && s.Mode == sh.Mode
 	}) {
-		return info, over("share %s of VM %s removed", sh.Name, vm), nil
+		return info, &end{gone, fmt.Errorf("share %s of VM %s removed", sh.Name, vm)}, nil
 	}
 	if info.Disk != begun.Disk {
 		return info, &end{reset, errors.New("VM reset")}, nil
@@ -143,11 +158,12 @@ func look(ctx context.Context, c *rpc.Client, begun api.ShareSyncBegun) (info ap
 // removed, another agent holds it, or glovd stays away past reconnect. It
 // returns why, nil when ctx ended.
 func (k *Keeper) Run(ctx context.Context) error {
-	var lostAt time.Time
+	held := false                   // the share, in an earlier session
+	var lostAt, refusedAt time.Time // since when, in a row
 	for {
 		began, e := k.session(ctx)
 		if began {
-			lostAt = time.Time{}
+			held, lostAt, refusedAt = true, time.Time{}, time.Time{}
 		}
 		switch e.reason {
 		case failed, gone:
@@ -155,10 +171,21 @@ func (k *Keeper) Run(ctx context.Context) error {
 		case interrupted:
 			return nil
 		case reset:
-			// Wait too: glovd lets the share go only once it sees this
-			// connection close.
 			k.Log.Info("VM reset: taking the share again")
+		case refused:
+			if !held {
+				return e.err // another agent keeps it, say
+			}
+			lostAt = time.Time{}
+			if refusedAt.IsZero() {
+				refusedAt = time.Now()
+				k.Log.Info("glovd did not give the share again yet", "err", e.err)
+			}
+			if time.Since(refusedAt) > releaseTimeout {
+				return e.err
+			}
 		case lost:
+			refusedAt = time.Time{}
 			if lostAt.IsZero() {
 				lostAt = time.Now()
 				k.Log.Info("glovd went away; taking the share again once it is back", "err", e.err)
@@ -225,7 +252,16 @@ func (k *Keeper) session(ctx context.Context) (began bool, _ *end) {
 		cancel(&end{lost, c.Err()})
 	}()
 	var begun api.ShareSyncBegun
-	if err := call(ctx, c, api.MethodShareLiveBegin, api.ShareParams{VM: k.VM, Name: name}, &begun); err != nil {
+	if err := c.Call(ctx, api.MethodShareLiveBegin, api.ShareParams{VM: k.VM, Name: name}, &begun); err != nil {
+		if pe, ok := errors.AsType[*proto.Error](err); ok {
+			// glovd has no code for a share that is held, so what is not
+			// known to be over counts as refused.
+			why := refused
+			if _, e, _ := lookVM(ctx, c, k.VM); e != nil || notFound(err) {
+				why = gone
+			}
+			err = &end{why, errors.New(pe.Message)}
+		}
 		return false, ended(ctx, err)
 	}
 	go func() {
