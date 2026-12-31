@@ -261,7 +261,11 @@ public struct InstallLock: Sendable {
         }
     }
 
-    public func release() { close(fd) }
+    /// Unlocks first: a process that is just starting holds a copy of the descriptor until its exec, which would keep the lock.
+    public func release() {
+        flock(fd, LOCK_UN)
+        close(fd)
+    }
 }
 
 /// What an install replaces, kept in `bin/.previous` until a new glovd answers. A directory of that name is complete: it is
