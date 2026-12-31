@@ -206,23 +206,32 @@ func rewriteJSON(body []byte, swap func(depth int, member, value string) (string
 	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), true
 }
 
-// maskTokens is body with each occurrence of a value of sent replaced by
-// its placeholder, longest values first.
-func maskTokens(sent map[string]string, body []byte) []byte {
-	names := slices.Collect(maps.Keys(sent))
-	slices.SortStableFunc(names, func(a, b string) int {
-		if d := len(sent[b]) - len(sent[a]); d != 0 {
-			return d
+// maskTokens is text with each value replaced by its secret's placeholder,
+// also where it is escaped as in JSON or a form. The longest match wins, and
+// placeholders stay as they are.
+func maskTokens(values []tokenValue, text []byte) []byte {
+	var pairs [][2]string
+	for _, v := range values {
+		if v.Value == "" {
+			continue
 		}
-		return strings.Compare(a, b)
-	})
-	for _, n := range names {
-		if v := sent[n]; v != "" {
-			body = bytes.ReplaceAll(body, []byte(v), []byte(Placeholder+n))
+		p := Placeholder + v.Name
+		pairs = append(pairs, [2]string{p, p})
+		for _, s := range []string{v.Value, strings.ReplaceAll(v.Value, "/", `\/`), formEncode(v.Value), url.QueryEscape(v.Value)} {
+			pairs = append(pairs, [2]string{s, p})
 		}
 	}
-	return body
+	slices.SortStableFunc(pairs, func(a, b [2]string) int { return len(b[0]) - len(a[0]) })
+	var args []string
+	for _, p := range pairs {
+		args = append(args, p[0], p[1])
+	}
+	return []byte(strings.NewReplacer(args...).Replace(string(text)))
 }
+
+// tokenValue is a value that must not reach the guest, and the secret whose
+// placeholder stands for it.
+type tokenValue struct{ Name, Value string }
 
 // keptToken is one token of an answer (its field and value) and the secret
 // that keeps it.
@@ -230,6 +239,36 @@ type keptToken struct {
 	Field  string
 	Secret KeptSecret
 	Value  string
+}
+
+// answerTokens is what the guest gets of a token endpoint's answer, and the
+// tokens to keep. No value of sent, which an answer may echo, and no kept
+// token reaches the guest, in the head or the body. The tokens are read
+// before that is masked: a refresh token that the endpoint does not replace
+// comes back as it was sent. False when a successful answer that should hold
+// tokens is not a JSON object.
+func answerTokens(r tokenResponse, answer map[string]KeptSecret, sent map[string]string) (tokenResponse, []keptToken, bool) {
+	var kept []keptToken
+	if r.Status >= 200 && r.Status <= 299 && len(answer) > 0 {
+		var ok bool
+		if r.Body, kept, ok = keepTokens(r.Body, answer); !ok {
+			return tokenResponse{}, nil, false
+		}
+	}
+	var values []tokenValue
+	for _, n := range slices.Sorted(maps.Keys(sent)) {
+		values = append(values, tokenValue{n, sent[n]})
+	}
+	for _, k := range kept {
+		values = append(values, tokenValue{k.Secret.Name, k.Value})
+	}
+	r.Body = maskTokens(values, r.Body)
+	r.StatusLine = string(maskTokens(values, []byte(r.StatusLine)))
+	r.Headers = slices.Clone(r.Headers)
+	for i, h := range r.Headers {
+		r.Headers[i].Value = string(maskTokens(values, []byte(h.Value)))
+	}
+	return r, kept, true
 }
 
 // keepTokens is the tokens of a JSON answer that answer keeps, and the
@@ -242,7 +281,8 @@ func keepTokens(body []byte, answer map[string]KeptSecret) ([]byte, []keptToken,
 	var kept []keptToken
 	out, ok := rewriteJSON(body, func(depth int, member, value string) (string, bool) {
 		s, keep := answer[member]
-		if depth != 1 || !keep || value == "" {
+		// A placeholder is no token: the endpoint echoed what it was sent.
+		if depth != 1 || !keep || value == "" || strings.HasPrefix(value, Placeholder) {
 			return "", false
 		}
 		kept = append(kept, keptToken{member, s, value})
@@ -280,7 +320,8 @@ func (r tokenResponse) framed() []byte {
 
 // parseTokenResponse reads data as one response; false when it is not
 // complete: no head, a short body, a broken chunk, or an encoding other
-// than identity.
+// than identity. Interim responses (RFC 9110, section 15.2) before it are
+// left out.
 func parseTokenResponse(data []byte) (tokenResponse, bool) {
 	head, rest, ok := bytes.Cut(data, []byte("\r\n\r\n"))
 	if !ok || !utf8.Valid(head) {
@@ -294,6 +335,12 @@ func parseTokenResponse(data []byte) (tokenResponse, bool) {
 	status, err := strconv.Atoi(parts[1])
 	if err != nil {
 		return tokenResponse{}, false
+	}
+	switch {
+	case status == 101: // what follows is not HTTP
+		return tokenResponse{}, false
+	case status >= 100 && status <= 199:
+		return parseTokenResponse(rest)
 	}
 	r := tokenResponse{Status: status, StatusLine: lines[0]}
 	for _, l := range lines[1:] {
@@ -325,7 +372,7 @@ func parseTokenResponse(data []byte) (tokenResponse, bool) {
 			}
 			sizeText, _, _ := strings.Cut(string(line), ";")
 			size, err := strconv.ParseInt(strings.TrimSpace(sizeText), 16, 64)
-			if err != nil || size < 0 {
+			if err != nil || size < 0 || size > maxTokenAnswer {
 				return tokenResponse{}, false
 			}
 			if size == 0 {
@@ -339,11 +386,11 @@ func parseTokenResponse(data []byte) (tokenResponse, bool) {
 		}
 	case hasLength:
 		n, err := strconv.Atoi(cl)
-		if err != nil || n < 0 {
+		if err != nil {
 			r.Body = rest
 			break
 		}
-		if len(rest) < n {
+		if n < 0 || len(rest) < n {
 			return tokenResponse{}, false
 		}
 		r.Body = rest[:n]

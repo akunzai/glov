@@ -43,6 +43,55 @@ import Testing
         #expect(TokenExchange.parse(Data("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nx".utf8)) == nil)
     }
 
+    @Test(arguments: [
+        "Content-Length: -1\r\n\r\nx", "Transfer-Encoding: chunked\r\n\r\n-5\r\nabcde\r\n0\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\nabcde\r\n0\r\n\r\n",
+    ]) func anImpossibleLengthIsNoAnswer(_ rest: String) {
+        #expect(TokenExchange.parse(Data("HTTP/1.1 200 OK\r\n\(rest)".utf8)) == nil)
+    }
+
+    /// RFC 6749, section 6: the server may leave the refresh token as it is, and may then send it again.
+    @Test func aRefreshTokenThatStaysTheSameIsKeptNotItsPlaceholder() throws {
+        let refresh = TokenExchange.Endpoint.Kept(name: "box.codex.refresh", hosts: ["auth.openai.com"])
+        let answer = { (status: Int, body: String) in
+            TokenExchange.answer(
+                .init(status: status, statusLine: "", headers: [], body: Data(body.utf8)), keeping: ["refresh_token": refresh],
+                sent: ["box.codex.refresh": "R1REAL"]
+            ).map { (body: $0.response.body, kept: $0.kept) }
+        }
+        let (body, kept) = try #require(answer(200, #"{"refresh_token":"R1REAL","echo":"R1REAL"}"#))
+        #expect(kept.map(\.0) == [refresh] && kept.map(\.1) == ["R1REAL"])
+        let object = try JSONSerialization.jsonObject(with: body) as? [String: String]
+        #expect(object == ["refresh_token": "glov-secret:box.codex.refresh", "echo": "glov-secret:box.codex.refresh"])
+        let refused = try #require(answer(400, "bad R1REAL"))
+        #expect(refused.kept.isEmpty && String(decoding: refused.body, as: UTF8.self) == "bad glov-secret:box.codex.refresh")
+        #expect(answer(200, "R1REAL") == nil)
+        #expect(answer(200, #"{"refresh_token":"glov-secret:box.codex.refresh"}"#)?.kept.isEmpty == true, "a placeholder is no token")
+    }
+
+    /// Neither the interim response before the answer, nor the head, nor another spelling may carry a token past the Mac.
+    @Test(arguments: [
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nX-Token: A1/REAL\r\n\r\n"
+            + #"{"access_token":"A1/REAL","token":"A1/REAL","again":"A1\/REAL"}"#,
+        "HTTP/1.1 400 R1/REAL\r\nWWW-Authenticate: Bearer error=\"R1/REAL\"\r\n\r\n" + #"{"e":"R1\/REAL","form":"R1%2FREAL"}"#,
+    ]) func noTokenReachesTheGuestAroundTheAnswersFields(_ raw: String) throws {
+        let access = TokenExchange.Endpoint.Kept(name: "box.codex.access", hosts: ["chatgpt.com"])
+        let response = try #require(TokenExchange.parse(Data(raw.utf8)))
+        let (guest, kept) = try #require(TokenExchange.answer(response, keeping: ["access_token": access], sent: ["box.codex.refresh": "R1/REAL"]))
+        let text = String(decoding: guest.framed, as: UTF8.self)
+        #expect(!text.contains("REAL") && text.hasPrefix("HTTP/1.1 \(response.status)"), "\(text)")
+        #expect(kept.map(\.1) == (response.status == 200 ? ["A1/REAL"] : []))
+    }
+
+    @Test func anotherProtocolIsNoAnswer() {
+        #expect(TokenExchange.parse(Data("HTTP/1.1 101 Switching Protocols\r\n\r\nx".utf8)) == nil)
+    }
+
+    @Test func aValueThatItsPlaceholderHoldsIsMaskedOnce() {
+        #expect(String(decoding: TokenExchange.masking([("box.codex", "codex")], in: Data("a codex glov-secret:box.codex".utf8)), as: UTF8.self)
+            == "a glov-secret:box.codex glov-secret:box.codex")
+    }
+
     @Test func theAnswerKeepsDeclaredTokensAndGivesPlaceholders() throws {
         let kept = TokenExchange.keep(Data(#"{"access_token":"A","id_token":"I","expires_in":3600}"#.utf8), answer: [
             "access_token": .init(name: "box.codex.access", hosts: ["chatgpt.com"]),
@@ -94,7 +143,7 @@ import Testing
                 store.values.withLock { $0[name] = (hosts, value) }
             })
         func post(_ body: String, type: String) -> String {
-            "POST /oauth/token HTTP/1.1\r\nHost: auth.openai.com\r\nContent-Type: \(type)\r\nAccept-Encoding: gzip\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            "POST /oauth/token HTTP/1.1\r\nHost: auth.openai.com\r\nContent-Type: \(type)\r\nAccept-Encoding: gzip\r\nExpect: 100-continue\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
         }
 
         // Sign-in: no secret exists yet, the code goes up as it is, and the tokens of the answer stay here.

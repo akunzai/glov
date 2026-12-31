@@ -349,8 +349,8 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
             return refuse(context, .init(status: 413, message: "token request body over \(TokenExchange.maxBody) bytes", reason: "token request too large"))
         }
         var plan = plan
-        // The body changes length, and the answer is read whole, so it must come unencoded.
-        plan.headers.removeAll { ["content-length", "accept-encoding"].contains($0.name.lowercased()) }
+        // The body changes length and goes up at once, and the answer is read whole, so it must come unencoded.
+        plan.headers.removeAll { ["content-length", "accept-encoding", "expect"].contains($0.name.lowercased()) }
         self.plan = plan
         exchange = Exchange(endpoint: endpoint, length: length, format: TokenExchange.format(header("content-type")))
         phase = .body
@@ -551,17 +551,13 @@ final class TokenAnswerHandler: ChannelInboundHandler {
     func channelInactive(context: ChannelHandlerContext) {
         guard !finished else { return }
         finished = true
-        guard !over, var response = TokenExchange.parse(answer) else {
+        guard !over, let response = TokenExchange.parse(answer) else {
             return reply(status: 502, reason: over ? "token answer too large" : "token answer unreadable", message: "the token endpoint's answer could not be read")
         }
-        // An error that echoes the request would hand the guest what the proxy put in it.
-        response.body = TokenExchange.masking(sent, in: response.body)
-        guard (200..<300).contains(response.status), !endpoint.answer.isEmpty else { return send(response.framed) }
-        guard let (body, kept) = TokenExchange.keep(response.body, answer: endpoint.answer) else {
+        guard let (rewritten, kept) = TokenExchange.answer(response, keeping: endpoint.answer, sent: sent) else {
             return reply(status: 502, reason: "token answer not JSON", message: "the token endpoint's answer is not a JSON object")
         }
-        var rewritten = response
-        rewritten.body = body
+        guard !kept.isEmpty else { return send(rewritten.framed) }
         let store = setup.proxy.storeSecret
         let names = kept.map(\.0.name)
         setup.state.record.withLock { r in for name in names where !r.secrets.contains(name) { r.secrets.append(name) } }
