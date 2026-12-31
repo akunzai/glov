@@ -58,6 +58,8 @@ func TestARemoteNamesOneRepository(t *testing.T) {
 		"https://github.com/o/*":            "",
 		"../r":                              "",
 		"glov-px:/mnt/c/src/r":              "",
+		"git@glov.example.com:o/r.git":      "glov.example.com/o/r",
+		"git@glov-git.example.com:o/r.git":  "glov-git.example.com/o/r",
 	} {
 		p, ok := RepoOf(url)
 		if got := p.Host + "/" + p.Path; (want == "") == ok || (ok && got != want) {

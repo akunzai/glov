@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -585,5 +586,32 @@ func TestAnInstallsHostsLeaveTheRemotesPending(t *testing.T) {
 		if f.asked != 1 || !slices.Equal(f.record().Egress.Repos, []string{"github.com/o/app"}) {
 			t.Errorf("%s: the next run asked %d times, repos %q", name, f.asked, f.record().Egress.Repos)
 		}
+	}
+}
+
+// The first run adds glov's own remote after the question, so a later run
+// finds it in the project's config.
+func TestGlovsOwnRemoteIsNotOffered(t *testing.T) {
+	origin := "[remote \"origin\"]\n\turl = https://github.com/o/app.git\n"
+	own := fmt.Sprintf("[remote %q]\n\turl = %s:/mnt/c/src/app\n", project.Remote("app"), project.Host("app"))
+	for _, c := range []struct {
+		config string
+		repos  []string
+	}{{origin + own, []string{"github.com/o/app"}}, {own, nil}} {
+		f := newSetupFixture(t)
+		if err := f.create(runOptions{unanswered: true}); err != nil {
+			t.Fatal(err)
+		}
+		f.wantPending("remotes")
+		if err := os.WriteFile(filepath.Join(f.root, ".git", "config"), []byte(c.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.again(runOptions{answer: "y"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.record().Egress.Repos; f.asked != len(c.repos) || !slices.Equal(got, c.repos) || strings.Contains(f.said.String(), "glov-app") {
+			t.Errorf("asked %d times, repos %q, said %q", f.asked, got, f.said.String())
+		}
+		f.wantPending()
 	}
 }

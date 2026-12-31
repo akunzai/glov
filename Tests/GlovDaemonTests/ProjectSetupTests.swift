@@ -273,6 +273,20 @@ private typealias Method = GlovDaemonAPI.Method
         }
     }
 
+    /// The first run adds glov's own remote after the question, so a later run finds it in the project's config.
+    @Test func glovsOwnRemoteIsNotOffered() async throws {
+        let origin = "[remote \"origin\"]\n\turl = https://github.com/o/app.git\n"
+        let own = "[remote \"\(ProjectGit.remote(vm: "app"))\"]\n\turl = \(ProjectGit.host(vm: "app")):/Users/me/app\n"
+        for (config, repos) in [(origin + own, ["github.com/o/app"]), (own, nil)] as [(String, [String]?)] {
+            let f = try await Fixture(pending: [.remotes])
+            try Data(config.utf8).write(to: URL(fileURLWithPath: f.project + "/.git/config"))
+            try await f.setup().finish(resuming: true, wanted: "claude")
+            #expect(try f.asked.count == (repos == nil ? 0 : 1) && f.home.loadConfig("app").egress?.repos == repos)
+            #expect(!f.said.contains { $0.contains("glov-app") })
+            #expect(try f.pending == [])
+        }
+    }
+
     /// The secrets of a harness whose install failed, granted by hand and later revoked.
     @Test func aSecretGrantedByHandAndRevokedIsNotGrantedAgain() async throws {
         let f = try await Fixture(pending: [.secrets(harness: "codex")])

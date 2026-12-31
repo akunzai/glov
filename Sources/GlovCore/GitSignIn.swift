@@ -161,8 +161,8 @@ public enum GitSignIn {
     }
 
     /// The repository a remote URL names (`https://host/o/r.git`, `ssh://git@host/o/r`, `git@host:o/r.git`), nil for
-    /// a local path, a wildcard or anything else. The project's `.git/config` is writable by any guest it was shared
-    /// with, so a remote never names more than one repository.
+    /// a local path, a VM's repository, a wildcard or anything else. The project's `.git/config` is writable by any
+    /// guest it was shared with, so a remote never names more than one repository.
     public static func repo(remote url: String) -> RepoPattern? {
         var rest: Substring
         if let scheme = url.range(of: "://") {
@@ -183,6 +183,9 @@ public enum GitSignIn {
         }
         // A remote names one repository: a `*` would let a remote URL allow a whole owner or group.
         guard !rest.contains("*") else { return nil }
+        // glov's own remote: `ProjectGit.host`, which has no dot, unlike a forge named glov-git.example.com.
+        let host = rest.prefix { $0 != "/" }
+        guard !host.hasPrefix(ProjectGit.host(vm: "")) || host.contains(".") else { return nil }
         return RepoPattern(String(rest))
     }
 }
