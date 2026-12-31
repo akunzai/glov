@@ -94,6 +94,10 @@ extension VMGuestService {
         while true {
             let (part, eof) = try await readChunk(p.path, offset: data.count)
             data += part
+            // The guest gave the size; only what came counts.
+            guard data.count <= limit else {
+                throw RPCError(code: RPCError.failed, message: "\(p.path) is over the \(limit) byte limit for file_read; use copy_from_vm to fetch it to the host")
+            }
             if eof { break }
         }
         guard let text = String(data: data, encoding: .utf8) else {
