@@ -111,9 +111,24 @@ enum TokenExchange {
         var body = body
         for (name, value) in sent.sorted(by: { $0.value.count > $1.value.count }) where !value.isEmpty {
             let needle = Data(value.utf8), placeholder = Data((SecretSubstitution.prefix + name).utf8)
-            while let range = body.range(of: needle) { body.replaceSubrange(range, with: placeholder) }
+            var from = body.startIndex  // past the placeholder, which may hold the value too
+            while let range = body.range(of: needle, in: from..<body.endIndex) {
+                body.replaceSubrange(range, with: placeholder)
+                from = range.lowerBound + placeholder.count
+            }
         }
         return body
+    }
+
+    /// What the guest gets of a token endpoint's answer, and the tokens to keep. No value of `sent`, which an answer may
+    /// echo, reaches the guest. The tokens are read before that is masked: a refresh token that the endpoint does not
+    /// replace comes back as it was sent. Nil when a successful answer that should hold tokens is not a JSON object.
+    static func answer(
+        _ body: Data, status: Int, keeping answer: [String: Endpoint.Kept], sent: [String: String]
+    ) -> (body: Data, kept: [(Endpoint.Kept, String)])? {
+        guard (200..<300).contains(status), !answer.isEmpty else { return (masking(sent, in: body), []) }
+        guard let (body, kept) = keep(body, answer: answer) else { return nil }
+        return (masking(sent, in: body), kept)
     }
 
     /// The tokens of a JSON answer that `answer` keeps, and the answer with placeholders in their place. Nil when the
@@ -165,7 +180,7 @@ enum TokenExchange {
             while true {
                 guard let lineEnd = rest.range(of: Data("\r\n".utf8)),
                       let sizeText = String(data: rest[..<lineEnd.lowerBound], encoding: .utf8)?.split(separator: ";").first,
-                      let size = Int(sizeText.trimmingCharacters(in: .whitespaces), radix: 16) else { return nil }
+                      let size = Int(sizeText.trimmingCharacters(in: .whitespaces), radix: 16), (0...maxAnswer).contains(size) else { return nil }
                 let start = lineEnd.upperBound
                 if size == 0 { break }
                 guard rest.count >= start - rest.startIndex + size + 2 else { return nil }
@@ -173,7 +188,7 @@ enum TokenExchange {
                 rest = Data(rest[(start + size + 2)...])
             }
         } else if let length = header("content-length").flatMap(Int.init) {
-            guard rest.count >= length else { return nil }
+            guard (0...rest.count).contains(length) else { return nil }
             body = Data(rest.prefix(length))
         } else {
             body = rest

@@ -554,14 +554,12 @@ final class TokenAnswerHandler: ChannelInboundHandler {
         guard !over, var response = TokenExchange.parse(answer) else {
             return reply(status: 502, reason: over ? "token answer too large" : "token answer unreadable", message: "the token endpoint's answer could not be read")
         }
-        // An error that echoes the request would hand the guest what the proxy put in it.
-        response.body = TokenExchange.masking(sent, in: response.body)
-        guard (200..<300).contains(response.status), !endpoint.answer.isEmpty else { return send(response.framed) }
-        guard let (body, kept) = TokenExchange.keep(response.body, answer: endpoint.answer) else {
+        guard let (body, kept) = TokenExchange.answer(response.body, status: response.status, keeping: endpoint.answer, sent: sent) else {
             return reply(status: 502, reason: "token answer not JSON", message: "the token endpoint's answer is not a JSON object")
         }
-        var rewritten = response
-        rewritten.body = body
+        response.body = body
+        guard !kept.isEmpty else { return send(response.framed) }
+        let rewritten = response
         let store = setup.proxy.storeSecret
         let names = kept.map(\.0.name)
         setup.state.record.withLock { r in for name in names where !r.secrets.contains(name) { r.secrets.append(name) } }

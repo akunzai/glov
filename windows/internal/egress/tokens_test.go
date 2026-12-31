@@ -75,6 +75,36 @@ func TestTheAnswerKeepsDeclaredTokensAndGivesPlaceholders(t *testing.T) {
 	}
 }
 
+func TestAnImpossibleLengthIsNoAnswer(t *testing.T) {
+	for _, rest := range []string{"Content-Length: -1\r\n\r\nx", "Transfer-Encoding: chunked\r\n\r\n-5\r\nabcde\r\n0\r\n\r\n",
+		"Transfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\nabcde\r\n0\r\n\r\n"} {
+		if r, ok := parseTokenResponse([]byte("HTTP/1.1 200 OK\r\n" + rest)); ok {
+			t.Errorf("%q: %+v", rest, r)
+		}
+	}
+}
+
+// RFC 6749, section 6: the server may leave the refresh token as it is, and
+// may then send it again.
+func TestARefreshTokenThatStaysTheSameIsKeptNotItsPlaceholder(t *testing.T) {
+	answer := map[string]KeptSecret{"refresh_token": {"box.codex.refresh", []string{"auth.openai.com"}}}
+	sent := map[string]string{"box.codex.refresh": "R1REAL"}
+	body, kept, ok := answerTokens(200, []byte(`{"refresh_token":"R1REAL","echo":"R1REAL"}`), answer, sent)
+	if !ok || len(kept) != 1 || kept[0].Value != "R1REAL" {
+		t.Errorf("kept %+v, %v", kept, ok)
+	}
+	if want := `{"refresh_token":"glov-secret:box.codex.refresh","echo":"glov-secret:box.codex.refresh"}`; string(body) != want {
+		t.Errorf("body %s", body)
+	}
+	body, kept, ok = answerTokens(400, []byte("bad R1REAL"), answer, sent)
+	if !ok || len(kept) != 0 || string(body) != "bad glov-secret:box.codex.refresh" {
+		t.Errorf("an error: %s, %+v, %v", body, kept, ok)
+	}
+	if _, _, ok := answerTokens(200, []byte("R1REAL"), answer, sent); ok {
+		t.Error("an answer that is not JSON was taken")
+	}
+}
+
 // TestSignInAndRefreshKeepTheTokensOnTheHostAndTheGuestSeesPlaceholders is
 // macOS's TokenExchangeTests case of that name.
 func TestSignInAndRefreshKeepTheTokensOnTheHostAndTheGuestSeesPlaceholders(t *testing.T) {

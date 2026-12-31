@@ -232,6 +232,19 @@ type keptToken struct {
 	Value  string
 }
 
+// answerTokens is what the guest gets of a token endpoint's answer, and the
+// tokens to keep. No value of sent, which an answer may echo, reaches the
+// guest. The tokens are read before that is masked: a refresh token that
+// the endpoint does not replace comes back as it was sent. False when a
+// successful answer that should hold tokens is not a JSON object.
+func answerTokens(status int, body []byte, answer map[string]KeptSecret, sent map[string]string) ([]byte, []keptToken, bool) {
+	if status < 200 || status > 299 || len(answer) == 0 {
+		return maskTokens(sent, body), nil, true
+	}
+	body, kept, ok := keepTokens(body, answer)
+	return maskTokens(sent, body), kept, ok
+}
+
 // keepTokens is the tokens of a JSON answer that answer keeps, and the
 // answer with placeholders in their place; false when the answer is not a
 // JSON object.
@@ -325,7 +338,7 @@ func parseTokenResponse(data []byte) (tokenResponse, bool) {
 			}
 			sizeText, _, _ := strings.Cut(string(line), ";")
 			size, err := strconv.ParseInt(strings.TrimSpace(sizeText), 16, 64)
-			if err != nil || size < 0 {
+			if err != nil || size < 0 || size > maxTokenAnswer {
 				return tokenResponse{}, false
 			}
 			if size == 0 {
@@ -339,11 +352,11 @@ func parseTokenResponse(data []byte) (tokenResponse, bool) {
 		}
 	case hasLength:
 		n, err := strconv.Atoi(cl)
-		if err != nil || n < 0 {
+		if err != nil {
 			r.Body = rest
 			break
 		}
-		if len(rest) < n {
+		if n < 0 || len(rest) < n {
 			return tokenResponse{}, false
 		}
 		r.Body = rest[:n]

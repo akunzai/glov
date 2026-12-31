@@ -138,14 +138,7 @@ func (p *Proxy) exchangeToken(guest net.Conn, req request, addrs []netip.Addr, s
 		return
 	}
 	r.Status = response.Status
-	// An error that echoes the request would hand the guest what the proxy
-	// put in it.
-	response.Body = maskTokens(values, response.Body)
-	if response.Status < 200 || response.Status > 299 || len(endpoint.Answer) == 0 {
-		sendAnswer(guest, response.framed())
-		return
-	}
-	rewritten, kept, ok := keepTokens(response.Body, endpoint.Answer)
+	rewritten, kept, ok := answerTokens(response.Status, response.Body, endpoint.Answer, values)
 	if !ok {
 		fail(502, "token answer not JSON", "the token endpoint's answer is not a JSON object")
 		return

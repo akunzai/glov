@@ -43,6 +43,32 @@ import Testing
         #expect(TokenExchange.parse(Data("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nx".utf8)) == nil)
     }
 
+    @Test(arguments: [
+        "Content-Length: -1\r\n\r\nx", "Transfer-Encoding: chunked\r\n\r\n-5\r\nabcde\r\n0\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\nabcde\r\n0\r\n\r\n",
+    ]) func anImpossibleLengthIsNoAnswer(_ rest: String) {
+        #expect(TokenExchange.parse(Data("HTTP/1.1 200 OK\r\n\(rest)".utf8)) == nil)
+    }
+
+    /// RFC 6749, section 6: the server may leave the refresh token as it is, and may then send it again.
+    @Test func aRefreshTokenThatStaysTheSameIsKeptNotItsPlaceholder() throws {
+        let refresh = TokenExchange.Endpoint.Kept(name: "box.codex.refresh", hosts: ["auth.openai.com"])
+        let answer = { (status: Int, body: String) in
+            TokenExchange.answer(Data(body.utf8), status: status, keeping: ["refresh_token": refresh], sent: ["box.codex.refresh": "R1REAL"])
+        }
+        let (body, kept) = try #require(answer(200, #"{"refresh_token":"R1REAL","echo":"R1REAL"}"#))
+        #expect(kept.map(\.0) == [refresh] && kept.map(\.1) == ["R1REAL"])
+        let object = try JSONSerialization.jsonObject(with: body) as? [String: String]
+        #expect(object == ["refresh_token": "glov-secret:box.codex.refresh", "echo": "glov-secret:box.codex.refresh"])
+        let refused = try #require(answer(400, "bad R1REAL"))
+        #expect(refused.kept.isEmpty && String(decoding: refused.body, as: UTF8.self) == "bad glov-secret:box.codex.refresh")
+        #expect(answer(200, "R1REAL") == nil)
+    }
+
+    @Test func aValueThatItsPlaceholderHoldsIsMaskedOnce() {
+        #expect(String(decoding: TokenExchange.masking(["codex": "codex"], in: Data("a codex b".utf8)), as: UTF8.self) == "a glov-secret:codex b")
+    }
+
     @Test func theAnswerKeepsDeclaredTokensAndGivesPlaceholders() throws {
         let kept = TokenExchange.keep(Data(#"{"access_token":"A","id_token":"I","expires_in":3600}"#.utf8), answer: [
             "access_token": .init(name: "box.codex.access", hosts: ["chatgpt.com"]),
