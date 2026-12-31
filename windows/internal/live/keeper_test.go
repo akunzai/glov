@@ -1,0 +1,410 @@
+package live
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/akunzai/glov/guest/proto"
+	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/rpc"
+	"github.com/akunzai/glov/windows/internal/share"
+)
+
+var sessions = share.Share{Name: "sessions", HostPath: `C:\s`, Mode: share.Live}
+
+// fakeGlovd is glovd with one VM, dev, as internal/daemon answers a live
+// share's agent, over the real framing and errors.
+type fakeGlovd struct {
+	mu      sync.Mutex
+	away    bool // refuses connections
+	deleted bool
+	state   string
+	disk    int
+	shares  []share.Share
+	guest   string // the Guest Service's state
+	conns   []*proto.Conn
+	holder  *proto.Conn // of the live share
+	release time.Duration
+	begins  int
+	inStep  int
+	watches int
+	// on, if set, runs before method is answered; an error is the answer.
+	on func(method string) error
+}
+
+func newGlovd() *fakeGlovd {
+	return &fakeGlovd{state: "running", disk: 3, shares: []share.Share{sessions}, guest: "ready"}
+}
+
+// set changes g as glovd's own state changes.
+func (g *fakeGlovd) set(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f()
+}
+
+// restart ends every connection, and refuses new ones while away.
+func (g *fakeGlovd) restart(away bool) {
+	g.set(func() {
+		g.away = away
+		for _, c := range g.conns {
+			c.Close()
+		}
+		g.conns = nil
+	})
+}
+
+// notify sends the agent method for the share.
+func (g *fakeGlovd) notify(method string) {
+	g.mu.Lock()
+	conns := g.conns
+	g.mu.Unlock()
+	for _, c := range conns {
+		c.Notify(method, api.ShareChanged{VM: "dev", Name: "sessions"})
+	}
+}
+
+func (g *fakeGlovd) dial(ctx context.Context, notify rpc.NotifyFunc) (*rpc.Client, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.away {
+		return nil, errors.New("glovd is not running")
+	}
+	near, far := net.Pipe()
+	conn := proto.NewConn(far)
+	g.conns = append(g.conns, conn)
+	go g.serve(conn)
+	return rpc.New(near, notify), nil
+}
+
+func (g *fakeGlovd) serve(conn *proto.Conn) {
+	ctx, cancel := context.WithCancel(context.Background())
+	begunDisk := 0
+	hook := func(method string) error {
+		g.mu.Lock()
+		on := g.on
+		g.mu.Unlock()
+		if on == nil {
+			return nil
+		}
+		return on(method)
+	}
+	s := proto.NewServer()
+	s.Handle(api.MethodVMStatus, func(api.VMParams) (api.VMInfo, error) {
+		if err := hook(api.MethodVMStatus); err != nil {
+			return api.VMInfo{}, err
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.deleted {
+			return api.VMInfo{}, proto.Errorf(proto.CodeNotFound, "no VM named dev")
+		}
+		return api.VMInfo{Name: "dev", State: g.state, Disk: g.disk, GuestService: &api.GuestService{State: g.guest}}, nil
+	})
+	s.Handle(api.MethodShareList, func(api.VMParams) ([]api.ShareInfo, error) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		list := []api.ShareInfo{}
+		for _, s := range g.shares {
+			list = append(list, api.NewShareInfo(s))
+		}
+		return list, nil
+	})
+	s.Handle(api.MethodShareLiveBegin, func(api.ShareParams) (api.ShareSyncBegun, error) {
+		g.set(func() { g.begins++ })
+		if err := hook(api.MethodShareLiveBegin); err != nil {
+			return api.ShareSyncBegun{}, err
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.state != "running" {
+			return api.ShareSyncBegun{}, errors.New("VM dev is not running: glov vm start dev")
+		}
+		if g.holder != nil {
+			return api.ShareSyncBegun{}, errors.New("share sessions of VM dev is already kept in step by another glov share agent")
+		}
+		g.holder, begunDisk = conn, g.disk
+		return api.ShareSyncBegun{VM: "dev", Share: api.NewShareInfo(sessions), Disk: g.disk}, nil
+	})
+	s.HandleAsync(api.MethodVMWait, func(api.WaitParams) (api.VMInfo, error) {
+		if err := hook(api.MethodVMWait); err != nil {
+			return api.VMInfo{}, err
+		}
+		for {
+			g.mu.Lock()
+			state, guest := g.state, g.guest
+			g.mu.Unlock()
+			if state != "running" {
+				return api.VMInfo{}, errors.New("VM dev is not running: glov vm start dev")
+			}
+			if guest == "ready" {
+				return api.VMInfo{Name: "dev", State: state}, nil
+			}
+			select {
+			case <-ctx.Done():
+				return api.VMInfo{}, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	})
+	s.HandleAsync(api.MethodShareSyncCall, func(p api.ShareSyncCallParams) (any, error) {
+		if err := hook(p.Method); err != nil {
+			return nil, err
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.disk != begunDisk {
+			return nil, errors.New("VM dev was reset since its glov share agent took share sessions: the agent takes it again")
+		}
+		if g.guest != "ready" {
+			return nil, errors.New("the Guest Service is not ready yet")
+		}
+		switch p.Method {
+		case "sync.watch":
+			g.watches++
+		case "sync.manifest":
+			return map[string]any{"entries": []any{}, "total": 0}, nil
+		}
+		return map[string]any{}, nil
+	})
+	s.Handle(api.MethodShareSyncProgress, func(p api.ShareSyncProgressParams) (struct{}, error) {
+		g.set(func() { g.inStep++ })
+		return struct{}{}, nil
+	})
+	s.Serve(ctx, conn)
+	conn.Close()
+	cancel()
+	g.mu.Lock()
+	release := g.release
+	g.mu.Unlock()
+	time.Sleep(release)
+	g.set(func() {
+		if g.holder == conn {
+			g.holder = nil
+		}
+	})
+}
+
+// logBuffer is a log read while it is written.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) count(s string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), s)
+}
+
+// running is a Keeper's Run under way.
+type running struct {
+	t         *testing.T
+	g         *fakeGlovd
+	log       *logBuffer
+	host      *memSide
+	stateFile string
+	interrupt func()
+	ended     chan error
+}
+
+// keep runs a Keeper on g, with files on the host.
+func keep(t *testing.T, g *fakeGlovd, files ...string) *running {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &running{t: t, g: g, log: &logBuffer{}, host: newSide("host"), stateFile: filepath.Join(t.TempDir(), "sessions.live.json"),
+		interrupt: cancel, ended: make(chan error, 1)}
+	for _, f := range files {
+		r.host.files[f] = f
+	}
+	k := &Keeper{
+		VM: "dev", Share: "sessions", Log: slog.New(slog.NewTextHandler(r.log, nil)), Dial: g.dial,
+		StateFile: func(string) (string, error) { return r.stateFile, nil },
+		OpenHost: func(sh api.ShareInfo, _ share.Excludes, keys map[string]HostKey) (*HostFolder, error) {
+			return &HostFolder{Side: r.host, Keys: keys, Close: func() {},
+				Watch: func(func([]string), func()) (func(), error) { return func() {}, nil }}, nil
+		},
+	}
+	go func() { r.ended <- k.Run(ctx) }()
+	return r
+}
+
+// after lets d pass, and everything started by then settle.
+func (r *running) after(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+// want checks that Run is still under way, with n first full rounds done.
+func (r *running) want(inStep int) {
+	r.t.Helper()
+	select {
+	case err := <-r.ended:
+		r.t.Fatalf("Run ended: %v", err)
+	default:
+	}
+	r.g.mu.Lock()
+	defer r.g.mu.Unlock()
+	if r.g.inStep != inStep {
+		r.t.Fatalf("in step %d times, want %d", r.g.inStep, inStep)
+	}
+}
+
+// wantEnd checks that Run has ended with an error that has msg, or with nil
+// for "".
+func (r *running) wantEnd(msg string) {
+	r.t.Helper()
+	select {
+	case err := <-r.ended:
+		if got := fmt.Sprint(err); msg == "" && err != nil || msg != "" && !strings.Contains(got, msg) {
+			r.t.Fatalf("Run = %v, want %q", err, msg)
+		}
+	default:
+		r.t.Fatal("Run goes on")
+	}
+}
+
+func (r *running) stop() {
+	r.t.Helper()
+	r.interrupt()
+	r.after(0)
+	r.wantEnd("")
+}
+
+func TestKeeperEndsWhenTheVMOrShareIsGone(t *testing.T) {
+	moved, other := sessions, sessions
+	moved.HostPath = `C:\t`
+	other.Name = "other"
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeGlovd)
+		want   string
+	}{
+		{"VM stopped", func(g *fakeGlovd) { g.state = "stopped" }, "VM dev stopped"},
+		{"VM's storage unplugged", func(g *fakeGlovd) { g.state = api.StateStorageUnavailable }, "VM dev stopped"},
+		// Stopped and deleted between two polls: glovd answers not found,
+		// never stopped.
+		{"VM deleted", func(g *fakeGlovd) { g.deleted = true }, "VM dev deleted"},
+		{"share removed", func(g *fakeGlovd) { g.shares = []share.Share{other} }, "share sessions of VM dev removed"},
+		{"share added again with another folder", func(g *fakeGlovd) { g.shares = []share.Share{moved} }, "share sessions of VM dev removed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := keep(t, newGlovd())
+				r.after(10 * time.Second)
+				r.want(1)
+				r.g.set(func() { tc.change(r.g) })
+				r.after(VMPoll)
+				r.wantEnd(tc.want)
+			})
+		})
+	}
+}
+
+func TestKeeperStaysWhenGlovdCannotSayHowTheVMIs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGlovd()
+		g.on = func(method string) error {
+			if method == api.MethodVMStatus {
+				return errors.New("busy")
+			}
+			return nil
+		}
+		r := keep(t, g)
+		r.after(time.Minute)
+		r.want(1)
+		r.stop()
+	})
+}
+
+func TestKeeperTakesTheShareAgainWhenGlovdIsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.g.restart(true)
+		r.after(time.Minute)
+		r.want(1)
+		r.g.set(func() { r.g.away = false })
+		r.after(5 * time.Second)
+		r.want(2)
+		if n := r.log.count("glovd went away"); n != 1 {
+			t.Errorf("logged %d times that glovd went away", n)
+		}
+		// Each absence counts on its own.
+		r.g.restart(true)
+		r.after(90 * time.Second)
+		r.g.set(func() { r.g.away = false })
+		r.after(5 * time.Second)
+		r.want(3)
+		r.stop()
+	})
+}
+
+func TestKeeperGivesUpOnAGlovdThatStaysAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.g.restart(true)
+		r.after(reconnect)
+		r.want(1)
+		r.after(2 * retryAfter)
+		r.wantEnd("glovd has been away for 2m0s: glovd is not running")
+	})
+}
+
+func TestKeeperLeavesAShareAnotherAgentHolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGlovd()
+		g.holder = &proto.Conn{}
+		r := keep(t, g)
+		r.after(0)
+		r.wantEnd("already kept in step by another glov share agent")
+	})
+}
+
+func TestKeeperStopsWhenInterrupted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.want(1)
+		r.stop()
+	})
+}
+
+func TestKeeperTakesAResetVMAgainstAnEmptyBase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd(), "a")
+		r.after(10 * time.Second)
+		r.want(1)
+		r.g.set(func() { r.g.disk++ })
+		r.after(10 * time.Second)
+		r.want(2)
+		if r.log.count("VM reset: taking the share again") != 1 || r.log.count("glovd went away") != 0 {
+			t.Errorf("log %s", r.log.b.String())
+		}
+		base, _, err := Load(r.stateFile, sessions.HostPath, sessions.GuestPath(), 4)
+		if err != nil || len(base) != 1 {
+			t.Errorf("base of the new disk = %v, %v", base, err)
+		}
+		r.stop()
+		if _, ok := r.host.files["a"]; !ok {
+			t.Error("the host lost what the reset guest does not have")
+		}
+	})
+}
