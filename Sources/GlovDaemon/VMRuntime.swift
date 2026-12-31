@@ -32,6 +32,8 @@ actor VMRuntime {
         var clock: any GlovClock
         /// What the guest of a VM is to be set to.
         var desiredState: @Sendable (VMConfig) -> GuestReconciler.DesiredState
+        /// How long a forced stop waits for what holds the VM before it kills the machine's process.
+        var forcedStopGrace: Duration = .seconds(10)
     }
 
     nonisolated let name: String
@@ -46,6 +48,8 @@ actor VMRuntime {
     /// The Guest Service of a guest that powered itself off, for what its jobs left, until the next start or stop.
     private var lastService: VMGuestService?
     private var openConsole: Console?
+    /// While `start` runs, whose machine is not there yet although its process may be.
+    private var starting = false
     /// A QEMU VM's balloon target, from start to stop.
     private(set) var balloon: BalloonController?
     /// The running machine's storage (`VMConfig.storage`), opened when it started. It dies with the mount, so it tells that
@@ -85,6 +89,23 @@ actor VMRuntime {
     func requireRunning() async throws -> any Machine {
         guard let vm = await running() else { throw GlovError.notRunning }
         return vm
+    }
+
+    /// The process of a VM that runs without a machine here: glovd found it running but could not attach to it. Such a VM
+    /// is not stopped, although `running` is nil.
+    func unattached() async -> Int32? {
+        guard await running() == nil, !starting, let config = try? host.home.loadConfig(name) else { return nil }
+        return host.engine(config).process(leftRunning: config)
+    }
+
+    /// Throws while the VM's process runs unattached: what is for a stopped VM would then change a running one.
+    func requireAttached() async throws {
+        if let pid = await unattached() { throw unreachable(pid) }
+    }
+
+    private func unreachable(_ pid: Int32, _ error: (any Error)? = nil) -> GlovError {
+        .unsupported(
+            "VM \(name) runs (pid \(pid)), but glovd is not connected to it\(error.map { ": \($0)" } ?? ""). glov vm start \(name) tries to connect again; glov vm stop --force \(name) ends it")
     }
 
     /// The channel to the Guest Service; nil while the VM is stopped or has it disabled.
@@ -136,6 +157,8 @@ actor VMRuntime {
             if let pid = await vm.processID { throw GlovError.alreadyRunning(pid: pid) }
             throw GlovError.unsupported("VM \(name) is already running")
         }
+        starting = true
+        defer { starting = false }
         // Rebuilt from vm.json each time, so edits to the config apply on the next start.
         let config = try host.home.loadConfig(name)
         try host.home.checkBeforeStart(config)
@@ -173,6 +196,56 @@ actor VMRuntime {
     func stop(timeout: Duration) async {
         await machine?.stop(timeout: timeout)
         await ended()
+    }
+
+    /// Powers a running VM off, attached or not, for a caller outside `exclusive`. `force` skips the graceful shutdown, and
+    /// does not wait for long either: an operation that holds the VM while its QEMU hangs never ends by itself.
+    nonisolated func powerOff(force: Bool) async throws {
+        let ran = await isUp()
+        let hurry = force ? Task {
+            try await Task.sleep(for: host.forcedStopGrace)
+            await killProcess()
+        } : nil
+        defer { hurry?.cancel() }
+        try await exclusive {
+            hurry?.cancel()
+            try await self.stopWhateverRuns(force: force, ran: ran)
+        }
+    }
+
+    private func isUp() async -> Bool {
+        if await running() != nil { return true }
+        return await unattached() != nil
+    }
+
+    private func stopWhateverRuns(force: Bool, ran: Bool) async throws {
+        if await running() == nil, let pid = await unattached() {
+            if force { return try await killUnattached(pid) }
+            do { _ = try await reattach() } catch { throw unreachable(pid, error) }
+        }
+        if await running() == nil, force, ran { return }  // it ended meanwhile
+        _ = try await requireRunning()
+        await stop(timeout: force ? .zero : .seconds(60))
+    }
+
+    private func killProcess() async {
+        guard let config = try? host.home.loadConfig(name) else { return }
+        var pid = await machine?.processID
+        if pid == nil { pid = host.engine(config).process(leftRunning: config) }
+        guard let pid else { return }
+        DaemonLog.write("\(name): forced to stop while something else holds it: killing its process \(pid)")
+        kill(pid, SIGKILL)
+    }
+
+    private func killUnattached(_ pid: Int32) async throws {
+        guard kill(pid, SIGKILL) == 0 || errno == ESRCH else {
+            throw GlovError.unsupported("cannot stop VM \(name) (pid \(pid)): \(String(cString: strerror(errno)))")
+        }
+        for _ in 0..<100 {
+            if await unattached() == nil { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw GlovError.unsupported("VM \(name) (pid \(pid)) did not exit after SIGKILL")
     }
 
     /// Ends what ran beside the machine, which is off. Running it twice does no harm.
@@ -221,20 +294,21 @@ actor VMRuntime {
     // Each refuses before it gives anything up, and tells the engine the settings of now: a machine only knows those it
     // started with.
 
-    private func storedConfig() throws -> VMConfig {
+    private func storedConfig() async throws -> VMConfig {
+        try await requireAttached()
         let config = try host.home.loadConfig(name)
         try GlovHome.requireStorage(config)
         return config
     }
 
     func snapshots() async throws -> [SnapshotInfo] {
-        let config = try storedConfig()
+        let config = try await storedConfig()
         return try await host.engine(config).listSnapshots(config, running: await running())
     }
 
     /// A live snapshot of a running VM, a disk-only one of a stopped VM.
     func takeSnapshot(_ snapshot: String) async throws {
-        let config = try storedConfig()
+        let config = try await storedConfig()
         let running = await running()
         // A live snapshot saves the guest's memory, tmpfs included.
         if running != nil, await service?.holdsTmpfsSecrets == true {
@@ -244,7 +318,7 @@ actor VMRuntime {
     }
 
     func deleteSnapshot(_ snapshot: String) async throws {
-        let config = try storedConfig()
+        let config = try await storedConfig()
         try await host.engine(config).deleteSnapshot(snapshot, of: config, running: await running())
     }
 
@@ -252,7 +326,7 @@ actor VMRuntime {
     /// isolated VM first gets its restored egress (`VMConfig.Egress.restored`), when its engine saved egress settings with
     /// the snapshot; the guest is switched to match at its next Guest Service session.
     func revert(to snapshot: String, mcp: Bool, profiles: [HarnessProfile]) async throws -> Started? {
-        let config = try storedConfig()
+        let config = try await storedConfig()
         let engine = host.engine(config), running = await running()
         reverts += 1
         defer { reverts += 1 }

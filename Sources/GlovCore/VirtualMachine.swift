@@ -3,8 +3,8 @@ import Foundation
 /// Owns the qemu and swtpm child processes of one VM and its QMP connection.
 public actor VirtualMachine: DisplaySizeOffering {
     public let config: VMConfig
-    private let qemuPath: String
-    private let swtpmPath: String?
+    /// Needed to start only: a QEMU that runs is attached to and stopped without them, as while Homebrew upgrades them.
+    private let tools: Result<(qemu: String, swtpm: String?), any Error>
     private var qemu: Process?
     private var swtpm: Process?
     private var qmp: QMPClient?
@@ -19,11 +19,10 @@ public actor VirtualMachine: DisplaySizeOffering {
     private var attachedPid: Int32?
 
     /// Resolves `qemu-system-aarch64` (glov-qemu first, see `findQEMU`) and `swtpm` when the config has a TPM on PATH,
-    /// /opt/homebrew/bin or /usr/local/bin, because a LaunchAgent starts with a minimal PATH.
-    public init(config: VMConfig) throws {
+    /// /opt/homebrew/bin or /usr/local/bin, because a LaunchAgent starts with a minimal PATH. `start` throws when one is missing.
+    public init(config: VMConfig) {
         self.config = config
-        qemuPath = try Self.findQEMU()
-        swtpmPath = config.tpm ? try Self.find("swtpm") : nil
+        tools = Result { (try Self.findQEMU(), config.tpm ? try Self.find("swtpm") : nil) }
     }
 
     /// Where the `akunzai/tap/glov-qemu` formula installs: keg-only, so it is never on PATH.
@@ -98,8 +97,8 @@ public actor VirtualMachine: DisplaySizeOffering {
     /// The QEMU binary of the running VM: the one this actor spawned, or the attached process's.
     public func runningQEMUPath() -> String? {
         guard isRunning else { return nil }
-        // The binary the process runs, not `qemuPath`: that is a Homebrew symlink an upgrade repoints under it.
-        if let qemu { return Self.executablePath(of: qemu.processIdentifier) ?? qemuPath }
+        // The binary the process runs, not the one found: that is a Homebrew symlink an upgrade repoints under it.
+        if let qemu { return Self.executablePath(of: qemu.processIdentifier) ?? (try? tools.get().qemu) }
         return attachedPid.flatMap { Self.executablePath(of: $0) }
     }
 
@@ -164,15 +163,21 @@ public actor VirtualMachine: DisplaySizeOffering {
     }
 
     /// Reconnects to a qemu left running by a previous daemon. False if none is running.
-    /// Throws if it runs but QMP cannot be reached (for example another client holds the socket).
-    public func attach() async throws -> Bool {
+    /// Throws if it runs but QMP does not answer within `timeout` (it hangs, or another client holds the socket).
+    public func attach(timeout: Duration = .seconds(10)) async throws -> Bool {
         if isRunning { return qmp != nil }
         guard let pid = liveQEMUPid() else { return false }
-        do { qmp = try await QMPClient.connect(socketPath: config.qmpSocketPath) } catch {
+        do { qmp = try await QMPClient.connect(socketPath: config.qmpSocketPath, timeout: timeout) } catch {
             throw GlovError.startFailed("qemu (pid \(pid)) is running but QMP is unreachable: \(error)")
         }
         attachedPid = pid
         return true
+    }
+
+    /// Lets go of a QEMU this attached to, which keeps running: it takes one QMP client at a time.
+    public func detach() async {
+        await qmp?.close()
+        (qmp, attachedPid) = (nil, nil)
     }
 
     /// A console bound to the live QMP connection.
@@ -311,7 +316,7 @@ public actor VirtualMachine: DisplaySizeOffering {
     /// `displaySize` is virtio-gpu's preferred mode (`VMConfig.qemuArguments`).
     public func start(timeout: Duration = .seconds(30), loadSnapshot: String? = nil, displaySize: PixelSize? = nil) async throws {
         if let pid = processID ?? liveQEMUPid() { throw GlovError.alreadyRunning(pid: pid) }
-        let qemuPath = qemuPath
+        let (qemuPath, swtpmPath) = try tools.get()
         let balloon = await Blocking.run { Self.supportsBalloon(qemu: qemuPath) }
         var launch = config
         launch.firmwareCode = Self.firmwareCode(config.firmwareCode, qemu: qemuPath)
@@ -321,25 +326,25 @@ public actor VirtualMachine: DisplaySizeOffering {
         try? fm.removeItem(atPath: config.qmpSocketPath)
         try? fm.removeItem(atPath: config.guestSocketPath)
 
-        if let swtpmPath {
-            try fm.createDirectory(atPath: config.tpmDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? fm.removeItem(atPath: config.tpmSocketPath)
-            // Supervised child, not --daemon: we hold its Process to kill it, and --terminate ends it
-            // when QEMU disconnects, so it cannot outlive the VM.
-            swtpm = try spawn(swtpmPath, [
-                "socket", "--tpm2", "--terminate", "--tpmstate", "dir=\(config.tpmDirectory)",
-                "--ctrl", "type=unixio,path=\(config.tpmSocketPath)",
-                "--log", "file=\(config.tpmDirectory)/swtpm.log",
-            ], log: nil)
-            try await waitFor(timeout: .seconds(5), "swtpm socket") {
-                fm.fileExists(atPath: self.config.tpmSocketPath) || !(self.swtpm?.isRunning ?? false)
-            }
-            guard swtpm?.isRunning ?? false else { throw GlovError.startFailed("swtpm exited, see \(config.tpmDirectory)/swtpm.log") }
-        }
-
-        let q = try spawn(qemuPath, args, log: config.logPath)
-        qemu = q
         do {
+            if let swtpmPath {
+                try fm.createDirectory(atPath: config.tpmDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? fm.removeItem(atPath: config.tpmSocketPath)
+                // Supervised child, not --daemon: we hold its Process to kill it, and --terminate ends it
+                // when QEMU disconnects, so it cannot outlive the VM.
+                swtpm = try spawn(swtpmPath, [
+                    "socket", "--tpm2", "--terminate", "--tpmstate", "dir=\(config.tpmDirectory)",
+                    "--ctrl", "type=unixio,path=\(config.tpmSocketPath)",
+                    "--log", "file=\(config.tpmDirectory)/swtpm.log",
+                ], log: nil)
+                try await waitFor(timeout: .seconds(5), "swtpm socket") {
+                    fm.fileExists(atPath: self.config.tpmSocketPath) || !(self.swtpm?.isRunning ?? false)
+                }
+                guard swtpm?.isRunning ?? false else { throw GlovError.startFailed("swtpm exited, see \(config.tpmDirectory)/swtpm.log") }
+            }
+
+            let q = try spawn(qemuPath, args, log: config.logPath)
+            qemu = q
             let deadline = ContinuousClock.now + timeout
             while true {
                 if !q.isRunning { throw GlovError.startFailed("qemu exited, see \(config.logPath)") }

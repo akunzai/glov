@@ -12,6 +12,9 @@ protocol VMEngine: Sendable {
     /// The machine of `config`'s VM attached as the daemon starts, when it kept running across the restart; nil when it
     /// did not, or when the engine's VMs end with the daemon (`runsInDaemon`).
     func reattach(_ config: VMConfig) async throws -> (any Machine)?
+    /// The process that runs `config`'s VM, whether or not the daemon could attach to it; nil when there is none, or when
+    /// the engine's VMs end with the daemon.
+    func process(leftRunning config: VMConfig) -> Int32?
     /// Whether the engine's VMs run inside the daemon and end with it: the daemon powers them off when it stops.
     var runsInDaemon: Bool { get }
     /// How `vm.reboot` restarts the guest.
@@ -38,6 +41,10 @@ protocol VMEngine: Sendable {
         _ snapshot: String, of config: VMConfig, running: (any Machine)?, checkStart: @Sendable () throws -> Void,
         restoreEgress: @Sendable (VMConfig.Egress) throws -> Void
     ) async throws -> SnapshotRevert
+}
+
+extension VMEngine {
+    func process(leftRunning config: VMConfig) -> Int32? { nil }
 }
 
 /// What only one engine's VMs have.
@@ -87,6 +94,8 @@ struct QEMUEngine: VMEngine {
     let home: GlovHome
     /// For the egress proxy of isolated VMs, which substitutes no secret here (their guests do not trust its CA).
     let secrets: SecretBroker
+    /// How long a running QEMU may take to answer when the daemon attaches to it.
+    var attachTimeout: Duration = .seconds(10)
     private let egress = EgressSockets()
     init(home: GlovHome, secrets: SecretBroker, clock: any GlovClock = .system) {
         self.home = home
@@ -120,7 +129,7 @@ struct QEMUEngine: VMEngine {
 
     /// A Windows install starts its 60-minute limit when the installer first boots, recorded in vm.json.
     func start(_ config: VMConfig, loadSnapshot: String?) async throws -> Launch {
-        let vm = try VirtualMachine(config: config)
+        let vm = VirtualMachine(config: config)
         if try await attach(vm, config) {
             return Launch(machine: vm, attached: true)
         }
@@ -140,22 +149,27 @@ struct QEMUEngine: VMEngine {
     }
 
     func reattach(_ config: VMConfig) async throws -> (any Machine)? {
-        let vm = try VirtualMachine(config: config)
+        let vm = VirtualMachine(config: config)
         return try await attach(vm, config) ? vm : nil
     }
 
     /// Attaches to the running QEMU and serves its egress. An isolated VM whose QEMU still has the network is stopped
     /// instead: only a new process can take it away.
     private func attach(_ vm: VirtualMachine, _ config: VMConfig) async throws -> Bool {
-        guard try await vm.attach() else { return false }
+        guard try await vm.attach(timeout: attachTimeout) else { return false }
         if await vm.hasForbiddenNetwork {
             DaemonLog.write("\(config.name): isolated, but running with its network open: stopping it")
             await vm.stop(timeout: .zero)
             return false
         }
-        try serveEgress(config)
+        do { try serveEgress(config) } catch {
+            await vm.detach()  // else its QMP connection stays taken, and the next attach gets no answer
+            throw error
+        }
         return true
     }
+
+    func process(leftRunning config: VMConfig) -> Int32? { VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) }
 
     private func running(_ machine: (any Machine)?) async -> VirtualMachine? {
         if let vm = machine as? VirtualMachine, await vm.isRunning { return vm }

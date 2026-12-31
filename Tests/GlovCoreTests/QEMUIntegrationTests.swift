@@ -18,7 +18,7 @@ private let qemuShare: String? = {
         let vars = dir + "/vars.fd"
         try FileManager.default.copyItem(atPath: code, toPath: vars)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vars)
-        let vm = try VirtualMachine(config: VMConfig(
+        let vm = VirtualMachine(config: VMConfig(
             name: "itest", directory: dir, cpus: 1, memory: "256M", firmwareCode: code, firmwareVars: vars, tpm: false))
         try await vm.start()
         let pid = try #require(await vm.processID)
@@ -40,7 +40,7 @@ private let qemuShare: String? = {
         try h.truncate(atOffset: UInt64(size))
         try h.close()
 
-        let vm = try VirtualMachine(config: VMConfig(
+        let vm = VirtualMachine(config: VMConfig(
             name: "itest", directory: dir, cpus: 2, memory: "1G", firmwareCode: code, firmwareVars: vars, tpm: false))
         try await vm.start()
         let pid = try #require(await vm.processID)
@@ -99,7 +99,7 @@ private let qemuShare: String? = {
             let h = try FileHandle(forWritingTo: URL(fileURLWithPath: vars))
             try h.truncate(atOffset: UInt64(size))
             try h.close()
-            let vm = try VirtualMachine(config: VMConfig(
+            let vm = VirtualMachine(config: VMConfig(
                 name: "itest", directory: dir, cpus: 2, memory: "1G", firmwareCode: code, firmwareVars: vars, tpm: false, display: display))
             try await vm.start()
             if display == .virtioGPU {
@@ -132,7 +132,7 @@ private let qemuShare: String? = {
         let config = VMConfig(
             name: "snap", directory: dir, cpus: 2, memory: "1G", disk: disk, firmwareCode: code, firmwareVars: vars,
             tpm: true, sshPort: try freePort(), macAddress: VMConfig.randomMACAddress(), uuid: uuid, diskSerial: VMConfig.randomDiskSerial())
-        let vm = try VirtualMachine(config: config)
+        let vm = VirtualMachine(config: config)
         try await vm.start()
         defer { Task { await vm.stop(timeout: .zero) } }
         #expect(try await vm.qmpClient().execute("query-uuid")["UUID"] == .string(uuid))
@@ -174,7 +174,7 @@ private let qemuShare: String? = {
         try await vm.requireLiveSnapshot("live1")
         await vm.stop(timeout: .zero)
         #expect(await vm.isRunning == false)
-        let vm1 = try VirtualMachine(config: config)
+        let vm1 = VirtualMachine(config: config)
         try await vm1.start(loadSnapshot: "live1")
         defer { Task { await vm1.stop(timeout: .zero) } }
         let console1 = try await vm1.console()
@@ -194,7 +194,7 @@ private let qemuShare: String? = {
         try await Snapshots.revertStopped(config, name: "cold1")
         #expect(await vm1.isRunning == false, "a disk-only revert leaves the VM stopped")
 
-        let vm2 = try VirtualMachine(config: config)
+        let vm2 = VirtualMachine(config: config)
         try await vm2.start(loadSnapshot: "live1")
         defer { Task { await vm2.stop(timeout: .zero) } }
         #expect(try await vm2.qmpClient().execute("query-status")["status"] == "running")

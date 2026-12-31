@@ -9,8 +9,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let config = VMConfig(name: "t", directory: dir, firmwareCode: "/x", tpm: false)
         try "\(getpid())\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
-        // `find` needs qemu on PATH; without it the VM cannot be built, so the test has nothing to check.
-        guard let vm = try? VirtualMachine(config: config) else { return }
+        let vm = VirtualMachine(config: config)
         #expect(await vm.liveQEMUPid() == nil)
         #expect(try await vm.attach() == false)
         #expect(await vm.isRunning == false)
@@ -48,12 +47,11 @@ import Testing
             try "\(p.processIdentifier)\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
             #expect(VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) == p.processIdentifier)
 
-            if let vm = try? VirtualMachine(config: config) {
-                await #expect(throws: GlovError.self) { try await vm.start() }
-                // Stopping a VM this actor never started must not drop another live QEMU's pid file.
-                await vm.stop(timeout: .zero)
-                #expect(FileManager.default.fileExists(atPath: config.pidFilePath))
-            }
+            let vm = VirtualMachine(config: config)
+            await #expect(throws: GlovError.self) { try await vm.start() }
+            // Stopping a VM this actor never started must not drop another live QEMU's pid file.
+            await vm.stop(timeout: .zero)
+            #expect(FileManager.default.fileExists(atPath: config.pidFilePath))
             await stopAndReap()
         } catch {
             await stopAndReap()
