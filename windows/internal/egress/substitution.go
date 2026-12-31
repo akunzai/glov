@@ -110,6 +110,13 @@ func basic(value string) (string, bool) {
 	return string(data), true
 }
 
+// bareLineEnd tells whether head has a CR, LF or NUL outside its CRLFs. An
+// upstream might read one as a line end, which would hide a header or a whole
+// request, a second Host among them, from the checks here.
+func bareLineEnd(head []byte) bool {
+	return strings.ContainsAny(strings.ReplaceAll(strings.TrimSuffix(string(head), "\r\n\r\n"), "\r\n", ""), "\r\n\x00")
+}
+
 // NewPlan checks an origin-form request head bound for host:port against
 // the VM's grants: granted are the names in vm.json, defined every secret
 // on the host. mention names where the owner defines and grants secrets,
@@ -121,10 +128,7 @@ func NewPlan(head []byte, host string, port int, vm string, granted []string, de
 	if !utf8.Valid(head) {
 		return bad("the request head is not UTF-8")
 	}
-	// Lines end in CRLF only: a bare CR or LF (or a NUL) an upstream might
-	// read as a line end would hide a header, a second Host among them,
-	// from the checks below.
-	if strings.ContainsAny(strings.ReplaceAll(strings.TrimSuffix(string(head), "\r\n\r\n"), "\r\n", ""), "\r\n\x00") {
+	if bareLineEnd(head) {
 		return bad("a bare CR, LF or NUL in the head")
 	}
 	lines := strings.Split(string(head), "\r\n")
