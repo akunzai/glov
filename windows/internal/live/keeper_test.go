@@ -239,6 +239,28 @@ type running struct {
 	stateFile string
 	interrupt func()
 	ended     chan error
+
+	mu sync.Mutex
+	// How often the host folder was opened, closed, watched and unwatched.
+	opens, closes, watches, stops int
+	changed                       func(paths []string) // of the last watch
+}
+
+func (r *running) count(n *int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	*n++
+}
+
+// wantFolder checks that the host folder was opened and watched n times, and
+// that all but open of them were closed and unwatched.
+func (r *running) wantFolder(n, open int) {
+	r.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if got, want := [4]int{r.opens, r.watches, r.closes, r.stops}, [4]int{n, n, n - open, n - open}; got != want {
+		r.t.Errorf("folder opened, watched, closed, unwatched %v times, want %v", got, want)
+	}
 }
 
 // keep runs a Keeper on g, with files on the host.
@@ -254,8 +276,15 @@ func keep(t *testing.T, g *fakeGlovd, files ...string) *running {
 		VM: "dev", Share: "sessions", Log: slog.New(slog.NewTextHandler(r.log, nil)), Dial: g.dial,
 		StateFile: func(string) (string, error) { return r.stateFile, nil },
 		OpenHost: func(sh api.ShareInfo, _ share.Excludes, keys map[string]HostKey) (*HostFolder, error) {
-			return &HostFolder{Side: r.host, Keys: keys, Close: func() {},
-				Watch: func(func([]string), func()) (func(), error) { return func() {}, nil }}, nil
+			r.count(&r.opens)
+			return &HostFolder{Side: r.host, Keys: keys, Close: func() { r.count(&r.closes) },
+				Watch: func(changed func([]string), _ func()) (func(), error) {
+					r.count(&r.watches)
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					r.changed = changed
+					return func() { r.count(&r.stops) }, nil
+				}}, nil
 		},
 	}
 	go func() { r.ended <- k.Run(ctx) }()
@@ -693,5 +722,43 @@ func TestKeeperEndsWhenGlovdIsAwayAndRefusesByTurns(t *testing.T) {
 			r.g.set(func() { r.g.away = !r.g.away })
 		}
 		r.wantEnd("already kept in step by another glov share agent")
+	})
+}
+
+func TestKeeperClosesTheHostFolderBetweenSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*fakeGlovd)
+	}{
+		{"reset", func(g *fakeGlovd) { g.set(func() { g.disk++ }) }},
+		{"lost connection", func(g *fakeGlovd) { g.restart(false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := keep(t, newGlovd())
+				r.after(10 * time.Second)
+				r.wantFolder(1, 1)
+				tc.change(r.g)
+				r.after(10 * time.Second)
+				r.want(2)
+				r.wantFolder(2, 1)
+				r.stop()
+				r.wantFolder(2, 0)
+			})
+		})
+	}
+}
+
+func TestKeeperSyncsWhatTheHostWatcherReports(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.host.files["new"] = "1"
+		r.changed([]string{"new"})
+		r.after(time.Second)
+		if r.log.count("full=false toGuest=1") != 1 {
+			t.Errorf("log %s", r.log.b.String())
+		}
+		r.stop()
 	})
 }
