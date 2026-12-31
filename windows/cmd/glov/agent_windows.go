@@ -91,7 +91,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 		}
 	}
 	if exists {
-		if err := setup.resume(ctx, info); err != nil {
+		if err := setup.resume(ctx, info, prof.Name); err != nil {
 			return err
 		}
 	}
@@ -110,16 +110,8 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	}
 	ensureShareAgents(ctx, c, vm)
 	if !slices.Contains(info.Harnesses, prof.Name) {
-		// A project's VM takes each harness the first time it is asked for. The
-		// install may fail or be interrupted after the harness is added.
-		secrets := project.SecretsStep(prof.Name)
-		if err := setup.expect(ctx, secrets); err != nil {
-			return err
-		}
-		if err := runHarnessAdd(ctx, c, vm, prof.Name, false); err != nil {
-			return err
-		}
-		if err := setup.complete(ctx, secrets); err != nil {
+		// A project's VM takes each harness the first time it is asked for.
+		if err := setup.add(ctx, prof.Name, func() error { return runHarnessAdd(ctx, c, vm, prof.Name, false) }); err != nil {
 			return err
 		}
 	} else if code, _, err := guestRun(ctx, c, vm, []string{"test", "-x", "/usr/local/bin/" + prof.Command}); err != nil {

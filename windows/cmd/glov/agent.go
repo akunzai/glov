@@ -12,8 +12,8 @@ type agentOptions struct {
 	harness string
 	// fresh is --new: another session instead of the harness's own.
 	fresh bool
-	// allowRemotes lets a new VM reach the project remotes' repositories
-	// without asking.
+	// allowRemotes lets the VM reach the project remotes' repositories
+	// without asking, while that is not settled yet.
 	allowRemotes bool
 	// sync is --sync: how a new VM reaches the project, api.SyncGit or
 	// api.SyncLive; "" asks in a terminal, git otherwise.

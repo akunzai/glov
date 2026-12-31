@@ -75,8 +75,10 @@ func (s *projectSetup) create(ctx context.Context, p api.CreateParams, steps []p
 	return nil
 }
 
-// resume does the steps an earlier run left pending in the VM of info.
-func (s *projectSetup) resume(ctx context.Context, info api.VMInfo) error {
+// resume does the steps an earlier run left pending in the VM of info. A
+// failure ends the run, except for the secrets of a harness other than
+// wanted, the one asked for: those are left pending with a warning.
+func (s *projectSetup) resume(ctx context.Context, info api.VMInfo, wanted string) error {
 	if info.Project == nil {
 		return nil
 	}
@@ -90,7 +92,10 @@ func (s *projectSetup) resume(ctx context.Context, info api.VMInfo) error {
 	}
 	s.say("finishing the setup of %s: %s", s.vm, strings.Join(what, ", "))
 	for _, step := range steps {
-		if err := s.complete(ctx, step); err != nil {
+		err := s.complete(ctx, step)
+		if name, ok := step.Harness(); err != nil && ok && name != wanted && ctx.Err() == nil {
+			s.say("warning: %s: %v; the next run tries again", step.Summary(), err)
+		} else if err != nil {
 			return err
 		}
 	}
@@ -102,21 +107,52 @@ func (s *projectSetup) expect(ctx context.Context, step project.SetupStep) error
 	return s.record(ctx, api.ProjectSetupParams{VM: s.vm, Add: []string{string(step)}})
 }
 
+// add adds the harness called name with do and grants its secrets, pending
+// from before: do may fail or be interrupted after the harness is there.
+func (s *projectSetup) add(ctx context.Context, name string, do func() error) error {
+	step := project.SecretsStep(name)
+	if err := s.expect(ctx, step); err != nil {
+		return err
+	}
+	if err := do(); err != nil {
+		return err
+	}
+	return s.complete(ctx, step)
+}
+
 // complete does step, and records it as done unless nobody answered its
-// question.
+// question or the step ended meanwhile (stillPending).
 func (s *projectSetup) complete(ctx context.Context, step project.SetupStep) error {
+	if ok, err := s.stillPending(ctx, step); err != nil || !ok {
+		return err
+	}
 	do := s.allowProjectRepos
 	if name, ok := step.Harness(); ok {
 		do = func(ctx context.Context) (bool, error) { return s.grantStoredSecrets(ctx, name) }
 	}
-	answered, err := do(ctx)
+	done, err := do(ctx)
 	if err != nil {
 		return err
 	}
-	if !answered {
+	if !done {
 		return ctx.Err() // Ctrl+C ends the question
 	}
 	return s.record(ctx, api.ProjectSetupParams{VM: s.vm, Done: []string{string(step)}})
+}
+
+// stillPending is whether step is still to do: another run may have done it,
+// or the owner may have taken back what it gives, which ends it. A VM
+// without the record, as an older glovd leaves it, cannot tell.
+func (s *projectSetup) stillPending(ctx context.Context, step project.SetupStep) (bool, error) {
+	var info api.VMInfo
+	if err := call(ctx, s.c, api.MethodVMStatus, api.VMParams{VM: s.vm}, &info); err != nil {
+		return false, err
+	}
+	if info.Project == nil || info.Project.Pending == nil || slices.Contains(info.Project.Pending, string(step)) {
+		return true, nil
+	}
+	s.say("%s: done or taken back meanwhile, so left as it is", step.Summary())
+	return false, nil
 }
 
 // record changes the VM's pending steps. A glovd without vm.projectSetup
@@ -131,8 +167,9 @@ func (s *projectSetup) record(ctx context.Context, p api.ProjectSetupParams) err
 
 // grantStoredSecrets grants the secrets of the harness called name that the
 // owner has stored, running the commands of the source ones again first,
-// and says which are not stored.
-func (s *projectSetup) grantStoredSecrets(ctx context.Context, name string) (answered bool, err error) {
+// and says which are not stored. done is false when the step ended
+// meanwhile.
+func (s *projectSetup) grantStoredSecrets(ctx context.Context, name string) (done bool, err error) {
 	prof, err := harness.Named(name)
 	if err != nil {
 		return false, err
@@ -156,6 +193,9 @@ func (s *projectSetup) grantStoredSecrets(ctx context.Context, name string) (ans
 		}
 	}
 	if len(grant) > 0 {
+		if ok, err := s.stillPending(ctx, project.SecretsStep(name)); err != nil || !ok {
+			return false, err
+		}
 		var answered, allowed bool
 		err := confirmingPlainSecrets(s.allowPlain, s.terminal, func(warning string) string {
 			var line string
@@ -185,8 +225,9 @@ func (s *projectSetup) grantStoredSecrets(ctx context.Context, name string) (ans
 
 // allowProjectRepos lets the VM reach the repositories the project's
 // remotes name, grants the git secrets of their hosts and allows those
-// hosts, once the owner confirms (project.Remotes).
-func (s *projectSetup) allowProjectRepos(ctx context.Context) (answered bool, err error) {
+// hosts, once the owner confirms (project.Remotes). done is false when
+// nobody answered or the step ended meanwhile.
+func (s *projectSetup) allowProjectRepos(ctx context.Context) (done bool, err error) {
 	var repos []egress.RepoPattern
 	for _, url := range s.repo.RemoteURLs() {
 		if p, ok := project.RepoOf(url); ok && !slices.Contains(repos, p) {
@@ -258,6 +299,9 @@ func (s *projectSetup) allowProjectRepos(ctx context.Context) (answered bool, er
 	case !apply:
 		s.say("not applied; glov secret repos %s add <repo> and glov secret grant %s <secret> do it by hand", s.vm, s.vm)
 		return true, nil
+	}
+	if ok, err := s.stillPending(ctx, project.RemotesStep); err != nil || !ok {
+		return false, err
 	}
 	if err := call(ctx, s.c, api.MethodSecretRepos, api.SecretReposParams{VM: s.vm, Add: texts}, nil); err != nil {
 		return false, err

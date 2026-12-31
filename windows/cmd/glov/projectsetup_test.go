@@ -38,6 +38,9 @@ type setupFixture struct {
 	old bool
 	// refusal is glovd's answer to a grant without --allow-plain-secrets.
 	refusal error
+	// before, when set, runs before each call of a run: what somebody else
+	// does meanwhile.
+	before func(method string)
 }
 
 func newSetupFixture(t *testing.T) *setupFixture {
@@ -71,6 +74,9 @@ func newSetupFixture(t *testing.T) *setupFixture {
 // Call is a run's connection to glovd.
 func (f *setupFixture) Call(ctx context.Context, method string, params, result any) error {
 	f.calls++
+	if f.before != nil {
+		f.before(method)
+	}
 	if f.calls == f.stop && !f.after {
 		return errInterrupted
 	}
@@ -119,14 +125,18 @@ func (f *setupFixture) setup(o runOptions) *projectSetup {
 
 // create is the first run.
 func (f *setupFixture) create(o runOptions) error {
-	return f.setup(o).create(f.t.Context(), api.CreateParams{
+	return f.setup(o).create(f.t.Context(), f.params(), project.SetupSteps("claude", true))
+}
+
+func (f *setupFixture) params() api.CreateParams {
+	return api.CreateParams{
 		VM: "app", Isolated: true, Harnesses: []string{"claude"}, Project: &api.Project{Path: f.root, Sync: api.SyncLive},
 		Shares: []share.Share{
 			{Name: harness.SessionsShare, HostPath: `C:\glov\sessions\app`, Mode: share.Live, Guest: harness.SessionsGuestPath},
 			{Name: project.ShareName, HostPath: `C:\src\app`, Mode: share.Live, Exclude: []string{"/.git"}},
 			{Name: project.GitShareName, HostPath: `C:\src\main\.git`, Mode: share.Live, GitDirs: []string{""}},
 		},
-	}, project.SetupSteps("claude", true))
+	}
 }
 
 // again is a later run.
@@ -136,7 +146,28 @@ func (f *setupFixture) again(o runOptions) error {
 	if err := f.c.Call(f.t.Context(), api.MethodVMStatus, api.VMParams{VM: "app"}, &info); err != nil {
 		f.t.Fatal(err)
 	}
-	return f.setup(o).resume(f.t.Context(), info)
+	return f.setup(o).resume(f.t.Context(), info, "claude")
+}
+
+// owner is a command of the owner's between runs.
+func (f *setupFixture) owner(method string, params any) {
+	f.t.Helper()
+	if err := f.c.Call(f.t.Context(), method, params, nil); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// addCodex is codex added to the VM with its install and grant undone.
+func (f *setupFixture) addCodex() {
+	f.t.Helper()
+	if err := f.setup(runOptions{}).expect(f.t.Context(), project.SecretsStep("codex")); err != nil {
+		f.t.Fatal(err)
+	}
+	r := f.record()
+	r.Harnesses = append(r.Harnesses, "codex")
+	if err := (store.Store{Root: f.home}).Save(r); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *setupFixture) record() store.Record {
@@ -181,7 +212,7 @@ func TestAProjectSetupInterruptedAnywhereIsFinishedByTheNextRun(t *testing.T) {
 		t.Fatalf("uninterrupted: %s", want)
 	}
 	whole.wantPending()
-	if whole.asked != 1 || calls != 10 || strings.Contains(whole.said.String(), "finishing") {
+	if whole.asked != 1 || calls != 14 || strings.Contains(whole.said.String(), "finishing") {
 		t.Fatalf("asked %d times in %d calls, said %q", whole.asked, calls, whole.said.String())
 	}
 	// From after the first call on, the VM exists.
@@ -351,5 +382,171 @@ func TestResumableStepsAreTheOnesThisGlovKnows(t *testing.T) {
 	got := project.Resumable([]string{"later", "secrets:codex", "secrets:claude", "remotes"}, []string{"claude"})
 	if want := []project.SetupStep{"secrets:claude", "remotes"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Resumable = %q, want %q", got, want)
+	}
+}
+
+// What the owner takes back while its step is pending stays away as well: the
+// removal ends the step.
+func TestTakingBackWhatAPendingStepGaveEndsIt(t *testing.T) {
+	grant := func(names ...string) api.SecretGrantParams { return api.SecretGrantParams{VM: "app", Names: names} }
+	// stoppedAfter stops the first run right after its nth call of method.
+	stoppedAfter := func(method string, n int) func(*setupFixture) {
+		return func(f *setupFixture) {
+			seen := 0
+			s := f.setup(runOptions{answer: "y"})
+			f.before = func(m string) {
+				if m == method {
+					if seen++; seen == n {
+						f.stop, f.after = f.calls, true
+					}
+				}
+			}
+			err := s.create(f.t.Context(), f.params(), project.SetupSteps("claude", true))
+			f.before = nil
+			if !errors.Is(err, errInterrupted) {
+				f.t.Fatal(err)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		leave   func(*setupFixture)
+		method  string
+		params  any
+		pending []string
+	}{
+		// Interrupted, or the grant saved and "saved, but ..." answered.
+		"granted, not recorded": {stoppedAfter(api.MethodSecretGrant, 1), api.MethodSecretRevoke, grant("anthropic"), []string{"remotes"}},
+		"the secret deleted":    {stoppedAfter(api.MethodSecretGrant, 1), api.MethodSecretRemove, api.SecretParams{Name: "anthropic"}, []string{"remotes"}},
+		"granted by hand": {func(f *setupFixture) {
+			if err := f.create(runOptions{answer: "n"}); err != nil {
+				f.t.Fatal(err)
+			}
+			f.addCodex()
+			f.owner(api.MethodSecretGrant, grant("openai"))
+		}, api.MethodSecretRevoke, grant("openai"), nil},
+		"a repository":           {stoppedAfter(api.MethodSecretRepos, 1), api.MethodSecretRepos, api.SecretReposParams{VM: "app", Remove: []string{"github.com/o/app"}}, nil},
+		"the git secret":         {stoppedAfter(api.MethodSecretGrant, 2), api.MethodSecretRevoke, grant("gh"), nil},
+		"the git secret deleted": {stoppedAfter(api.MethodSecretGrant, 2), api.MethodSecretRemove, api.SecretParams{Name: "gh"}, nil},
+		"the git secret's host":  {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"API.github.com"}}, nil},
+		// Not what the step gives.
+		"another host": {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"api.anthropic.com"}}, []string{"remotes"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSetupFixture(t)
+			c.leave(f)
+			f.owner(c.method, c.params)
+			f.wantPending(c.pending...)
+			before := f.record().Egress
+			if err := f.again(runOptions{unanswered: true}); err != nil {
+				t.Fatal(err)
+			}
+			if after := f.record().Egress; !reflect.DeepEqual(after, before) {
+				t.Errorf("the next run made %+v of %+v", after, before)
+			}
+		})
+	}
+}
+
+// Two runs at once: a step that ended after a run read the record, or while
+// its question waited, is not done.
+func TestAStepThatEndedMeanwhileIsNotDone(t *testing.T) {
+	for _, during := range []string{api.MethodSecretList, "question"} {
+		f := newSetupFixture(t)
+		if err := f.create(runOptions{unanswered: true}); err != nil {
+			t.Fatal(err)
+		}
+		f.owner(api.MethodSecretRevoke, api.SecretGrantParams{VM: "app", Names: []string{"anthropic"}})
+		if err := f.setup(runOptions{}).expect(t.Context(), project.SecretsStep("claude")); err != nil {
+			t.Fatal(err)
+		}
+		before := f.record().Egress
+		s := f.setup(runOptions{answer: "y"})
+		end := func() {
+			f.owner(api.MethodVMProjectSetup, api.ProjectSetupParams{VM: "app", Done: []string{"remotes", "secrets:claude"}})
+		}
+		step := project.RemotesStep
+		if during == "question" {
+			ask := s.ask
+			s.ask = func(q string) (string, bool) { end(); return ask(q) }
+		} else {
+			step = project.SecretsStep("claude")
+			f.before = func(m string) {
+				if m == during {
+					end()
+				}
+			}
+		}
+		if err := s.complete(t.Context(), step); err != nil {
+			t.Fatal(err)
+		}
+		if after := f.record().Egress; !reflect.DeepEqual(after, before) {
+			t.Errorf("%s: %+v, want %+v", during, after, before)
+		}
+	}
+}
+
+// Another harness's step that fails is said and left; the asked-for one's
+// ends the run.
+func TestAnotherHarnesssFailingStepDoesNotStopTheRun(t *testing.T) {
+	f := newSetupFixture(t)
+	if err := f.create(runOptions{unanswered: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.addCodex()
+	if err := f.c.Call(t.Context(), api.MethodVMProjectSetup, api.ProjectSetupParams{VM: "app", Done: []string{"remotes"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.setup(runOptions{}).expect(t.Context(), project.RemotesStep); err != nil {
+		t.Fatal(err)
+	}
+	f.refusal = errors.New("no value")
+	if err := f.again(runOptions{answer: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantPending("secrets:codex")
+	if said := f.said.String(); f.asked != 1 || !strings.Contains(said, "warning: codex's secrets: no value") {
+		t.Errorf("asked %d times, said %q", f.asked, said)
+	}
+	var info api.VMInfo
+	if err := f.c.Call(t.Context(), api.MethodVMStatus, api.VMParams{VM: "app"}, &info); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.setup(runOptions{}).resume(t.Context(), info, "codex"); err == nil {
+		t.Error("the asked-for harness's failing step did not end the run")
+	}
+	f.wantPending("secrets:codex")
+	// Ctrl+C ends the run whatever the step.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.setup(runOptions{}).resume(ctx, info, "claude"); err == nil {
+		t.Error("an interrupted run went on")
+	}
+}
+
+// The secrets are pending from before the harness is added, and granted
+// after it.
+func TestAddingAHarnessRecordsItsStepFirst(t *testing.T) {
+	f := newSetupFixture(t)
+	if err := f.create(runOptions{answer: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{errInterrupted, nil} {
+		err := f.setup(runOptions{}).add(t.Context(), "codex", func() error {
+			f.wantPending("secrets:codex")
+			if slices.Contains(f.record().Egress.Secrets, "openai") {
+				t.Error("granted before the harness was added")
+			}
+			return failure
+		})
+		if !errors.Is(err, failure) {
+			t.Errorf("%v, want %v", err, failure)
+		}
+		if failure != nil {
+			f.wantPending("secrets:codex")
+		}
+	}
+	f.wantPending()
+	if !slices.Contains(f.record().Egress.Secrets, "openai") {
+		t.Error("not granted")
 	}
 }

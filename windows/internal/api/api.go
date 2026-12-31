@@ -237,9 +237,9 @@ type Project struct {
 	// Sync is SyncGit or SyncLive.
 	Sync string `json:"sync"`
 	// Pending are the setup steps glov has not done yet (project.SetupStep),
-	// which its next run finishes. None for a VM made before they were
-	// recorded.
-	Pending []string `json:"pending,omitempty"`
+	// which its next run finishes. Empty when all are done, nil when they
+	// were never recorded, as for a VM made before they were.
+	Pending []string `json:"pending,omitzero"`
 }
 
 // ProjectSetupParams are vm.projectSetup's: the steps to record as pending,

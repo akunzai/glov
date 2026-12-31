@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/egress"
+	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/store"
 )
 
@@ -101,8 +103,10 @@ func (d *Daemon) egressList(caller string, p api.EgressParams) (api.Egress, erro
 }
 
 // editEgress changes caller's isolated VM's policy under its lock; the
-// running proxy sees the change on its next connection.
-func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.Egress) error) (api.Egress, error) {
+// running proxy sees the change on its next connection. What the edit takes
+// away ends the setup step that gives it, in the same write (endSetupSteps);
+// deleted are secrets whose definitions are gone already.
+func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.Egress) error, deleted ...secret.Definition) (api.Egress, error) {
 	r, unlock, err := d.lockedIsolated(caller, ref)
 	if err != nil {
 		return api.Egress{}, err
@@ -112,10 +116,21 @@ func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.
 	if r.Egress != nil {
 		e = *r.Egress
 	}
+	// The edit may write into e's lists.
+	before := store.Egress{Allow: slices.Clone(e.Allow), Secrets: slices.Clone(e.Secrets), Repos: slices.Clone(e.Repos)}
 	if err := edit(r.Name, &e); err != nil {
 		return api.Egress{}, err
 	}
 	r.Egress = &e
+	defs := deleted
+	if d.Secrets != nil {
+		stored, err := d.Secrets.List()
+		if err != nil {
+			slog.Warn("cannot read the secrets, so a git secret taken away ends no setup step", "vm", r.Name, "err", err)
+		}
+		defs = append(stored, deleted...)
+	}
+	endSetupSteps(&r, before, defs)
 	if err := d.Store.Save(r); err != nil {
 		return api.Egress{}, err
 	}
