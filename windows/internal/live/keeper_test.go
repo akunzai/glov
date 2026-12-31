@@ -681,3 +681,17 @@ func TestKeeperEndsWhileItsLastHoldIsNotReleased(t *testing.T) {
 		})
 	}
 }
+
+func TestKeeperEndsWhenGlovdIsAwayAndRefusesByTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.g.set(func() { r.g.next = &proto.Conn{} })
+		r.g.restart(false)
+		for range 60 {
+			r.after(retryAfter)
+			r.g.set(func() { r.g.away = !r.g.away })
+		}
+		r.wantEnd("already kept in step by another glov share agent")
+	})
+}

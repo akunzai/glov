@@ -172,7 +172,7 @@ func connection(info api.VMInfo) string {
 // returns why, nil when ctx ended.
 func (k *Keeper) Run(ctx context.Context) error {
 	held := false                   // the share, in an earlier session
-	var lostAt, refusedAt time.Time // since when, in a row
+	var lostAt, refusedAt time.Time // since when, zeroed once it is taken
 	for {
 		began, e := k.session(ctx)
 		if began {
@@ -189,7 +189,7 @@ func (k *Keeper) Run(ctx context.Context) error {
 			if !held {
 				return e.err // another agent keeps it, say
 			}
-			lostAt = time.Time{}
+			lostAt = time.Time{} // it answers, so refusedAt bounds the wait
 			if refusedAt.IsZero() {
 				refusedAt = time.Now()
 				k.Log.Info("glovd did not give the share again yet", "err", e.err)
@@ -198,7 +198,6 @@ func (k *Keeper) Run(ctx context.Context) error {
 				return e.err
 			}
 		case lost:
-			refusedAt = time.Time{}
 			if lostAt.IsZero() {
 				lostAt = time.Now()
 				k.Log.Info("glovd went away; taking the share again once it is back", "err", e.err)
