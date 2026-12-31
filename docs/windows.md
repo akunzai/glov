@@ -247,7 +247,7 @@ glov share remove win11 proj        # files already synced stay in the guest
   as access denied; Windows reports replacing or deleting a held file the same way, so that failure says "in use or
   access denied".
 - Symbolic links in the host folder are never followed: they are skipped, listed as not synced, and their guest
-  paths are left alone. A `<subdir>` must be a real directory inside the share.
+  paths are left alone. So is what cannot be read on the Mac, such as a folder without permission. A `<subdir>` must be a real directory inside the share.
 - Syncing happens only when asked; there is no watcher. The VM must be running with its Guest Service ready.
 - One sync per share at a time. Stopping `share sync` (Ctrl-C, killing it) cancels its sync, in the guest too. A
   guest listing that makes no progress for 2 minutes is stopped with an error naming the file it was reading (another

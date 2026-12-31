@@ -8,8 +8,8 @@ import GlovCore
 struct HostTree {
     var files: [String: SyncPlan.HostFile] = [:]
     var dirs: Set<String> = []
-    /// Paths the sync does not mirror and leaves alone in the guest: symbolic links, special files and names Windows
-    /// cannot hold.
+    /// Paths the sync does not mirror and leaves alone in the guest: symbolic links, special files, names Windows
+    /// cannot hold, and what could not be read: left out of the tree without a word, it would be deleted in the guest.
     var skipped: [String] = []
     /// Files hashed by this scan; the others' hashes came from the cache.
     var hashed = 0
@@ -44,7 +44,14 @@ struct HostTree {
                 throw posixError(rel)
             }
             defer { closedir(dir) }
-            while let entry = readdir(dir) {
+            while true {
+                errno = 0  // readdir says an error and the end alike, but for errno
+                guard let entry = readdir(dir) else {
+                    guard errno != 0 else { break }
+                    guard !rel.isEmpty else { throw posixError(root) }
+                    tree.skipped.append(rel)
+                    break
+                }
                 let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
                     String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
                 }
@@ -52,7 +59,11 @@ struct HostTree {
                 if cancelled() { throw CancellationError() }
                 let path = rel.isEmpty ? name : rel + "/" + name
                 var st = stat()
-                guard fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }  // removed while listing
+                guard fstatat(dirfd(dir), name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    // Gone while listing, or there but not to be looked at (a directory without search permission).
+                    if errno != ENOENT, !excludes.excludes(path, isDir: false), !excludes.excludes(path, isDir: true) { tree.skipped.append(path) }
+                    continue
+                }
                 let type = st.st_mode & S_IFMT
                 let isDir = type == S_IFDIR
                 if excludes.excludes(path, isDir: isDir) { continue }
