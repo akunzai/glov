@@ -185,14 +185,15 @@ import Testing
         let cleanEnv: [String: String] = ["TERM": "xterm-256color"]
 
         // Allowed interactive management commands:
-        for args in [["vm", "list"], ["host", "install"], ["version"], ["egress", "list", "vm1"], ["secret", "list"]] {
+        for args in [["vm", "list"], ["host", "install"], ["version"], ["egress", "list", "vm1"], ["secret", "list"],
+                     ["agent", "claude"], ["agent", "codex", "--new"]] {
             #expect(UpdateCheck.shouldRunNotice(
                 arguments: args, environment: cleanEnv, isStderrTTY: true, version: releaseVersion, executablePath: releaseExe), "\(args)")
         }
 
         // Excluded commands, flags, environments, and dev builds:
         for args in [["mcp"], ["exec", "win11", "--", "true"], ["ssh", "win11"], ["ssh-relay", "win11"], ["cp", "a", "b"],
-                     ["guide"], ["agent", "claude"], ["host", "upgrade"], ["host", "update"],
+                     ["guide"], ["agent", "claude", "--help"], ["host", "upgrade"], ["host", "update"],
                      ["vm", "list", "--json"], ["vm", "list", "--help"], ["-h"], ["--version"]] {
             #expect(!UpdateCheck.shouldRunNotice(
                 arguments: args, environment: cleanEnv, isStderrTTY: true, version: releaseVersion, executablePath: releaseExe), "\(args)")
@@ -231,6 +232,12 @@ import Testing
         let cached = await UpdateCheck.checkNotice(
             currentVersion: releaseVersion, layout: layout, statePath: statePath, now: 1_000_000 + 3600, fetcher: newerFetcher)
         #expect(cached == first && newerFetcher.calls.withLock { $0 } == 1)
+
+        // glov agent prints the last check's answer, however old, without asking.
+        let agent = UpdateCheck.cachedNotice(currentVersion: releaseVersion, layout: layout, statePath: statePath)
+        #expect(agent == first && newerFetcher.calls.withLock { $0 } == 1)
+        #expect(UpdateCheck.cachedNotice(currentVersion: "0.4.0", layout: layout, statePath: statePath) == nil)
+        #expect(UpdateCheck.cachedNotice(currentVersion: releaseVersion, layout: layout, statePath: dir + "/none.json") == nil)
 
         // Once current matches latestSeen, cached notice stops showing.
         let afterUpgrade = await UpdateCheck.checkNotice(

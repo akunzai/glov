@@ -98,7 +98,10 @@ const (
 // previous install set. GLOV_KEEP_AWAKE=0 in the environment has glovd let
 // the host idle-sleep while VMs run, =1 undoes that, and unset keeps the
 // previous install's setting.
-func Install(srcDir, cache string, out io.Writer) error {
+//
+// elevate, if not nil, is InstallBrokerElevated: called when glov-broker is
+// missing or too old for this glovd.
+func Install(srcDir, cache string, elevate func(glov string) error, out io.Writer) error {
 	if winsec.Elevated() {
 		return errors.New("run glov host install from a non-elevated shell: glovd runs as you, and the files an elevated glovd made would belong to Administrators, which glov-broker refuses to boot")
 	}
@@ -161,23 +164,50 @@ func Install(srcDir, cache string, out io.Writer) error {
 	if !keepAwake {
 		fmt.Fprintf(out, "note: %s=0: the host may idle-sleep while VMs run; %s=1 glov host install keeps it awake again\n", keepawake.EnvKey, keepawake.EnvKey)
 	}
-	brokerNote(out)
+	settleBroker(elevate, out)
 	return nil
 }
 
-// brokerNote tells the user what is missing before VMs can start.
-func brokerNote(out io.Writer) {
+// settleBroker has elevate install glov-broker when VMs need it, and tells
+// the user what is still missing before VMs can start.
+func settleBroker(elevate func(glov string) error, out io.Writer) {
 	if serviceExists(LegacyName) {
 		fmt.Fprintln(out, "note: the old LocalSystem glovd service is still installed; `glov host install-broker` (elevated) removes it")
 	}
+	h, err := probeBroker()
+	if needsBroker(h, err) && elevate != nil {
+		glov := filepath.Join(BinDir(), "glov.exe")
+		if eerr := elevate(glov); errors.Is(eerr, errPlatformOff) {
+			fmt.Fprintf(out, "note: VMs cannot start yet: %v\n", eerr)
+			return
+		} else if eerr != nil {
+			fmt.Fprintf(out, "note: VMs cannot start until glov-broker is installed (%v): run this from an elevated PowerShell:\n  & '%s' host install-broker\n", eerr, glov)
+			return
+		}
+		h, err = probeBroker()
+	}
+	switch {
+	case err != nil:
+		fmt.Fprintf(out, "note: VMs cannot start yet: %v\n", err)
+	case needsBroker(h, nil):
+		fmt.Fprintf(out, "note: VMs cannot start yet: glov-broker %s is too old: upgrade it with `glov host install-broker` in an elevated shell\n", h.Version)
+	}
+}
+
+func probeBroker() (broker.Hello, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := broker.Dial(ctx)
+	return broker.Probe(ctx)
+}
+
+// needsBroker reports whether glov host install-broker settles what
+// broker.Probe returned: no broker running, or one too old for this glovd.
+// Any other failure, such as a pipe LocalSystem does not own, it would not.
+func needsBroker(h broker.Hello, err error) bool {
 	if err != nil {
-		fmt.Fprintf(out, "note: VMs cannot start yet: %v\n", err)
-		return
+		return errors.Is(err, broker.ErrNotInstalled)
 	}
-	c.Close()
+	return h.Protocol < broker.MinProtocol
 }
 
 func defaultCache() string { return filepath.Join(Home(), "cache") }

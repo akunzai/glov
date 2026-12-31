@@ -390,7 +390,8 @@ public enum SelfUpgrade {
     }
 }
 
-/// Daily once-per-24h interactive terminal notice for newer `glov` releases.
+/// Daily once-per-24h interactive terminal notice for newer `glov` releases. `glov agent` prints what the last check saw
+/// before its session and checks again in the background; the other commands wait for the check and print it last.
 public enum UpdateCheck {
     public static let interval: TimeInterval = 86_400
     public static let noticeTimeout: TimeInterval = 2.0
@@ -438,7 +439,7 @@ public enum UpdateCheck {
     }
 
     private static let allowedTopLevelCommands: Set<String> = [
-        "vm", "share", "snapshot", "egress", "secret", "host", "version",
+        "vm", "share", "snapshot", "egress", "secret", "host", "version", "agent",
     ]
 
     public static func shouldRunNotice(
@@ -475,6 +476,13 @@ public enum UpdateCheck {
         }
     }
 
+    /// The notice for the release the last check saw, however long ago, without asking GitHub.
+    public static func cachedNotice(currentVersion: String, layout: SelfUpgrade.InstallLayout, statePath: String) -> String? {
+        let latest = loadState(at: statePath).latestSeen
+        guard !latest.isEmpty, SelfUpgrade.Semver.isNewer(latest, than: currentVersion) else { return nil }
+        return formatNotice(latestVersion: latest, currentVersion: currentVersion, layout: layout)
+    }
+
     public static func checkNotice(
         currentVersion: String,
         layout: SelfUpgrade.InstallLayout,
@@ -484,10 +492,7 @@ public enum UpdateCheck {
     ) async -> String? {
         let state = loadState(at: statePath)
         if state.lastCheck > 0, now - state.lastCheck < interval {
-            guard !state.latestSeen.isEmpty, SelfUpgrade.Semver.isNewer(state.latestSeen, than: currentVersion) else {
-                return nil
-            }
-            return formatNotice(latestVersion: state.latestSeen, currentVersion: currentVersion, layout: layout)
+            return cachedNotice(currentVersion: currentVersion, layout: layout, statePath: statePath)
         }
         guard let release = try? await fetcher.fetchRelease(tag: nil, timeout: noticeTimeout) else {
             return nil

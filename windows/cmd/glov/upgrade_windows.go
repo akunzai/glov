@@ -174,7 +174,9 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 	if o.json {
 		cmd.Stdout, cmd.Stderr = &captured, &captured
 	} else {
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		// With a console, glov host install asks Windows for the administrator
+		// approval glov-broker needs.
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	}
 	if err := cmd.Run(); err != nil {
 		keep = true
@@ -186,6 +188,9 @@ func upgradeGlov(o upgradeOptions, cache string) error {
 	}
 
 	chk.Status = "upgraded"
+	// glov host install may have brought glov-broker up to date.
+	bs = checkBrokerUpdate(ctx, newBroker)
+	chk.BrokerUpdate, chk.BrokerUpdateReason = bs.Update, bs.Reason
 	// glov host install puts glov-broker.exe beside glov.exe in BinDir;
 	// an older release, without that, has it only in the unpacked folder.
 	brokerFrom := filepath.Join(service.BinDir(), "glov.exe")
@@ -278,17 +283,31 @@ func printJSON(v any) error {
 }
 
 // startNotice asks for the update notice in the background, when args may
-// print it; the channel gets the line, or "", within NoticeTimeout.
-func startNotice(args []string) <-chan string {
+// print it; the channel gets the line, or "", within NoticeTimeout. An
+// agent's session takes the console over for hours, so its notice is printed
+// here, from the last check, and this check is left to the next run.
+func startNotice(name string, args []string) <-chan string {
+	if name == "agent" {
+		args = append([]string{name}, args[1:]...) // glov claude is glov agent claude
+	}
 	self, _ := os.Executable()
 	if !upgrade.ShouldNotice(args, os.Getenv, isConsole(os.Stderr), version, self) {
 		return nil
 	}
+	state := upgrade.StatePath(service.Home())
+	if name == "agent" {
+		if line := upgrade.CachedNotice(version, state); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}
 	ch := make(chan string, 1)
 	go func() {
 		client := upgrade.NewClient("glov/"+version, os.Getenv)
-		ch <- upgrade.CheckNotice(context.Background(), client, version, upgrade.StatePath(service.Home()), time.Now())
+		ch <- upgrade.CheckNotice(context.Background(), client, version, state, time.Now())
 	}()
+	if name == "agent" {
+		return nil
+	}
 	return ch
 }
 

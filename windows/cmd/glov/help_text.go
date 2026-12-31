@@ -15,7 +15,10 @@ once); it also removes the old LocalSystem glovd`},
 	{path: "host install", summary: "Install or upgrade glovd for you, started at sign-in", forms: []helpForm{
 		{"host install [--cache DIR]", `Install or upgrade glovd for you, in your glov home
 (%LOCALAPPDATA%\glov, or GLOV_HOME), started at
-sign-in; no elevation. --cache moves the image cache
+sign-in. On a console, Windows asks for administrator
+approval when glov-broker is missing or too old; with
+Virtual Machine Platform off, it says to turn that on.
+--cache moves the image cache
 to another local drive, and an upgrade without it
 keeps the previous one`},
 	}},
@@ -38,7 +41,8 @@ protocol or revision changed. --version installs
 that tag, --force the same version again, --dry-run
 shows the plan. Refused for a development build.
 Management commands also check once a day on a
-console and print a line when a release is newer;
+console and print a line when a release is newer, and
+glov claude, codex and agy before their session;
 GLOV_SKIP_UPDATE_CHECK=1 mutes it`},
 	}},
 	{path: "vm create", summary: "Create an isolated Linux VM, or a Windows 11 VM", forms: []helpForm{

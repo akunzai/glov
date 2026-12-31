@@ -118,7 +118,7 @@ public struct VMConfigurator {
         case .qemu:
             let qemuImg: String
             do { qemuImg = try findTool("qemu-img") } catch {
-                throw ProvisionError("\(error) (brew install qemu): needed to inspect and resize the qcow2 disk")
+                throw ProvisionError("\(error) (brew install akunzai/tap/glov-qemu): needed to inspect and resize the qcow2 disk")
             }
             let info = try run(qemuImg, ["info", "--output=json", disk])
             guard info.status == 0 else {

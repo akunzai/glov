@@ -52,7 +52,7 @@ func main() {
 	}
 	var notice <-chan string
 	if cmd.remote.host == "" && cmd.name != "relay" {
-		notice = startNotice(os.Args[1:])
+		notice = startNotice(cmd.name, os.Args[1:])
 	}
 	if err := run(cmd); err != nil {
 		if code, ok := errors.AsType[exitCode](err); ok {
@@ -90,7 +90,11 @@ func run(cmd command) error {
 				return err
 			}
 		}
-		return service.Install(filepath.Dir(self), cache, os.Stdout)
+		var elevate func(string) error
+		if isConsole(os.Stdin) && isConsole(os.Stderr) {
+			elevate = service.InstallBrokerElevated
+		}
+		return service.Install(filepath.Dir(self), cache, elevate, os.Stdout)
 	case "service uninstall":
 		return service.Uninstall(os.Stdout)
 	case "service install-broker":

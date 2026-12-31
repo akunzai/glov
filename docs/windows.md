@@ -163,7 +163,7 @@ glov does not draw the pointer that is then missing from the screen.
 ## Give memory back to macOS
 
 A Windows guest keeps every page it ever touched, so a VM with 12G holds close to 12G on the Mac even when Windows uses
-far less. A VM made by `glov vm create` while `glov-qemu` is installed (see [install.md](install.md)) gets a
+far less. A VM made by `glov vm create` while `glov-qemu` is installed (see [Installation](INSTALL.md#requirements-on-a-mac)) gets a
 virtio-balloon device, and `glov vm balloon` asks the guest to hand memory back. Such a VM starts in auto, where glovd
 picks the target from what the guest uses:
 
