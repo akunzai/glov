@@ -32,7 +32,16 @@ snapshot's egress settings without giving back hosts, private hosts or MCP edits
 
 ## How it runs
 
-glov runs in two parts:
+```mermaid
+flowchart LR
+  client["MCP client"] -- stdio --> mcp["glov mcp"]
+  cli["glov CLI"] --> d["glovd<br/>runs as you"]
+  mcp --> d
+  d -- "named pipe" --> b["glov-broker<br/>Windows service"]
+  b --> hcs["Host Compute Service<br/>Linux or Windows guest"]
+```
+
+glov runs in two parts, and talks to the Guest Service in each guest over `hv_sock`:
 
 - **glov-broker**, a Windows service running as SYSTEM, makes the Host Compute Service calls a user cannot: it
   creates, starts and stops the VMs, and makes the [networks](networking.md#windows-vms-on-a-windows-host) Windows VMs

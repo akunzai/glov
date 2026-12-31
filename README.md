@@ -20,27 +20,20 @@ On a Mac:
 - `glov view <vm>` opens a window onto a running VM (`--read-only` forwards no input).
 - A small **Guest Service** (Go) runs in each guest and talks to the host over virtio-serial (Windows) or vsock (Linux).
 
-On a Windows PC, the same `glov` commands and MCP tools drive Linux guests (Ubuntu or Debian) and Windows 11 guests
-through Windows' Host Compute Service, with `glovd` running as the user, a small `glov-broker` service making the HCS calls
-that need SYSTEM, and the Guest Service on `hv_sock`. It also has
-isolated harness VMs (Linux), disk-only snapshots and `glov view` for Windows VMs, but no live snapshots.
-
-`glov --remote <host> view <vm>` opens that window onto a VM of another computer, over your own SSH, between Macs and
-Windows PCs in any direction ([Remote access](docs/remote.md)).
-
 ```mermaid
 flowchart LR
   client["MCP client"] -- stdio --> mcp["glov mcp"]
-  cli["glov CLI"] --> d
-  mcp -- "unix socket (Mac)<br/>named pipe (Windows)" --> d["glovd<br/>LaunchAgent / per-user process"]
-  d --> q["QEMU + HVF<br/>Windows guest (Mac)"]
-  d --> vz["Virtualization.framework<br/>Linux guest (Mac)"]
-  d -- "named pipe" --> b["glov-broker<br/>Windows service"]
-  b --> hcs["Host Compute Service<br/>Linux or Windows guest (Windows)"]
-  q -- virtio-serial --> wa["Guest Service"]
-  vz -- vsock --> la["Guest Service"]
-  hcs -- hv_sock --> ha["Guest Service"]
+  cli["glov CLI"] --> d["glovd"]
+  mcp --> d
+  d --> q["QEMU + HVF<br/>Windows guest"]
+  d --> vz["Virtualization.framework<br/>Linux guest"]
 ```
+
+On a Windows PC, the same `glov` commands and MCP tools drive Linux and Windows 11 guests through Windows' Host Compute
+Service, without live snapshots: see [Windows host](docs/windows-host.md#how-it-runs).
+
+`glov --remote <host> view <vm>` opens that window onto a VM of another computer, over your own SSH, between Macs and
+Windows PCs in any direction ([Remote access](docs/remote.md)).
 
 Status: glov is in early use by its author. Each release has a macOS arm64 and a Windows x64 archive, installed without administrator rights except for the Windows broker, once ([Installation](docs/INSTALL.md)).
 
