@@ -185,20 +185,42 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 			added = append(added, h)
 		}
 	}
+	if err := withInstallHosts(ctx, c, name, added, func() error {
+		if err := installHarnesses(ctx, c, name, profiles); err != nil {
+			return err
+		}
+		return installTools(ctx, c, name, tools)
+	}); err != nil {
+		return err
+	}
+	if noHostConfig {
+		fmt.Printf("%s: host config not copied (--no-host-config)\n", name)
+	} else if err := copyHostConfig(ctx, c, name, profiles); err != nil {
+		return err
+	}
+	return linkSessions(ctx, c, name, profiles, shares)
+}
+
+// withInstallHosts runs install while the VM may also reach added, and takes
+// those hosts away again.
+func withInstallHosts(ctx context.Context, c caller, name string, added []string, install func() error) error {
 	if len(added) > 0 {
+		// Not ctx, here and below: an interrupted call may still have allowed
+		// the hosts, and an interrupted install must still take them away.
+		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
 		var e api.Egress
-		if err := call(ctx, c, api.MethodEgressAllow, api.EgressParams{VM: name, Hosts: added}, &e); err != nil {
+		if err := call(actx, c, api.MethodEgressAllow, api.EgressParams{VM: name, Hosts: added}, &e); err != nil {
 			return err
 		}
 		fmt.Printf("%s: allowed for the install: %s\n", name, strings.Join(added, ", "))
 	}
-	failure := installHarnesses(ctx, c, name, profiles)
+	failure := ctx.Err()
 	if failure == nil {
-		failure = installTools(ctx, c, name, tools)
+		failure = install()
 	}
 	if len(added) > 0 {
-		// Not ctx: an interrupted install must still take the hosts away.
-		rctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		var e api.Egress
 		if err := call(rctx, c, api.MethodEgressRemove, api.EgressParams{VM: name, Hosts: added}, &e); err != nil {
@@ -214,18 +236,10 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 			fmt.Printf("%s: install hosts removed; %s\n", name, describeAllowlist(e))
 		}
 	}
-	if failure != nil {
-		if ctx.Err() != nil {
-			return exitCode(130)
-		}
-		return failure
+	if failure != nil && ctx.Err() != nil {
+		return exitCode(130)
 	}
-	if noHostConfig {
-		fmt.Printf("%s: host config not copied (--no-host-config)\n", name)
-	} else if err := copyHostConfig(ctx, c, name, profiles); err != nil {
-		return err
-	}
-	return linkSessions(ctx, c, name, profiles, shares)
+	return failure
 }
 
 // waitForUser waits up to signInTimeout for the guest user's tty1 sign-in.

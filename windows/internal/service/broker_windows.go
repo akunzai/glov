@@ -83,17 +83,21 @@ func InstallBroker(srcDir string, out io.Writer) error {
 			return err
 		}
 	}
-	if err := copyBinaries(srcDir, BrokerInstallDir(), []string{BrokerBinary}); err != nil {
-		if existing {
-			if serr := s.Start(); serr != nil {
-				return fmt.Errorf("%w; glov-broker did not start again either: %v", err, serr)
-			}
-			return fmt.Errorf("%w; glov-broker is running again, not upgraded", err)
+	// failed starts the broker that was stopped above again.
+	failed := func(err error) error {
+		if !existing {
+			return err
 		}
-		return err
+		if serr := s.Start(); serr != nil {
+			return fmt.Errorf("%w; glov-broker did not start again either: %v", err, serr)
+		}
+		return fmt.Errorf("%w; glov-broker is running again, but the upgrade is not complete: run glov host install-broker again", err)
+	}
+	if err := copyBinaries(srcDir, BrokerInstallDir(), []string{BrokerBinary}); err != nil {
+		return failed(err)
 	}
 	if err := winsec.CreateDataDir(BrokerDataDir(), ""); err != nil {
-		return err
+		return failed(err)
 	}
 	// Exists after a previous install; anything else shows when it is used.
 	_ = eventlog.InstallAsEventCreate(BrokerName, eventlog.Error|eventlog.Warning|eventlog.Info)
@@ -102,13 +106,13 @@ func InstallBroker(srcDir string, out io.Writer) error {
 	if existing {
 		cfg, err := s.Config()
 		if err != nil {
-			return err
+			return failed(err)
 		}
 		cfg.BinaryPathName = windows.EscapeArg(exe)
 		cfg.StartType = mgr.StartAutomatic
 		cfg.Description = brokerDescription
 		if err := s.UpdateConfig(cfg); err != nil {
-			return fmt.Errorf("update the glov-broker service: %w", err)
+			return failed(fmt.Errorf("update the glov-broker service: %w", err))
 		}
 	} else {
 		s, err = m.CreateService(BrokerName, exe, mgr.Config{
@@ -125,10 +129,10 @@ func InstallBroker(srcDir string, out io.Writer) error {
 		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
 	}, uint32((24 * time.Hour).Seconds())); err != nil {
-		return fmt.Errorf("set glov-broker's recovery actions: %w", err)
+		return failed(fmt.Errorf("set glov-broker's recovery actions: %w", err))
 	}
 	if err := setPreShutdownTimeout(s, PreShutdownTimeout); err != nil {
-		return err
+		return failed(err)
 	}
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("start glov-broker: %w", err)
