@@ -379,6 +379,87 @@ func TestAConflictStopsAndTheNextLandOnlyGivesTheBranchBack(t *testing.T) {
 	}
 }
 
+// conflicted is a land of three guest commits, the second of which stopped.
+func conflicted(t *testing.T) *pair {
+	p := newPair(t)
+	p.push()
+	p.commit(p.guest, "b.txt", "b\n")
+	p.commit(p.guest, "a.txt", "guest\n")
+	p.commit(p.guest, "c.txt", "c\n")
+	p.commit(p.Dir, "a.txt", "host\n")
+	p.refused(p.Land("", agree), "the cherry-pick stopped")
+	return p
+}
+
+// Work of the owner's own on the branch does not finish an aborted land.
+func TestAnAbortedLandAsksAgainAfterACommitOfTheOwners(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.in(p.Dir, "cherry-pick", "--abort")
+	p.write(p.Dir, "own.txt", "own\n")
+	p.in(p.Dir, "add", "own.txt")
+	p.in(p.Dir, "commit", "-q", "-m", "own")
+	before := p.in(p.guest, "rev-parse", "main")
+	var asked []string
+	p.refused(p.Land("", func(q, _ string) error { asked = append(asked, q); return errors.New("not landed") }), "not landed")
+	if len(asked) != 2 || !strings.Contains(asked[0], "without them") || !strings.Contains(asked[1], "make them again on main") {
+		t.Errorf("asked %q", asked)
+	}
+	if got := p.in(p.guest, "rev-parse", "main"); got != before || p.landRefs() != "" {
+		t.Errorf("the guest's main moved: %v, land state %q", got != before, p.landRefs())
+	}
+}
+
+func TestASkippedCommitIsNamedBeforeTheGuestLosesIt(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.in(p.Dir, "cherry-pick", "--skip")
+	before, asked, about := p.in(p.guest, "rev-parse", "main"), "", "-"
+	p.log = nil
+	p.refused(p.Land("", func(q, c string) error { asked, about = q, c; return errors.New("not landed") }), "not landed; to land it too: git cherry-pick ")
+	p.said("left out 1 commit of glov-t/main")
+	p.said(" a.txt (agent)")
+	if !strings.Contains(asked, "without it") || about != "" || p.in(p.guest, "rev-parse", "main") != before {
+		t.Errorf("asked %q about %q", asked, about)
+	}
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.in(p.guest, "log", "--format=%s", "-2"); got != "c.txt\nb.txt" || p.read(p.guest, "a.txt") != "host\n" || p.landRefs() != "" {
+		t.Errorf("the guest has %q, land state %q", got, p.landRefs())
+	}
+}
+
+// The only commit, skipped or made again as the owner's own: the owner can
+// say that the guest is to have the branch as it is.
+func TestALandWhoseCommitsAreNotRecognisedCanEnd(t *testing.T) {
+	t.Parallel()
+	for _, own := range []bool{false, true} {
+		p := newPair(t)
+		p.push()
+		p.commit(p.guest, "a.txt", "guest\n")
+		p.commit(p.Dir, "a.txt", "host\n")
+		p.refused(p.Land("", agree), "the cherry-pick stopped")
+		if own {
+			p.write(p.Dir, "a.txt", "both\n")
+			p.in(p.Dir, "commit", "-q", "-a", "--reset-author", "-m", "mine")
+		} else {
+			p.in(p.Dir, "cherry-pick", "--skip")
+		}
+		if err := p.Land("", func(q, _ string) error {
+			if !strings.Contains(q, "without it") {
+				return errors.New(q)
+			}
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+		if p.in(p.guest, "rev-parse", "main") != p.in(p.Dir, "rev-parse", "main") || p.landRefs() != "" {
+			t.Errorf("own %v: the guest did not get main, land state %q", own, p.landRefs())
+		}
+	}
+}
+
 func TestAGuestThatCommittedMeanwhileKeepsItsBranch(t *testing.T) {
 	t.Parallel()
 	p := newPair(t)
@@ -430,6 +511,22 @@ func TestUnlandedAreTheGuestsCommitsNoLocalBranchHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlanded("glov-t/side: 1 commit HEAD lacks")
+}
+
+func TestCommitsThatCannotBeComparedAreNotCalledLanded(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.in(p.Dir, "checkout", "-q", "--orphan", "empty")
+	p.in(p.Dir, "branch", "-q", "-D", "main")
+	if got, err := p.Unlanded(); err != nil || len(got) != 1 || !strings.Contains(got[0], "glov-t/main: could not be compared") {
+		t.Errorf("Unlanded = %q, %v", got, err)
+	}
+	p.Dir += "/moved"
+	if got, err := p.Unlanded(); err == nil {
+		t.Errorf("Unlanded of a folder that is gone = %q", got)
+	}
 }
 
 func TestForgetRemovesTheRemoteAndTheLandState(t *testing.T) {

@@ -132,7 +132,9 @@ the modes existed shares the project live, and each run reminds you of it. In gi
   guest the branch back (`--force-with-lease` against what it fetched), so the agent can push it and open a pull
   request with your signatures intact. The agent must not amend or rebase landed commits; new ones need another land.
   - A commit that does not apply stops the cherry-pick for you: resolve it and `git cherry-pick --continue` (or
-    `--abort`), then run `glov vm land` again, which only gives the branch back.
+    `--abort`), then run `glov vm land` again. With all commits landed it only gives the branch back; otherwise it
+    names the missing ones and asks, in a terminal, whether the guest gets the branch without them. After an abort, no
+    starts the land anew.
   - If the guest committed in the meantime it keeps its branch; the next land takes only what it added.
   - A branch with merge commits from the guest is landed by hand.
 - `glov vm delete` of a project's VM first lists the guest's commits that no local branch has, by content, and asks
@@ -189,7 +191,9 @@ the mode. A setup left unfinished is finished by the next run, as on the Mac. In
   guest the branch back (`--force-with-lease` against what it fetched), so the agent can push it and open a pull
   request with your signatures intact. The agent must not amend or rebase landed commits; new ones need another land.
   - A commit that does not apply stops the cherry-pick for you: resolve it and `git cherry-pick --continue` (or
-    `--abort`), then run `glov vm land` again, which only gives the branch back.
+    `--abort`), then run `glov vm land` again. With all commits landed it only gives the branch back; otherwise it
+    names the missing ones and asks, in a terminal, whether the guest gets the branch without them. After an abort, no
+    starts the land anew.
   - If the guest committed in the meantime it keeps its branch; the next land takes only what it added.
   - A branch with merge commits from the guest is landed by hand.
 - `glov vm delete` of a project's VM first lists the guest's commits that no local branch has, by content, and asks
