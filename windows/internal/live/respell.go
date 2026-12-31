@@ -27,9 +27,6 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 	}
 	var made []string // only in the guest
 	for p := range guest {
-		if gd, ok := e.gitDir(p); ok && (busy[gd] || strings.HasSuffix(p, ".lock")) {
-			continue
-		}
 		if host.at(p) == nil && e.Base.at(p) == nil {
 			made = append(made, p)
 		}
@@ -41,6 +38,10 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 	for p := range e.Base {
 		folded[strings.ToLower(p)] = path.Base(p)
 	}
+	gitHolds := func(p string) bool {
+		gd, ok := e.gitDir(p)
+		return ok && (busy[gd] || strings.HasSuffix(p, ".lock"))
+	}
 	slices.Sort(made) // a directory before what it holds
 	for _, p := range made {
 		was, ok := folded[strings.ToLower(p)]
@@ -48,7 +49,7 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 			continue
 		}
 		from := path.Join(path.Dir(p), was)
-		if e.Base.at(from) == nil {
+		if e.Base.at(from) == nil || gitHolds(from) || gitHolds(p) {
 			continue
 		}
 		if err := e.stat([]string{from}, host, guest); err != nil {
@@ -63,7 +64,15 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 				return err
 			}
 		}
-		done, err := r.Respell(from, p)
+		var done bool
+		var err error
+		// GitDirs names a git directory by its old name, and its protection
+		// hangs on that.
+		if slices.ContainsFunc(e.GitDirs, func(g string) bool { return g == from || strings.HasPrefix(g, from+"/") }) {
+			err = ErrHeld
+		} else {
+			done, err = r.Respell(from, p)
+		}
 		if err != nil {
 			held := State{Other: true, Held: true}
 			host[from], host[p] = held, held

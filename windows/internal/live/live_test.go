@@ -707,3 +707,34 @@ func TestAFolderRenamedOnlyInCaseIsRenamedOnTheHost(t *testing.T) {
 		}
 	}
 }
+
+func TestAGitDirectoryIsNotRenamedOnlyInCase(t *testing.T) {
+	h, g := foldHost{newSide("host"), map[string]bool{}}, newSide("guest")
+	e := &Engine{Host: h, Guest: g, GitDirs: []string{"Sub/.git"}}
+	h.dirs["Sub"], h.dirs["Sub/.git"] = true, true
+	h.files["Sub/.git/HEAD"], h.files["Sub/.git/Refs"] = "ref", "r"
+	if _, err := e.Round(true, nil); err != nil {
+		t.Fatal(err)
+	}
+	want := maps.Clone(h.files)
+	for _, to := range []string{"sub", "Sub/.GIT"} {
+		moved := maps.Clone(g.files)
+		dirs := maps.Clone(g.dirs)
+		from := map[string]string{"sub": "Sub", "Sub/.GIT": "Sub/.git"}[to]
+		moveBelow(g.files, from, to)
+		moveBelow(g.dirs, from, to)
+		for _, full := range []bool{false, true} {
+			r, err := e.Round(full, []string{from, to})
+			if err != nil || !maps.Equal(h.files, want) || !errors.Is(r.Retry[to], ErrHeld) {
+				t.Errorf("%s, full %v: host %v, %+v, %v", to, full, h.files, r, err)
+			}
+		}
+		g.files, g.dirs = moved, dirs
+	}
+	// Git at work on the host keeps its files' names too.
+	h.files["Sub/.git/index.lock"] = ""
+	moveBelow(g.files, "Sub/.git/Refs", "Sub/.git/refs")
+	if _, err := e.Round(true, nil); err != nil || h.files["Sub/.git/Refs"] != "r" {
+		t.Errorf("while git works: host %v, %v", h.files, err)
+	}
+}

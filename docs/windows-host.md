@@ -253,8 +253,10 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
 - A guest file whose name a Windows folder cannot hold as itself is not copied to the host: a name ending in a dot or
   a space, a device name such as `NUL`, `CON` or `COM1` (with any extension), or one holding `\ : * ? " < > |` or a
   control character. The agent's log lists them.
-- A Windows folder holds one of two names that differ only in upper and lower case. When the guest has both, the second
-  stays in the guest only, and the agent's log names it. A rename that changes only the case is carried over.
+- A Windows folder holds one of two names that differ only in upper and lower case. When the guest has both, the
+  second stays in the guest only, and the agent's log names it. A rename that changes only the case is carried over,
+  but not that of a git directory or of a folder above one: that one waits until it has its old name again, or the new
+  one on Windows too.
 - With `core.autocrlf=true` on Windows, the checkout has CRLF line endings and git in the guest shows those files as
   modified. Pin `eol=lf` in `.gitattributes`, or check the repository out with `core.autocrlf=false`.
 - A file or folder that cannot be read on one side stays on the other, and the agent tries it again. If the guest's copy
