@@ -251,6 +251,11 @@ func githubAPI(path string) RepoTarget {
 		if len(s) >= 6 && lower[3] == "issues" && slices.Contains([]string{"timeline", "sub_issues", "sub_issue", "parent", "dependencies"}, noFormat(lower[5])) {
 			return unknownTarget("GitHub's " + lower[5] + " of an issue reaches issues of other repositories")
 		}
+		// compare/main...owner:branch reads a fork's branch; no branch has a
+		// colon in its name.
+		if len(s) >= 5 && lower[3] == "compare" && strings.Contains(strings.Join(s[4:], "/"), ":") {
+			return unknownTarget("GitHub's compare with owner:branch reaches another repository")
+		}
 		return repoTarget(lower[1] + "/" + lower[2])
 	case lower[0] == "repositories":
 		return unknownTarget("a repository named by its number")
@@ -304,6 +309,10 @@ func gitlabAPI(path string) RepoTarget {
 		}
 		if rest = lowerAll(rest); len(rest) >= 3 && slices.Contains(gitlabLeadsOut[rest[0]], noFormat(rest[2])) {
 			return unknownTarget("GitLab's " + noFormat(rest[2]) + " of " + rest[0] + " reaches other projects")
+		}
+		// Whole, as its from_project_id is not in the path.
+		if len(rest) >= 2 && rest[0] == "repository" && noFormat(rest[1]) == "compare" {
+			return unknownTarget("GitLab's repository/compare may read another project (from_project_id); compare with git")
 		}
 		return repoTarget(strings.ToLower(strings.Join(parts, "/")))
 	}

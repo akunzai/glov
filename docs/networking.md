@@ -409,8 +409,10 @@ private repository answers it `401`, after which git asks its credential helper 
   may only read (`GET`, `HEAD`, `OPTIONS`), and on GitLab not with a format (`/<group>.atom`, a feed of all projects).
 - An issue's or merge request's paths that lead to other repositories are refused: GitHub's `timeline`, `sub_issues`,
   `sub_issue`, `parent` and `dependencies`; GitLab's `links`, `related_merge_requests`, `closed_by`, `move`, `clone`,
-  `closes_issues`, `related_issues`, `blocks` and `blockees`. A request target may hold only visible ASCII without `#`.
-  The body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names.
+  `closes_issues`, `related_issues`, `blocks` and `blockees`. So is GitHub's `compare` with `owner:branch`, a fork's
+  branch, and GitLab's `repository/compare`, whose `from_project_id` names another project. A request target may hold only visible ASCII without `#`.
+  The body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names,
+  and starts a commit from the project its `start_project` names.
 - GitHub GraphQL (`/graphql`, `/api/graphql`) is read whole (at most 256 KiB, with a `Content-Length`), parsed, and
   sent on only when every part passes; a query the proxy cannot parse is refused, as are a query string, a
   block string (`"""`: pass the text in a variable), several operations without an `operationName`, more than 64
@@ -426,8 +428,10 @@ private repository answers it `401`, after which git asks its credential helper 
   - Inside a repository, fields that lead to another repository (`forks`, cross-referenced issues, `repository`) are
     refused, and fields that lead to a person or project (`owner`, `author`, `assignees`, `projectsV2`) are read by
     the person rules. A fork's `parent` or `source` and a pull request's `headRepository` or `baseRepository` are
-    read for their identity only: fields without a selection set (not `title` or `body`), `owner`, `defaultBranchRef`;
-    so are an issue's `linkedBranches` (`ref`) and the `commit` of an event in a timeline (not its message or files).
+    read for their identity only: a fixed list of fields (`id`, `name`, `url`, `state`, `description`; not `title`,
+    `tarballUrl` or `tempCloneToken`), `owner`, `defaultBranchRef`;
+    so are an issue's `linkedBranches` (`ref`), a pull request's `headRef`, a branch's `compare` (`aheadBy`, `behindBy`,
+    `status`) and the `commit` or `ref` of an event in a timeline (not a commit's message or files).
     A nested field with a `repositoryId` argument is refused.
   - Under a person or project only fields without a selection set (`login`, `title`), other people
     (`requestedReviewer`) and `nodes`, `edges`, `node`, `pageInfo` are read: its `repositories`, `issues` or `items`

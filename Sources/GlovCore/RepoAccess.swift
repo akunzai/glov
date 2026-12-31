@@ -131,6 +131,10 @@ public enum RepoAccess {
             if s.count >= 6, lower[3] == "issues", ["timeline", "sub_issues", "sub_issue", "parent", "dependencies"].contains(noFormat(lower[5])) {
                 return .unknown("GitHub's \(lower[5]) of an issue reaches issues of other repositories")
             }
+            // `compare/main...owner:branch` reads a fork's branch; no branch has a colon in its name.
+            if s.count >= 5, lower[3] == "compare", s[4...].contains(where: { $0.unicodeScalars.contains(":") }) {
+                return .unknown("GitHub's compare with owner:branch reaches another repository")
+            }
             return .repo("\(lower[1])/\(lower[2])")
         case "repositories": return .unknown("a repository named by its number")
         case "search": return .unknown("search reaches every repository the token can read")
@@ -148,7 +152,8 @@ public enum RepoAccess {
     ]
 
     /// A path segment without the format a server may take after it (`links.json`).
-    private static func noFormat(_ segment: String) -> String { String(segment.prefix { $0 != "." }) }
+    /// By bytes: a dot with an accent after it is another Character.
+    private static func noFormat(_ segment: String) -> String { String(Substring(segment.utf8.prefix { $0 != UInt8(ascii: ".") })) }
 
     private static func gitlabAPI(_ path: String) -> RepoTarget {
         // A project's path is one segment with its slashes encoded (`group%2Fproject`), so split before decoding.
@@ -163,6 +168,10 @@ public enum RepoAccess {
             }
             if rest.count >= 3, let leadsOut = gitlabLeadsOut[rest[0].lowercased()], leadsOut.contains(noFormat(rest[2].lowercased())) {
                 return .unknown("GitLab's \(noFormat(rest[2].lowercased())) of \(rest[0].lowercased()) reaches other projects")
+            }
+            // Whole, as its `from_project_id` is not in the path.
+            if rest.count >= 2, rest[0].lowercased() == "repository", noFormat(rest[1].lowercased()) == "compare" {
+                return .unknown("GitLab's repository/compare may read another project (from_project_id); compare with git")
             }
             return .repo(parts.joined(separator: "/").lowercased())
         }
@@ -263,19 +272,27 @@ public enum GraphQLRepos {
                                         // a project item's values: linked pull requests may sit in other repositories
                                         "fieldValues", "fieldValueByName"]
     static let projects: Set<String> = ["project", "projectV2", "projectsV2", "projects", "recentProjects"]
-    /// These hold events, whose `commit` may be another repository's.
+    /// These hold events, whose `commit` or `ref` may be another repository's.
     static let timelines: Set<String> = ["timelineItems", "timeline"]
     /// Connection plumbing a person's leaf fields may sit under.
     static let plumbing: Set<String> = ["nodes", "edges", "node", "pageInfo"]
     /// Fields inside a repository that lead to another one gh reads the identity of: a fork's upstream, a pull
-    /// request's head and base, an issue's linked branches. (`Issue.parent`, a sub-issue's parent, is read the same way:
-    /// its ID and URL only.)
-    static let peers: Set<String> = ["parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches"]
-    /// Fields of another repository's identity that may be opened under `peers`, and the leaves read there.
+    /// request's head and base, an issue's linked branches. (`Issue.parent`, a sub-issue's parent, is read the same
+    /// way.) `headRef` is a branch of the fork a pull request comes from, and `compare` takes `owner:branch` of any fork.
+    static let peers: Set<String> = ["parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches",
+                                     "headRef", "compare"]
+    /// Fields of another repository's identity that may be opened under `peers`.
     static let peerFields: Set<String> = ["owner", "defaultBranchRef", "ref", "parent", "source"]
-    /// Leaves of an issue, pull request (`Issue.parent` is read here too) or commit that hold its content.
-    static let peerContent: Set<String> = ["title", "body", "bodyText", "bodyHTML", "text",
-                                           "message", "messageBody", "messageBodyHTML", "messageHeadline", "messageHeadlineHTML"]
+    /// The only fields without a selection set read of another repository, its commits, issues and pull requests: what
+    /// identifies them, and what gh reads of a fork's upstream. A list of what to refuse would miss fields that hold
+    /// content or a token (`titleHTML`, `tarballUrl`, `tempCloneToken`) and every one GitHub adds.
+    static let peerLeaves: Set<String> = [
+        "__typename", "id", "databaseId", "name", "nameWithOwner", "login", "url", "resourcePath",
+        "sshUrl", "number", "state", "stateReason", "oid", "abbreviatedOid", "prefix", "description",
+        "isPrivate", "isFork", "isArchived", "visibility", "hasIssuesEnabled", "hasWikiEnabled", "viewerPermission", "totalCount",
+        "cursor", "hasNextPage", "hasPreviousPage", "startCursor", "endCursor",
+        "aheadBy", "behindBy", "status", // of `compare`, for `gh pr update-branch`
+    ]
     /// Mutation arguments ending in `Url` that GitHub only stores; any other must name an allowed repository.
     static let storedURLs: Set<String> = ["detailsUrl", "environmentUrl", "homepageUrl", "imageUrl", "logUrl", "websiteUrl"]
     /// The most levels a query's selections and values may nest, fragments opened. The checks recurse on them, on a
@@ -434,7 +451,7 @@ public enum GraphQLRepos {
             case .repo, .event:
                 if timelines.contains(field.name) || scope == .event && plumbing.contains(field.name) {
                     if let r = walk(field.selections, .event, fragments, depth: depth + 1) { return r }
-                } else if peers.contains(field.name) || scope == .event && field.name == "commit" {
+                } else if peers.contains(field.name) || scope == .event && ["commit", "ref"].contains(field.name) {
                     if let r = walk(field.selections, .peer, fragments, depth: depth + 1) { return r }
                 } else if elsewhere.contains(field.name) {
                     return "GraphQL field \(field.name) leads outside the allowed repository"
@@ -444,7 +461,7 @@ public enum GraphQLRepos {
                     return r
                 }
             case .peer:
-                guard field.selections.isEmpty && !peerContent.contains(field.name) || plumbing.contains(field.name) || peerFields.contains(field.name) else {
+                guard field.selections.isEmpty && peerLeaves.contains(field.name) || plumbing.contains(field.name) || peerFields.contains(field.name) else {
                     return "GraphQL field \(field.name) reads more of another repository than its name"
                 }
                 if let r = walk(field.selections, field.name == "owner" ? .person : .peer, fragments, depth: depth + 1) { return r }
