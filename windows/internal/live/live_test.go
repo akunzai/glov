@@ -542,3 +542,12 @@ func TestAHeldPathInStepIsNotDeletedOnTheOtherSide(t *testing.T) {
 	p.round(false, "a", "d", "d/b")
 	p.inStep()
 }
+
+func TestHeldAtLooksAboveAnyName(t *testing.T) {
+	s := Snapshot{"d": {Other: true, Held: true}}
+	for p, want := range map[string]bool{"d": true, "d/a/b": true, "da": false, "": false, "/": false, "/d": false, "//x": false, "../d": false, "./g": false} {
+		if got := heldAt(s, p); got != want {
+			t.Errorf("%q: %v", p, got)
+		}
+	}
+}

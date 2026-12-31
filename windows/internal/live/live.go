@@ -303,12 +303,17 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 // heldAt reports whether p or a directory above it could not be read: what
 // p holds is then unknown, not nothing.
 func heldAt(s Snapshot, p string) bool {
-	for ; p != "." && p != ""; p = path.Dir(p) {
+	// Not path.Dir, which stays at "/": a hostile guest names what it likes.
+	for {
 		if st := s.at(p); st != nil && st.Held {
 			return true
 		}
+		i := strings.LastIndexByte(p, '/')
+		if i < 0 {
+			return false
+		}
+		p = p[:i]
 	}
-	return false
 }
 
 // worktreeFiles are what git needs of a worktree and deletes only with it.
