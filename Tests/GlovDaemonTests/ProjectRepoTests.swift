@@ -388,6 +388,31 @@ import Testing
         #expect(try await f.repo.unlanded() == ["glov-t/side: 1 commit HEAD lacks"])
     }
 
+    /// git writes a remote branch's short name longer once a local branch has it.
+    @Test func deleteListsTheCommitsOfABranchWhoseNameALocalBranchHasToo() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        _ = await f.repo.fetch(branch: nil)
+        try await Fixture.git(["-C", f.mac, "branch", "-q", "--no-track", "glov-t/main", "main"])
+        #expect(try await f.repo.unlanded() == ["glov-t/main: 1 commit main lacks"])
+    }
+
+    @Test func anSSHConfigThatIsNotUTF8IsLeftAlone() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        let file = f.root + "/home/.ssh/config"
+        try f.repo.include(in: file, home: f.root + "/home")
+        #expect(try String(contentsOfFile: file, encoding: .utf8).contains("Include "))
+        let old = Data("# caf\u{e9}\nHost a\n".unicodeScalars.map { UInt8($0.value) })
+        try old.write(to: URL(fileURLWithPath: file))
+        #expect(throws: (any Error).self) { try f.repo.include(in: file, home: f.root + "/home") }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: file)) == old)
+        try old.write(to: URL(fileURLWithPath: f.repo.sshConfigPath))
+        #expect(throws: (any Error).self) { try f.repo.editSSHConfig { $0 + "x" } }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: f.repo.sshConfigPath)) == old)
+    }
+
     @Test func commitsThatCannotBeComparedAreNotCalledLanded() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }

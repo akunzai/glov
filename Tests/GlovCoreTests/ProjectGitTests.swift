@@ -57,6 +57,12 @@ import Testing
         #expect(ProjectGit.withoutCredentials("https://oauth2@gitlab.example.com/o/r.git") == "https://gitlab.example.com/o/r.git")
         #expect(ProjectGit.withoutCredentials("https://github.com/o/r.git") == "https://github.com/o/r.git")
         #expect(ProjectGit.withoutCredentials("https://ghp_x@github.com/o/r.git") == "https://github.com/o/r.git")
+        // Those URLComponents does not take, or sees no password in.
+        for url in ["https://me:p#w@github.com/o/r.git", "https://me:p%w@github.com/o/r.git", " https://me:t@github.com/o/r.git", "HTTPS://me:a@b@github.com/o/r.git"] {
+            #expect(ProjectGit.withoutCredentials(url).lowercased() == "https://github.com/o/r.git")
+        }
+        #expect(ProjectGit.withoutCredentials("https://me:t@host:port/o/r.git") == "https://host:port/o/r.git")
+        #expect(ProjectGit.withoutCredentials("https://github.com/o/r@v1.git") == "https://github.com/o/r@v1.git")
         #expect(ProjectGit.withoutCredentials("ssh://git@github.com/o/r.git") == "ssh://git@github.com/o/r.git")
         #expect(ProjectGit.withoutCredentials("git@github.com:o/r.git") == "git@github.com:o/r.git")
         #expect(ProjectGit.withoutCredentials("") == "")
