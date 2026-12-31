@@ -19,6 +19,11 @@ struct DaemonCommand: AsyncParsableCommand {
                 first, and without a terminal it refuses unless --yes is given. Linux VMs are shut down cleanly (as vm stop does) \
                 before the reload, started again afterwards and waited for (up to 300 s each), and then every idle VM whose Guest \
                 Service is older than the bundled one is updated; a busy one is skipped, never forced.
+
+                A glovd that does not start, or does not answer within 30 s, gives way to the previous one.
+
+                Exits 0 when glovd runs and every VM is back, 3 when glovd was replaced and runs but a VM that was running \
+                is not back as it was, and 1 when glovd was not installed or you declined.
                 """)
         @Flag(name: .shortAndLong, help: "Do not ask before interrupting running VMs and work.") var yes = false
         @Flag(help: "Leave the Linux VMs that were running stopped.") var noRestart = false
@@ -34,15 +39,19 @@ struct DaemonCommand: AsyncParsableCommand {
                     try DiskImageTool.install(from: assets, to: home.path + "/bin")
                     _ = try LaunchAgent.installExecutable(from: source, home: home)
                 }
-                let outcomes = try await install.run(.init(noRestart: noRestart, noGuestUpdate: noGuestUpdate)) {
-                    try confirm($0, verb: "installing", yes: yes)
+                let result = await install.run(.init(yes: yes, noRestart: noRestart, noGuestUpdate: noGuestUpdate), ask: terminalAsk())
+                switch result {
+                case .declined: standardError("nothing changed")
+                case .failed(let message): throw ProvisionError(message)
+                case .installed(let vms):
+                    print("installed \(LaunchAgent.plistPath); glovd runs \(LaunchAgent.installedExecutable(home: home)) for \(home.path)")
+                    if let vms { print(DaemonReload.summary(vms)) }
+                    if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) { standardError(note) }
+                    if result.verdict == .vmsNotBack {
+                        standardError("glov: glovd was replaced and runs, but not every VM is back as it was: see glov vm list and the failures above")
+                    }
                 }
-                print("installed \(LaunchAgent.plistPath); glovd runs \(LaunchAgent.installedExecutable(home: home)) for \(home.path)")
-                if let outcomes { print(DaemonReload.summary(outcomes)) }
-                if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) {
-                    FileHandle.standardError.write(Data((note + "\n").utf8))
-                }
-                if outcomes?.contains(where: \.failed) == true { throw ExitCode.failure }
+                try result.verdict.exit()
             }
         }
     }
@@ -80,16 +89,30 @@ extension DaemonReload {
     }
 }
 
-/// Throws unless the reload may go ahead: declined at the prompt, or refused without a terminal.
-private func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool) throws {
-    let decision = DaemonReload.decide(impact, verb: verb, yes: yes, isTerminal: isatty(STDIN_FILENO) == 1) { question in
+extension DaemonInstall.Verdict {
+    /// Ends the command with this verdict's exit code.
+    func exit() throws { if self != .ready { throw ExitCode(rawValue) } }
+}
+
+func standardError(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+
+/// Asks on the terminal; nil when there is none.
+func terminalAsk() -> ((String) -> String?)? {
+    guard isatty(STDIN_FILENO) == 1 else { return nil }
+    return { question in
         FileHandle.standardError.write(Data(question.utf8))
         return readLine()
     }
+}
+
+/// Throws unless the reload may go ahead: declined at the prompt, or refused without a terminal.
+private func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool) throws {
+    let ask = terminalAsk()
+    let decision = DaemonReload.decide(impact, verb: verb, yes: yes, isTerminal: ask != nil, ask: ask ?? { _ in nil })
     switch decision {
     case .proceed: return
     case .declined:
-        FileHandle.standardError.write(Data("nothing changed\n".utf8))
+        standardError("nothing changed")
         throw ExitCode.failure
     case .refused(let message): throw ProvisionError(message)
     }

@@ -13,6 +13,8 @@ public struct DaemonReload: Sendable {
         public var linuxVMs: [String] = []
         /// Linux VMs among them without a Guest Service, which are waited for until running rather than guest-ready.
         public var withoutGuestService: Set<String> = []
+        /// Running Windows VMs, which the next daemon reattaches to.
+        public var otherVMs: [String] = []
         /// Running work, as "<vm>: job j3" or "<vm>: share sync proj"; "<vm>: running work unknown" from an older daemon.
         public var work: [String] = []
         public var isEmpty: Bool { linuxVMs.isEmpty && work.isEmpty }
@@ -55,7 +57,7 @@ public struct DaemonReload: Sendable {
         try await rpc(method, try JSONValue(encoding: params)).decode(R.self)
     }
 
-    private func vms() async throws -> [Results.VMInfo] { try await rpc(Method.vmList, .null).decode(Results.List.self).vms }
+    func vms() async throws -> [Results.VMInfo] { try await rpc(Method.vmList, .null).decode(Results.List.self).vms }
 
     /// Asks the running daemon; throws when none answers.
     public func impact() async throws -> Impact {
@@ -64,6 +66,8 @@ public struct DaemonReload: Sendable {
             if vm.engine == "vz" {
                 impact.linuxVMs.append(vm.name)
                 if vm.agent?.state == "disabled" { impact.withoutGuestService.insert(vm.name) }
+            } else {
+                impact.otherVMs.append(vm.name)
             }
             guard let agent = vm.agent, agent.state != "disabled" else { continue }
             if let busy = agent.busy {
@@ -89,6 +93,15 @@ public struct DaemonReload: Sendable {
             }
         }
         return outcomes
+    }
+
+    /// The VMs that were to run on through the reload and do not, given what the new daemon lists.
+    func missing(_ impact: Impact, in vms: [Results.VMInfo]) -> [Outcome] {
+        impact.otherVMs.compactMap { name in
+            let state = vms.first { $0.name == name }?.state ?? "gone"
+            guard state != "running", state != "installing" else { return nil }
+            return .init(vm: name, step: "reattach", result: "failed: \(state) after the reload", failed: true)
+        }
     }
 
     /// Starts the VMs the reload stopped and waits until each is guest-ready.
