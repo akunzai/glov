@@ -6,7 +6,7 @@ enum Input {
     static func absolute(_ pixel: Int, extent: Int) -> Int {
         guard extent > 0 else { return 0 }
         let v = (Double(pixel) + 0.5) / Double(extent) * 32767
-        return min(32767, max(0, Int(v)))
+        return Int(min(32767, max(0, v)))  // clamped first: Int traps on a Double it cannot hold
     }
 
     static func move(x: Int, y: Int, frame: PixelSize) -> JSONValue {

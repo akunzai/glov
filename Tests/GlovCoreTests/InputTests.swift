@@ -5,6 +5,7 @@ import Testing
 @Suite struct InputTests {
     @Test func pixelCentersMapOntoTheTabletRange() {
         #expect(Input.absolute(0, extent: 1280) == 12)
+        #expect(Input.absolute(.max, extent: 1) == 32767 && Input.absolute(.min, extent: 1) == 0)
         #expect(Input.absolute(640, extent: 1280) == 16396)
         #expect(Input.absolute(1279, extent: 1280) == 32754)
         #expect(Input.absolute(5000, extent: 1280) == 32767)

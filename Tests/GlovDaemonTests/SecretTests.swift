@@ -111,6 +111,39 @@ import Testing
         #expect(try home.loadConfig("box").egress?.secrets == ["npm"])
     }
 
+    @Test func aSecretIsKeptUntilEveryVMIsKnownToBeWithoutIt() async throws {
+        let home = try management.makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let d = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        _ = try await management.call(d, Method.secretSet, Params.Secret(name: "gh", hosts: ["gh.example.com"], value: "v"))
+        _ = try await management.call(d, Method.secretGrant, Params.SecretGrant(vm: "box", names: ["gh"]))
+        let file = URL(fileURLWithPath: home.directory(of: "box") + "/vm.json")
+        let config = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        let kept = try await management.call(d, Method.secretRemove, Params.Secret(name: "gh"))
+        #expect(kept.error?.message.contains("the secret was kept") == true)
+        #expect(try await management.call(d, Method.secretList, JSONValue.object([:])).result?.decode(Results.Secrets.self).secrets.map(\.name) == ["gh"])
+        try config.write(to: file)
+        #expect(try await management.call(d, Method.secretRemove, Params.Secret(name: "gh")).error == nil)
+        #expect(try home.loadConfig("box").egress?.secrets?.contains("gh") != true)
+    }
+
+    @Test func numbersThatWouldEndTheDaemonAreRefused() async throws {
+        let home = try management.makeHome()
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let d = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
+        let calls: [(String, JSONValue)] = [
+            (Method.vmWait, ["vm": "box", "state": "running", "timeout": .double(1e300)]),
+            (Method.click, ["vm": "box", "x": 1, "y": 1, "count": -1]),
+            (Method.move, ["vm": "box", "x": .int(.max), "y": 1]),
+            (Method.drag, ["vm": "box", "fromX": .int(.min), "fromY": 1, "toX": .int(.max), "toY": 1]),
+            (Method.scroll, ["vm": "box", "x": 1, "y": 1, "dy": .int(.min)]),
+        ]
+        for (method, params) in calls {
+            #expect(try await management.call(d, method, params).error?.code == RPCError.invalidParams, "\(method)")
+        }
+    }
+
     @Test func aCommandValueIsCachedForTheTTLAndErrorsNeverCarryItsOutput() async throws {
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
