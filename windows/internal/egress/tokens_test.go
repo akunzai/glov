@@ -70,7 +70,7 @@ func TestTheAnswerKeepsDeclaredTokensAndGivesPlaceholders(t *testing.T) {
 	if _, _, ok := keepTokens([]byte("[]"), answer); ok {
 		t.Error("an array was kept")
 	}
-	if got := string(maskTokens(map[string]string{"a": "SECRET", "b": "SECRET-LONGER"}, []byte("x SECRET-LONGER SECRET"))); got != "x glov-secret:b glov-secret:a" {
+	if got := string(maskTokens([]tokenValue{{"a", "SECRET"}, {"b", "SECRET-LONGER"}, {"box.codex", "codex"}}, []byte("x SECRET-LONGER SECRET codex glov-secret:box.codex"))); got != "x glov-secret:b glov-secret:a glov-secret:box.codex glov-secret:box.codex" {
 		t.Errorf("masked %q", got)
 	}
 }
@@ -89,19 +89,55 @@ func TestAnImpossibleLengthIsNoAnswer(t *testing.T) {
 func TestARefreshTokenThatStaysTheSameIsKeptNotItsPlaceholder(t *testing.T) {
 	answer := map[string]KeptSecret{"refresh_token": {"box.codex.refresh", []string{"auth.openai.com"}}}
 	sent := map[string]string{"box.codex.refresh": "R1REAL"}
-	body, kept, ok := answerTokens(200, []byte(`{"refresh_token":"R1REAL","echo":"R1REAL"}`), answer, sent)
+	body, kept, ok := answered(200, `{"refresh_token":"R1REAL","echo":"R1REAL"}`, answer, sent)
 	if !ok || len(kept) != 1 || kept[0].Value != "R1REAL" {
 		t.Errorf("kept %+v, %v", kept, ok)
 	}
-	if want := `{"refresh_token":"glov-secret:box.codex.refresh","echo":"glov-secret:box.codex.refresh"}`; string(body) != want {
+	if want := `{"refresh_token":"glov-secret:box.codex.refresh","echo":"glov-secret:box.codex.refresh"}`; body != want {
 		t.Errorf("body %s", body)
 	}
-	body, kept, ok = answerTokens(400, []byte("bad R1REAL"), answer, sent)
-	if !ok || len(kept) != 0 || string(body) != "bad glov-secret:box.codex.refresh" {
+	body, kept, ok = answered(400, "bad R1REAL", answer, sent)
+	if !ok || len(kept) != 0 || body != "bad glov-secret:box.codex.refresh" {
 		t.Errorf("an error: %s, %+v, %v", body, kept, ok)
 	}
-	if _, _, ok := answerTokens(200, []byte("R1REAL"), answer, sent); ok {
+	if _, _, ok := answered(200, "R1REAL", answer, sent); ok {
 		t.Error("an answer that is not JSON was taken")
+	}
+	body, kept, _ = answered(200, `{"refresh_token":"glov-secret:box.codex.refresh"}`, answer, nil)
+	if len(kept) != 0 || !strings.Contains(body, "glov-secret:box.codex.refresh") {
+		t.Errorf("a placeholder was kept: %+v, %s", kept, body)
+	}
+}
+
+func answered(status int, body string, answer map[string]KeptSecret, sent map[string]string) (string, []keptToken, bool) {
+	r, kept, ok := answerTokens(tokenResponse{Status: status, Body: []byte(body)}, answer, sent)
+	return string(r.Body), kept, ok
+}
+
+// Neither the interim response before the answer, nor the head, nor another
+// spelling may carry a token past the host.
+func TestNoTokenReachesTheGuestAroundTheAnswersFields(t *testing.T) {
+	answer := map[string]KeptSecret{"access_token": {"box.codex.access", []string{"chatgpt.com"}}}
+	sent := map[string]string{"box.codex.refresh": "R1/REAL"}
+	for _, raw := range []string{
+		"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nX-Token: A1/REAL\r\n\r\n" +
+			`{"access_token":"A1/REAL","token":"A1/REAL","again":"A1\/REAL"}`,
+		"HTTP/1.1 400 R1/REAL\r\nWWW-Authenticate: Bearer error=\"R1/REAL\"\r\n\r\n" + `{"e":"R1\/REAL","form":"R1%2FREAL"}`,
+	} {
+		r, ok := parseTokenResponse([]byte(raw))
+		if !ok {
+			t.Fatalf("%q unread", raw)
+		}
+		r, kept, ok := answerTokens(r, answer, sent)
+		if got := string(r.framed()); !ok || strings.Contains(got, "REAL") || !strings.HasPrefix(got, "HTTP/1.1 "+strconv.Itoa(r.Status)) {
+			t.Errorf("%q, %v", got, ok)
+		}
+		if r.Status == 200 && (len(kept) != 1 || kept[0].Value != "A1/REAL") {
+			t.Errorf("kept %+v", kept)
+		}
+	}
+	if _, ok := parseTokenResponse([]byte("HTTP/1.1 101 Switching Protocols\r\n\r\nx")); ok {
+		t.Error("another protocol was read")
 	}
 }
 
@@ -173,7 +209,7 @@ func TestSignInAndRefreshKeepTheTokensOnTheHostAndTheGuestSeesPlaceholders(t *te
 		return nil
 	}
 	post := func(body, contentType string) string {
-		return "POST /oauth/token?x=1 HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: " + contentType + "\r\nAccept-Encoding: gzip\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+		return "POST /oauth/token?x=1 HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: " + contentType + "\r\nAccept-Encoding: gzip\r\nExpect: 100-continue\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 	}
 	const form = "application/x-www-form-urlencoded"
 
@@ -190,7 +226,7 @@ func TestSignInAndRefreshKeepTheTokensOnTheHostAndTheGuestSeesPlaceholders(t *te
 	u.mu.Lock()
 	first := u.heads[0] + u.bodies[0]
 	u.mu.Unlock()
-	if !strings.HasSuffix(first, "Content-Length: 37\r\nConnection: close\r\n\r\ngrant_type=authorization_code&code=c1") || strings.Contains(first, "gzip") {
+	if !strings.HasSuffix(first, "Content-Length: 37\r\nConnection: close\r\n\r\ngrant_type=authorization_code&code=c1") || strings.Contains(first, "gzip") || strings.Contains(first, "Expect") {
 		t.Errorf("upstream got %q", first)
 	}
 

@@ -55,10 +55,10 @@ func (p *Proxy) exchangeToken(guest net.Conn, req request, addrs []netip.Addr, s
 	if t, ok := header("content-type"); ok {
 		format = tokenFormatOf(t)
 	}
-	// The body changes length, and the answer is read whole, so it must
-	// come unencoded.
+	// The body changes length and goes up at once, and the answer is read
+	// whole, so it must come unencoded.
 	plan.Headers = slices.DeleteFunc(slices.Clone(plan.Headers), func(h Header) bool {
-		return strings.EqualFold(h.Name, "content-length") || strings.EqualFold(h.Name, "accept-encoding")
+		return strings.EqualFold(h.Name, "content-length") || strings.EqualFold(h.Name, "accept-encoding") || strings.EqualFold(h.Name, "expect")
 	})
 	if len(rest) < length {
 		more := make([]byte, length-len(rest))
@@ -138,7 +138,7 @@ func (p *Proxy) exchangeToken(guest net.Conn, req request, addrs []netip.Addr, s
 		return
 	}
 	r.Status = response.Status
-	rewritten, kept, ok := answerTokens(response.Status, response.Body, endpoint.Answer, values)
+	rewritten, kept, ok := answerTokens(response, endpoint.Answer, values)
 	if !ok {
 		fail(502, "token answer not JSON", "the token endpoint's answer is not a JSON object")
 		return
@@ -158,8 +158,7 @@ func (p *Proxy) exchangeToken(guest net.Conn, req request, addrs []netip.Addr, s
 			return
 		}
 	}
-	response.Body = rewritten
-	sendAnswer(guest, response.framed())
+	sendAnswer(guest, rewritten.framed())
 }
 
 // sendAnswer writes the whole answer to the guest and ends its side.

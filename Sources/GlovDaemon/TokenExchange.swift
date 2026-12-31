@@ -106,29 +106,50 @@ enum TokenExchange {
         return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
-    /// `body` with each occurrence of a value of `sent` replaced by its placeholder, longest values first.
-    static func masking(_ sent: [String: String], in body: Data) -> Data {
-        var body = body
-        for (name, value) in sent.sorted(by: { $0.value.count > $1.value.count }) where !value.isEmpty {
-            let needle = Data(value.utf8), placeholder = Data((SecretSubstitution.prefix + name).utf8)
-            var from = body.startIndex  // past the placeholder, which may hold the value too
-            while let range = body.range(of: needle, in: from..<body.endIndex) {
-                body.replaceSubrange(range, with: placeholder)
-                from = range.lowerBound + placeholder.count
+    /// `text` with each value replaced by its secret's placeholder, also where it is escaped as in JSON or a form. The
+    /// longest match wins, and placeholders stay as they are.
+    static func masking(_ values: [(name: String, value: String)], in text: Data) -> Data {
+        var needles: [(needle: Data, placeholder: Data)] = []
+        for (name, value) in values where !value.isEmpty {
+            let placeholder = SecretSubstitution.prefix + name, form = formEncode(value)
+            for s in [placeholder, value, value.replacingOccurrences(of: "/", with: "\\/"), form, form.replacingOccurrences(of: "%20", with: "+")] {
+                needles.append((Data(s.utf8), Data(placeholder.utf8)))
             }
         }
-        return body
+        needles.sort { $0.needle.count > $1.needle.count }
+        var out = Data(), rest = text[...]
+        while !rest.isEmpty {
+            // The first match in the text; of those that start there, the longest.
+            var first: (range: Range<Data.Index>, placeholder: Data)?
+            for (needle, placeholder) in needles {
+                if let r = rest.range(of: needle), first.map({ r.lowerBound < $0.range.lowerBound }) ?? true { first = (r, placeholder) }
+            }
+            guard let first else { break }
+            out += rest[..<first.range.lowerBound] + first.placeholder
+            rest = rest[first.range.upperBound...]
+        }
+        return out + rest
     }
 
     /// What the guest gets of a token endpoint's answer, and the tokens to keep. No value of `sent`, which an answer may
-    /// echo, reaches the guest. The tokens are read before that is masked: a refresh token that the endpoint does not
-    /// replace comes back as it was sent. Nil when a successful answer that should hold tokens is not a JSON object.
+    /// echo, and no kept token reaches the guest, in the head or the body. The tokens are read before that is masked: a
+    /// refresh token that the endpoint does not replace comes back as it was sent. Nil when a successful answer that
+    /// should hold tokens is not a JSON object.
     static func answer(
-        _ body: Data, status: Int, keeping answer: [String: Endpoint.Kept], sent: [String: String]
-    ) -> (body: Data, kept: [(Endpoint.Kept, String)])? {
-        guard (200..<300).contains(status), !answer.isEmpty else { return (masking(sent, in: body), []) }
-        guard let (body, kept) = keep(body, answer: answer) else { return nil }
-        return (masking(sent, in: body), kept)
+        _ response: Response, keeping answer: [String: Endpoint.Kept], sent: [String: String]
+    ) -> (response: Response, kept: [(Endpoint.Kept, String)])? {
+        var response = response
+        var kept: [(Endpoint.Kept, String)] = []
+        if (200..<300).contains(response.status), !answer.isEmpty {
+            guard let read = keep(response.body, answer: answer) else { return nil }
+            (response.body, kept) = read
+        }
+        let values = sent.sorted { $0.key < $1.key }.map { (name: $0.key, value: $0.value) } + kept.map { (name: $0.0.name, value: $0.1) }
+        let mask = { (s: String) in String(decoding: masking(values, in: Data(s.utf8)), as: UTF8.self) }
+        response.body = masking(values, in: response.body)
+        response.statusLine = mask(response.statusLine)
+        response.headers = response.headers.map { ($0.name, mask($0.value)) }
+        return (response, kept)
     }
 
     /// The tokens of a JSON answer that `answer` keeps, and the answer with placeholders in their place. Nil when the
@@ -138,6 +159,8 @@ enum TokenExchange {
         var kept: [(Endpoint.Kept, String)] = []
         for (field, secret) in answer.sorted(by: { $0.key < $1.key }) {
             guard let value = object[field] as? String, !value.isEmpty else { continue }
+            // A placeholder is no token: the endpoint echoed what it was sent.
+            if value.hasPrefix(SecretSubstitution.prefix) { continue }
             kept.append((secret, value))
             object[field] = SecretSubstitution.prefix + secret.name
         }
@@ -162,11 +185,14 @@ enum TokenExchange {
     }
 
     /// Nil when `data` is not a complete response: no head, a short body, a broken chunk, or an encoding other than identity.
+    /// Interim responses (RFC 9110, section 15.2) before it are left out.
     static func parse(_ data: Data) -> Response? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)), let head = String(data: data[..<end.lowerBound], encoding: .utf8) else { return nil }
         let lines = head.components(separatedBy: "\r\n")
         let parts = lines[0].split(separator: " ")
         guard parts.count >= 2, parts[0].hasPrefix("HTTP/1."), let status = Int(parts[1]) else { return nil }
+        if status == 101 { return nil }  // what follows is not HTTP
+        if (100..<200).contains(status) { return parse(Data(data[end.upperBound...])) }
         var headers: [(name: String, value: String)] = []
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { return nil }
