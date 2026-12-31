@@ -336,7 +336,6 @@ final class FakeMac: @unchecked Sendable {
             #expect(await again.install("worse").verdict == .failed)
             #expect(again.files == (installedBefore ? "old old old" : "- - -"), "killed at step \(kill)")
             #expect(again.plist == (installedBefore ? "plist of old" : nil), "killed at step \(kill)")
-            again.answerTimeout = .seconds(10)  // only how long a busy machine may take
             #expect(await again.install("good").verdict == .ready)
             #expect(again.files == "good good good", "killed at step \(kill)")
         }
