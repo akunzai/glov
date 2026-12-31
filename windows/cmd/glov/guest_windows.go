@@ -30,7 +30,7 @@ func runExec(ctx context.Context, c *rpc.Client, p api.ExecParams) error {
 	var job api.JobStarted
 	if err := c.Call(ctx, api.MethodExecStart, p, &job); err != nil {
 		if pe, ok := errors.AsType[*proto.Error](err); ok {
-			fmt.Fprintln(os.Stderr, "glov:", pe.Message)
+			fmt.Fprintln(os.Stderr, "glov:", printableLines(pe.Message))
 			if pe.Code == proto.CodeNoUser {
 				return exitCode(exitNoUser)
 			}
@@ -178,7 +178,7 @@ func runCp(ctx context.Context, c *rpc.Client, src, dst cpPath) error {
 		res, err = toGuest(daemonGuest{ctx, c, dst.vm}, src.path, dst.path)
 	}
 	for _, s := range res.skipped {
-		fmt.Fprintln(os.Stderr, "skipped", s)
+		fmt.Fprintln(os.Stderr, "skipped", printable(s))
 	}
 	if err != nil {
 		return err

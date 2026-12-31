@@ -106,7 +106,7 @@ func (d *Daemon) egressList(caller string, p api.EgressParams) (api.Egress, erro
 // running proxy sees the change on its next connection. What the edit takes
 // away ends the setup step that gives it, in the same write (endSetupSteps);
 // deleted are secrets whose definitions are gone already.
-func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.Egress) error, deleted ...secret.Definition) (api.Egress, error) {
+func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.Egress) error) (api.Egress, error) {
 	r, unlock, err := d.lockedIsolated(caller, ref)
 	if err != nil {
 		return api.Egress{}, err
@@ -122,13 +122,13 @@ func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.
 		return api.Egress{}, err
 	}
 	r.Egress = &e
-	defs := deleted
+	var defs []secret.Definition
 	if d.Secrets != nil {
-		stored, err := d.Secrets.List()
+		var err error
+		defs, err = d.Secrets.List()
 		if err != nil {
 			slog.Warn("cannot read the secrets, so a git secret taken away ends no setup step", "vm", r.Name, "err", err)
 		}
-		defs = append(stored, deleted...)
 	}
 	endSetupSteps(&r, before, defs)
 	if err := d.Store.Save(r); err != nil {

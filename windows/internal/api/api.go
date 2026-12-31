@@ -843,7 +843,7 @@ func (s ShareInfo) Describe() string {
 		line += ", " + s.MountState
 	}
 	if s.MountProblem != "" {
-		line += ": " + s.MountProblem
+		line += ": " + printable(s.MountProblem) // the guest's words
 	}
 	if s.Refused != "" {
 		line += ", " + s.Refused

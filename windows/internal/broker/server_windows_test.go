@@ -19,6 +19,7 @@ import (
 
 // fakeHCS keeps compute systems in memory.
 type fakeHCS struct {
+	openErr error // Open's answer
 	mu      sync.Mutex
 	systems map[string]*fakeSystem
 }
@@ -50,9 +51,12 @@ func (h *fakeHCS) Create(id string, vm VM) (System, error) {
 func (h *fakeHCS) Open(id string) (System, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.openErr != nil {
+		return nil, h.openErr
+	}
 	s, ok := h.systems[id]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, ErrNoSystem
 	}
 	return s, nil
 }
@@ -682,5 +686,19 @@ func TestAnOlderBrokerIsNamedBeforeAWindowsVM(t *testing.T) {
 	}
 	if err := (&Client{Broker: Hello{Protocol: Protocol}}).CheckWindows(); err != nil {
 		t.Errorf("CheckWindows with this broker = %v", err)
+	}
+}
+
+// An answer HCS could not give is not "no such VM": the adapter of a running
+// VM would be taken away, or a second VM made.
+func TestAnHCSErrorIsNotAStoppedVM(t *testing.T) {
+	h := &fakeHCS{openErr: errors.New("the service is busy")}
+	s := &Server{HCS: h}
+	if sys, err := s.system(newConnVMs(), "id"); err == nil || sys != nil {
+		t.Errorf("system = %v, %v", sys, err)
+	}
+	h.openErr = ErrNoSystem
+	if sys, err := s.system(newConnVMs(), "id"); err != nil || sys != nil {
+		t.Errorf("system = %v, %v", sys, err)
 	}
 }

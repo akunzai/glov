@@ -29,9 +29,13 @@ type System interface {
 // Systems creates and opens compute systems.
 type Systems interface {
 	Create(id string, vm VM) (System, error)
-	// Open opens the system with ID id; it fails if HCS has none.
+	// Open opens the system with ID id. Its error is ErrNoSystem if HCS
+	// has none, and another if it could not say.
 	Open(id string) (System, error)
 }
+
+// ErrNoSystem is Open's answer for an ID that HCS has no system for.
+var ErrNoSystem = errors.New("no such compute system")
 
 // VM is a compute system to create: an hcs.LinuxVM or hcs.WindowsVM.
 type VM interface{ Document() map[string]any }
@@ -127,7 +131,11 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 			return struct{}{}, err
 		}
 		defer s.lock(p.ID)()
-		if sys := s.system(conn, p.ID); sys != nil {
+		sys, err := s.system(conn, p.ID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if sys != nil {
 			if state, _ := sys.State(); state == Running {
 				return struct{}{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is running", p.ID)
 			}
@@ -146,7 +154,10 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 		if err := s.own(c, p.ID); err != nil {
 			return State{}, err
 		}
-		sys := s.system(conn, p.ID)
+		sys, err := s.system(conn, p.ID)
+		if err != nil {
+			return State{}, err
+		}
 		if sys == nil {
 			// It may have stopped while no broker ran. This handler holds
 			// up the connection's other calls, so it does not wait for one
@@ -176,7 +187,11 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 			return struct{}{}, err
 		}
 		defer s.lock(p.ID)()
-		if sys := s.system(conn, p.ID); sys != nil {
+		sys, err := s.system(conn, p.ID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if sys != nil {
 			s.forget(conn, p.ID, sys)
 		} else {
 			s.Networks.Detach(p.ID)
@@ -305,25 +320,29 @@ func (s *Server) own(c Caller, id string) error {
 
 // system returns the system with ID id: one started on conn, one the
 // broker holds, or else one HCS has, which the broker then holds. It
-// returns nil if HCS has none.
-func (s *Server) system(conn *connVMs, id string) System {
+// returns nil if HCS has none, and an error if HCS cannot say: a running VM
+// must not pass for a stopped one.
+func (s *Server) system(conn *connVMs, id string) (System, error) {
 	conn.mu.Lock()
 	sys, ok := conn.vms[id]
 	conn.mu.Unlock()
 	if ok {
-		return sys
+		return sys, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sys, ok := s.held[id]; ok {
-		return sys
+		return sys, nil
 	}
 	sys, err := s.HCS.Open(id)
+	if errors.Is(err, ErrNoSystem) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("look for VM %s: %w", id, err)
 	}
 	s.hold(id, sys)
-	return sys
+	return sys, nil
 }
 
 // hold keeps sys as the system with ID id; s.mu is held.
@@ -363,7 +382,10 @@ func (s *Server) runningSystem(conn *connVMs, c Caller, id string) (System, erro
 	if err := s.own(c, id); err != nil {
 		return nil, err
 	}
-	sys := s.system(conn, id)
+	sys, err := s.system(conn, id)
+	if err != nil {
+		return nil, err
+	}
 	if sys == nil {
 		return nil, proto.Errorf(proto.CodeInvalidParams, "VM %s is not running", id)
 	}
@@ -402,7 +424,11 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 	}
 	// A system left from an earlier run holds the ID: a running one is the
 	// caller's to adopt, a stopped one goes.
-	if sys := s.system(conn, p.ID); sys != nil {
+	sys, err := s.system(conn, p.ID)
+	if err != nil {
+		return err
+	}
+	if sys != nil {
 		if state, _ := sys.State(); state == Running {
 			return &proto.Error{Code: CodeAlreadyRunning, Message: fmt.Sprintf("VM %s is already running", p.ID)}
 		}
@@ -460,7 +486,7 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 			Disk: disk, Media: media, Adapter: adapter, Display: DisplayPipe(p.ID), KeepRunning: p.KeepRunning,
 		}
 	}
-	sys, err := s.HCS.Create(p.ID, vm)
+	sys, err = s.HCS.Create(p.ID, vm)
 	if err != nil {
 		s.Networks.Detach(p.ID)
 		release()
@@ -545,7 +571,10 @@ func (s *Server) Stop(ctx context.Context, sid string) {
 	none := newConnVMs()
 	var wg sync.WaitGroup
 	for _, id := range ids {
-		sys := s.system(none, id)
+		sys, err := s.system(none, id)
+		if err != nil {
+			slog.Warn("VM not stopped", "id", id, "err", err)
+		}
 		if sys == nil {
 			continue
 		}

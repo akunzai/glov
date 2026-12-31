@@ -13,14 +13,23 @@ import (
 )
 
 // runGuest runs argv as root in r's guest and sends its output to out, line
-// by line; it returns the exit code. Ending ctx kills the command.
+// by line; it returns the exit code. Ending ctx kills the command, and so
+// does more output than maxGuestOutput: callers keep it, and the guest
+// decides how much it is.
 func (d *Daemon) runGuest(ctx context.Context, r store.Record, argv []string, out func(string)) (int, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	job, err := d.VMs.ExecStart(ctx, r.ID, vmrun.ExecParams{Argv: argv, As: "system", Maintenance: true})
 	if err != nil {
 		return 0, guestErr(r, err)
 	}
-	lw := &lineWriter{out: out}
+	lw := &lineWriter{out: out, left: maxGuestOutput, over: func() {
+		cancel(fmt.Errorf("VM %s: %s printed more than %d MiB", r.Name, argv[0], maxGuestOutput>>20))
+	}}
 	res, err := jobrun.Run(ctx, vmJob{d, r, job}, lw, 0)
+	if cause := context.Cause(ctx); cause != nil {
+		return 0, cause
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -33,6 +42,9 @@ func (d *Daemon) runGuest(ctx context.Context, r store.Record, argv []string, ou
 	}
 	return res.Code, nil
 }
+
+// maxGuestOutput is how much one command in a guest may print to glovd.
+const maxGuestOutput = 16 << 20
 
 // vmJob is a job glovd started in r's guest itself.
 type vmJob struct {
@@ -54,13 +66,22 @@ func (j vmJob) Kill(ctx context.Context) error {
 }
 
 // lineWriter hands out what it is given one line at a time, without the
-// line ending; flush hands out a last line that has none.
+// line ending; flush hands out a last line that has none. After left bytes
+// it calls over and drops the rest.
 type lineWriter struct {
 	out     func(string)
+	left    int
+	over    func()
 	pending []byte
 }
 
 func (w *lineWriter) Write(b []byte) (int, error) {
+	if len(b) > w.left {
+		w.left, w.pending = 0, nil
+		w.over()
+		return len(b), nil
+	}
+	w.left -= len(b)
 	w.pending = append(w.pending, b...)
 	for {
 		i := bytes.IndexByte(w.pending, '\n')

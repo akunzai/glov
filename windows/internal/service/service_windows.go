@@ -564,14 +564,22 @@ func broadcastEnvironment() {
 	procSendMessageTimeoutW.Call(hwndBroadcast, wmSettingChange, 0, uintptr(unsafe.Pointer(env)), smtoAbortIfHung, 5000, uintptr(unsafe.Pointer(&result)))
 }
 
-// copyBinaries copies names from srcDir to dstDir. A running copy cannot
-// be overwritten but can be renamed away: earlier copies still running (a
-// live share's agent outlives upgrades) keep theirs, each under a name of
-// its own, removed by a later install once nothing runs it.
-func copyBinaries(srcDir, dstDir string, names []string) error {
+// copyBinaries copies names from srcDir to dstDir. All are written beside
+// the old ones first and then swapped in by renaming, so one that fails
+// leaves the old set in place. A running copy cannot be overwritten but can
+// be renamed away: earlier copies still running (a live share's agent
+// outlives upgrades) keep theirs, each under a name of its own, removed by a
+// later install once nothing runs it.
+func copyBinaries(srcDir, dstDir string, names []string) (err error) {
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return err
 	}
+	var staged []string
+	defer func() {
+		for _, dst := range staged {
+			os.Remove(dst + ".new")
+		}
+	}()
 	for _, b := range names {
 		src, dst := filepath.Join(srcDir, b), filepath.Join(dstDir, b)
 		if same, err := sameFile(src, dst); err != nil || same {
@@ -584,22 +592,42 @@ func copyBinaries(srcDir, dstDir string, names []string) error {
 		if err != nil {
 			return err
 		}
-		if olds, _ := filepath.Glob(dst + ".old*"); len(olds) > 0 {
-			for _, o := range olds {
+		staged = append(staged, dst)
+		if err := os.WriteFile(dst+".new", data, 0o755); err != nil {
+			return err
+		}
+	}
+	olds := map[string]string{} // by dst: where the old copy went, "" for none
+	defer func() {
+		for dst, old := range olds {
+			switch {
+			case err == nil && old != "":
+				os.Remove(old) // fails while it runs
+			case err != nil && old != "":
+				err = errors.Join(err, os.Rename(old, dst))
+			case err != nil:
+				os.Remove(dst)
+			}
+		}
+	}()
+	for _, dst := range staged {
+		if left, _ := filepath.Glob(dst + ".old*"); len(left) > 0 {
+			for _, o := range left {
 				os.Remove(o)
 			}
 		}
-		if err := os.WriteFile(dst, data, 0o755); err != nil {
-			old := dst + ".old"
-			if _, serr := os.Stat(old); serr == nil {
-				old = fmt.Sprintf("%s.old-%d", dst, time.Now().UnixNano())
-			}
-			if rerr := os.Rename(dst, old); rerr != nil {
-				return err
-			}
-			if err := os.WriteFile(dst, data, 0o755); err != nil {
-				return err
-			}
+		old := dst + ".old"
+		if _, err := os.Stat(old); err == nil {
+			old = fmt.Sprintf("%s.old-%d", dst, time.Now().UnixNano())
+		}
+		if err := os.Rename(dst, old); errors.Is(err, os.ErrNotExist) {
+			old = ""
+		} else if err != nil {
+			return err
+		}
+		olds[dst] = old
+		if err := os.Rename(dst+".new", dst); err != nil {
+			return err
 		}
 	}
 	return nil

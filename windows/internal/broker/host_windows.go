@@ -42,6 +42,9 @@ func (HCSSystems) Create(id string, vm VM) (System, error) {
 
 func (HCSSystems) Open(id string) (System, error) {
 	sys, err := hcs.Open(id)
+	if e, ok := errors.AsType[*hcs.Error](err); ok && (e.HR == hcs.SystemNotFound || e.HR == hcs.SystemNotFoundOld) {
+		return nil, ErrNoSystem
+	}
 	if err != nil {
 		return nil, err
 	}

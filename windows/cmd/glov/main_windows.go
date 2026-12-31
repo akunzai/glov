@@ -57,7 +57,7 @@ func main() {
 		if code, ok := errors.AsType[exitCode](err); ok {
 			os.Exit(int(code))
 		}
-		fmt.Fprintln(os.Stderr, "glov:", err)
+		fmt.Fprintln(os.Stderr, "glov:", printableLines(err.Error()))
 		os.Exit(exitFailure)
 	}
 	printNotice(notice, os.Stderr)
@@ -426,7 +426,7 @@ func confirm(question string) bool {
 func printProgress(method string, params jsontext.Value) {
 	var p api.Progress
 	if method == api.NotifyProgress && json.Unmarshal(params, &p) == nil {
-		fmt.Fprintln(os.Stderr, p.Message)
+		fmt.Fprintln(os.Stderr, printableLines(p.Message))
 	}
 }
 

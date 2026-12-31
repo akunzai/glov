@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -66,7 +67,11 @@ func (d *Daemon) secretSet(caller string, p api.SecretParams, source bool) (api.
 		return api.Secret{}, err
 	}
 	slog.Info("secret stored", "name", def.Name, "source", def.Source, "hosts", def.Hosts)
-	return summary(def), d.secretsFollow(caller, d.holders(caller, def.Name))
+	holders, err := d.holders(caller, def.Name)
+	if err != nil {
+		return summary(def), err
+	}
+	return summary(def), d.secretsFollow(caller, holders)
 }
 
 func (d *Daemon) secretRefresh(caller string, p api.SecretParams) (api.Secret, error) {
@@ -84,7 +89,11 @@ func (d *Daemon) secretRefresh(caller string, p api.SecretParams) (api.Secret, e
 		return api.Secret{}, err
 	}
 	slog.Info("secret refreshed", "name", def.Name)
-	return summary(def), d.secretsFollow(caller, d.holders(caller, def.Name))
+	holders, err := d.holders(caller, def.Name)
+	if err != nil {
+		return summary(def), err
+	}
+	return summary(def), d.secretsFollow(caller, holders)
 }
 
 func (d *Daemon) secretList() (api.Secrets, error) {
@@ -99,7 +108,9 @@ func (d *Daemon) secretList() (api.Secrets, error) {
 	return res, err
 }
 
-// secretRemove deletes the secret and takes it from every VM granted it.
+// secretRemove takes the secret from every VM granted it, then deletes it:
+// one that fails halfway can be run again, and no VM keeps a grant that a
+// later secret of the same name would fill.
 func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 	if p.Name == "" {
 		return proto.Errorf(proto.CodeInvalidParams, "name: name the secret")
@@ -111,16 +122,13 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 	if err != nil {
 		return err
 	}
-	defs = slices.DeleteFunc(defs, func(def secret.Definition) bool { return def.Name != p.Name })
-	ok, err := d.Secrets.Remove(p.Name)
+	if !slices.ContainsFunc(defs, func(def secret.Definition) bool { return def.Name == p.Name }) {
+		return proto.Errorf(proto.CodeNotFound, "no secret named %s", p.Name)
+	}
+	holders, err := d.holders(caller, p.Name)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return proto.Errorf(proto.CodeNotFound, "no secret named %s", p.Name)
-	}
-	slog.Info("secret removed", "name", p.Name)
-	holders := d.holders(caller, p.Name)
 	for _, vm := range holders {
 		if _, err := d.editEgress(caller, vm, func(_ string, e *store.Egress) error {
 			e.Secrets = slices.DeleteFunc(e.Secrets, func(n string) bool { return n == p.Name })
@@ -128,10 +136,14 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 				e.Secrets = nil
 			}
 			return nil
-		}, defs...); err != nil {
-			return err
+		}); err != nil {
+			return fmt.Errorf("the secret was kept: taking it from VM %s: %w", vm, err)
 		}
 	}
+	if _, err := d.Secrets.Remove(p.Name); err != nil {
+		return err
+	}
+	slog.Info("secret removed", "name", p.Name)
 	return d.secretsFollow(caller, holders)
 }
 
@@ -266,15 +278,25 @@ func (d *Daemon) definedNames() ([]string, error) {
 }
 
 // holders are caller's VMs granted the secret called name.
-func (d *Daemon) holders(caller, name string) []string {
-	names, _ := d.Store.Names(caller)
+func (d *Daemon) holders(caller, name string) ([]string, error) {
+	names, err := d.Store.Names(caller)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
 	for _, vm := range names {
-		if r, err := d.Store.Load(caller, vm); err == nil && r.Egress != nil && slices.Contains(r.Egress.Secrets, name) {
+		r, err := d.Store.Load(caller, vm)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // deleted since
+		}
+		if err != nil {
+			return nil, err
+		}
+		if r.Egress != nil && slices.Contains(r.Egress.Secrets, name) {
 			out = append(out, vm)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // namedProfile is harness.Named, which tests replace.
@@ -321,9 +343,13 @@ func (d *Daemon) applyTmpfsSecrets(ctx context.Context, r store.Record) error {
 	if len(declared) == 0 || d.Secrets == nil {
 		return nil
 	}
-	defined, _ := d.definedNames()
+	defined, err := d.definedNames()
+	if err != nil {
+		return fmt.Errorf("cannot read the secrets, so the guest keeps the ones it has: %w", err)
+	}
 	list := []guestSecret{}
 	var names []string
+	var failed error
 	if r.Egress != nil {
 		deliver, withheld := r.Egress.TmpfsSecrets(declared)
 		for _, n := range withheld {
@@ -337,7 +363,7 @@ func (d *Daemon) applyTmpfsSecrets(ctx context.Context, r store.Record) error {
 			}
 			v, err := d.Secrets.Value(n)
 			if err != nil {
-				slog.Warn("tmpfs secret left out", "vm", r.Name, "err", err)
+				failed = errors.Join(failed, fmt.Errorf("tmpfs secret left out: %w", err))
 				continue
 			}
 			list = append(list, guestSecret{Name: n, Data: []byte(v)})
@@ -352,5 +378,5 @@ func (d *Daemon) applyTmpfsSecrets(ctx context.Context, r store.Record) error {
 		return fmt.Errorf("cannot deliver tmpfs secrets (%s): %w", strings.Join(names, ", "), tooOld(r, "tmpfs secrets", err))
 	}
 	slog.Info("tmpfs secrets synced", "vm", r.Name, "secrets", names)
-	return nil
+	return failed
 }
