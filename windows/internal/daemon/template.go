@@ -1,12 +1,8 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -16,12 +12,6 @@ import (
 	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/store"
 )
-
-// TemplateFile is a frozen VM's template disk inside its directory: the
-// disk as glov vm harness install left it, which DiskFile, a differencing
-// disk on it, starts from again on every glov vm reset. The chain is the
-// cache's base disk, then TemplateFile, then DiskFile.
-const TemplateFile = "template.vhdx"
 
 // cloneEgress is a deep copy, so a template's recorded settings never share
 // a slice or map with the live ones.
@@ -54,7 +44,7 @@ func (d *Daemon) stoppedIsolated(caller, ref, verb string) (store.Record, func()
 		unlock()
 		return store.Record{}, nil, fmt.Errorf("VM %s is running: glov vm stop %s first, then %s", r.Name, r.Name, verb)
 	}
-	return d.withStorage(r, unlock)
+	return d.withStorage(r, unlock, "")
 }
 
 // freeze makes the stopped VM's disk its template, with the egress
@@ -79,37 +69,8 @@ func (d *Daemon) freeze(caller string, p api.VMParams) (api.VMInfo, error) {
 		// Its work is on the disk: a reset would lose it.
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is the VM of %s, which is never frozen", r.Name, r.Project.Path)
 	}
-	dir := d.diskDir(r)
-	disk, template := filepath.Join(dir, DiskFile), filepath.Join(dir, TemplateFile)
-	size := uint64(r.DiskGiB) << 30
-	if r.Template == nil {
-		// A template left by a freeze that failed before saving the record
-		// would be overwritten by the rename; refuse rather than guess.
-		if _, err := os.Stat(template); !errors.Is(err, fs.ErrNotExist) {
-			return api.VMInfo{}, fmt.Errorf("VM %s has a %s but no template in vm.json: remove the file, or delete the VM", r.Name, TemplateFile)
-		}
-		if err := os.Rename(disk, template); err != nil {
-			return api.VMInfo{}, err
-		}
-		if err := d.NewDisk(disk, template, size); err != nil {
-			os.Rename(template, disk)
-			return api.VMInfo{}, fmt.Errorf("start a disk on the template: %w", err)
-		}
-	} else {
-		// The child may have grown (glov vm configure); the template must
-		// be as large to take it.
-		if err := d.ResizeDisk(template, size); err != nil {
-			return api.VMInfo{}, fmt.Errorf("grow the template: %w", err)
-		}
-		if err := d.MergeDisk(disk); err != nil {
-			return api.VMInfo{}, fmt.Errorf("merge the disk into the template: %w", err)
-		}
-		if err := d.newChild(disk, template, size); err != nil {
-			return api.VMInfo{}, err
-		}
-	}
-	r.Template = &store.Template{Egress: cloneEgress(r.Egress), Frozen: time.Now().UTC().Format(time.RFC3339)}
-	if err := d.Store.Save(r); err != nil {
+	r, err = d.disks(r).freeze(store.Template{Egress: cloneEgress(r.Egress), Frozen: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
 		return api.VMInfo{}, err
 	}
 	slog.Info("VM frozen as its template", "vm", r.Name)
@@ -128,30 +89,13 @@ func (d *Daemon) reset(caller string, p api.VMParams) (api.VMInfo, error) {
 	if r.Template == nil {
 		return api.VMInfo{}, proto.Errorf(proto.CodeInvalidParams, "VM %s has no template: glov vm harness install %s makes one", r.Name, r.Name)
 	}
-	dir := d.diskDir(r)
-	if err := d.newChild(filepath.Join(dir, DiskFile), filepath.Join(dir, TemplateFile), uint64(r.DiskGiB)<<30); err != nil {
-		return api.VMInfo{}, err
-	}
-	r.Disk++
-	r.Head = ""
 	e := restoredEgress(r.Name, r.Template.Egress, r.Egress)
 	r.Egress = &e
-	if err := d.Store.Save(r); err != nil {
+	if r, err = d.disks(r).startOver(""); err != nil {
 		return api.VMInfo{}, err
 	}
 	slog.Info("VM reset to its template", "vm", r.Name)
 	return d.info(r), nil
-}
-
-// newChild replaces disk with an empty differencing disk on template.
-func (d *Daemon) newChild(disk, template string, size uint64) error {
-	if err := os.Remove(disk); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := d.NewDisk(disk, template, size); err != nil {
-		return fmt.Errorf("start a disk on the template: %w (the VM has no disk until glov vm reset succeeds)", err)
-	}
-	return nil
 }
 
 // restoredEgress is the egress settings saved with a template or snapshot,
