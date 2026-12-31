@@ -269,12 +269,27 @@ public actor Dispatcher {
         case Method.secretRemove:
             let p = try params.decode(Params.Secret.self)
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
-            let deleted = try await secrets.definition(name)
-            guard try await secrets.remove(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
-            let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
+            guard let deleted = try await secrets.definition(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
+            // Taken from every VM first and deleted last: one that fails halfway can be run again, and no VM keeps a
+            // grant that a later secret of the same name would fill.
+            var holders: [String] = []
+            for vm in home.vmNames() {
+                do { if try home.loadConfig(vm).egress?.secrets?.contains(name) == true { holders.append(vm) } } catch {
+                    throw RPCError(code: RPCError.failed, message: "the secret was kept: cannot tell whether VM \(vm) has it: \(error)")
+                }
+            }
             var saved: [SavedSettings] = []
-            for vm in holders {
-                saved.append(try await editEgress(vm, .forget(name: name), linux: true, deleted: deleted))
+            do {
+                for vm in holders {
+                    do { saved.append(try await editEgress(vm, .forget(name: name), linux: true, deleted: deleted)) } catch {
+                        throw RPCError(code: RPCError.failed, message: "the secret was kept: taking it from VM \(vm): \(error)")
+                    }
+                }
+                _ = try await secrets.remove(name)
+            } catch {
+                // A guest already without the grant must not go on holding the value.
+                _ = try? await guestFollows(saved)
+                throw error
             }
             try await guestFollows(saved)
             return .object([:])
