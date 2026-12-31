@@ -62,6 +62,10 @@ func TestSessionStatus(t *testing.T) {
 	if g := s.Status(); g.State != "ready" || *g.Version != "1.2" || *g.OS != "linux" || *g.User != "root" || *g.BootID != "b1" {
 		t.Fatalf("ready = %+v", g)
 	}
+	if s.ready() {
+		t.Fatal("ready before there is a connection to call the guest on")
+	}
+	s.client = &rpc.Client{}
 	if !s.ready() {
 		t.Fatal("ready() = false")
 	}

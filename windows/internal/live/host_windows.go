@@ -108,7 +108,7 @@ func (h *Host) state(p string, typ fs.FileMode) (State, bool) {
 	}
 	fi, err := h.Root.Lstat(native(p))
 	if err != nil {
-		return State{}, false
+		return unread(err)
 	}
 	switch {
 	case fi.IsDir():
@@ -117,13 +117,21 @@ func (h *Host) state(p string, typ fs.FileMode) (State, bool) {
 		return State{Other: true}, true
 	}
 	st, err := h.file(p)
+	if err != nil {
+		return unread(err)
+	}
+	return st, true
+}
+
+// unread is the state of a path that failed with err: absent only when it
+// does not exist. A program that shares no access makes even Lstat fail
+// (ERROR_SHARING_VIOLATION); taken for absent, a round would delete the
+// guest's copy.
+func unread(err error) (State, bool) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return State{}, false
 	}
-	if err != nil {
-		return State{Other: true}, true // held by a program that shares no access
-	}
-	return st, true
+	return State{Other: true, Held: true}, true
 }
 
 // file hashes the regular file p, or takes its hash from the cache.
@@ -163,20 +171,27 @@ func (h *Host) Stat(paths []string) (Snapshot, error) {
 // (no link or junction), as a listing reaches it; a name checkName refuses
 // is absent.
 func (h *Host) stat(p string) (State, bool) {
-	if h.refuse(p, false) != nil {
+	switch err := h.refuse(p, false); {
+	case err == nil:
+	case errors.Is(err, ErrName), errors.Is(err, ErrExcluded), errors.Is(err, ErrConflict), h.Ex.ExcludedOrParent(p, false):
 		return State{}, false
+	default:
+		return unread(err)
 	}
 	parts := strings.Split(p, "/")
 	for i := range parts[:len(parts)-1] {
 		dir := strings.Join(parts[:i+1], "/")
 		fi, err := h.Root.Lstat(native(dir))
-		if err != nil || !fi.IsDir() || h.Ex.Excluded(dir, true) {
+		if err != nil {
+			return unread(err)
+		}
+		if !fi.IsDir() || h.Ex.Excluded(dir, true) {
 			return State{}, false
 		}
 	}
 	fi, err := h.Root.Lstat(native(p))
 	if err != nil {
-		return State{}, false
+		return unread(err)
 	}
 	return h.state(p, fi.Mode().Type())
 }

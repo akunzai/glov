@@ -317,3 +317,22 @@ func TestCancellingAShareSyncCancelsItInTheGuest(t *testing.T) {
 		t.Errorf("err = %v, cancels %d, held %v", err, d.cancels, d.held)
 	}
 }
+
+func TestALiveShareIsInStepOnlyOnceItsFirstRoundIsDoneAndTheGuestAnswers(t *testing.T) {
+	p := api.SyncProgress{Share: "p", Stage: api.StageLive, Seconds: 3}
+	if got := describeProgress(p); !strings.Contains(got, "not in step yet") {
+		t.Error(got)
+	}
+	p.InStep = true
+	if got := describeProgress(p); got != "p: live, kept in step for 3 s" {
+		t.Error(got)
+	}
+	p.Locks, p.Conflicts = []string{"guest .git/\x1b]0;x\a.lock"}, []api.ShareLiveConflictParams{{Path: "a\x1b[2J", Winner: "guest", Why: "newer"}}
+	if got := describeProgress(p); strings.ContainsAny(got, "\x1b\a") {
+		t.Errorf("%q reaches the terminal", got)
+	}
+	p.GuestAway = true
+	if got := describeProgress(p); !strings.Contains(got, "waiting for the Guest Service") {
+		t.Error(got)
+	}
+}

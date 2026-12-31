@@ -236,7 +236,9 @@ guest at `C:\mnt\<drive>\<path>`), in one of three ways:
   while the VM runs. A background `glov share agent` started by `share add`, `vm start` and `share sync` copies each
   change within a fraction of a second, and runs a full comparison at its start and every few minutes. A file changed on
   both sides since they last matched keeps the newer one; the other is lost, and `glov share status <vm>` lists the
-  path. `glov share sync` on a live share asks its agent for a full comparison at once. The agent exits, letting go of
+  path. It says `not in step yet` until all of the first round arrived, and `not in step` while the guest does not
+  answer. A file that a program holds open without sharing it is tried again for some seconds, then left out until it
+  changes or the next full comparison, every 5 minutes; the agent's log names it. `glov share sync` on a live share asks its agent for a full comparison at once. The agent exits, letting go of
   the folder, within seconds of the VM stopping or being deleted or of `share remove`.
 - `glov share add <vm> <name> <folder> --mount [--ro]` (Linux guests) mounts the folder: at once on a running VM, and
   by itself whenever the VM starts. There is nothing to sync and no conflict to lose an edit to. See

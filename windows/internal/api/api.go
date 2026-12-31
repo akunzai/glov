@@ -968,7 +968,8 @@ type ShareSyncProgressParams struct {
 	Stage      string `json:"stage"`
 	SentBytes  int64  `json:"sentBytes"`
 	TotalBytes int64  `json:"totalBytes"`
-	// InStep: a live share's first full round is done.
+	// InStep: a live share's first full round is done, with all it holds
+	// but the paths it leaves out.
 	InStep bool `json:"inStep,omitempty"`
 }
 
@@ -1001,6 +1002,9 @@ type SyncProgress struct {
 	Locks []string `json:"locks,omitempty"`
 	// InStep: a live share's agent finished its first full round.
 	InStep bool `json:"inStep,omitempty"`
+	// GuestAway: a live share waits for a Guest Service that does not
+	// answer.
+	GuestAway bool `json:"guestAway,omitempty"`
 }
 
 // GuestSyncProgress is sync.status's result while busy.

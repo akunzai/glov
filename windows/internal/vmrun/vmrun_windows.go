@@ -450,7 +450,15 @@ func (m *Manager) Stop(ctx context.Context, id string, force bool) error {
 	case <-r.exited:
 	default:
 		if err := r.sys.Terminate(); err != nil {
-			slog.Warn("terminate", "vm", r.spec.Name, "err", err)
+			// The VM may have exited just then; else it runs on, and is
+			// still watched.
+			select {
+			case <-r.exited:
+			case <-time.After(2 * pollInterval):
+				return fmt.Errorf("cannot turn VM %s off, it still runs: %w", r.spec.Name, err)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 	r.cancel()
@@ -486,18 +494,20 @@ func slow(vm, what string, f func()) {
 }
 
 // Release revokes the base disk and media grants Start added for spec's VM,
-// so a deleted VM leaves nothing behind on the shared images, and gives
-// its ID back to the broker.
+// so a deleted VM leaves nothing behind on the shared images, forgets its
+// jobs, and gives its ID back to the broker, whatever of that fails.
 func (m *Manager) Release(spec Spec) error {
 	revokeMedia(spec)
+	m.mu.Lock()
+	delete(m.jobs, spec.ID)
+	m.mu.Unlock()
+	var revoked error
 	if spec.BaseDisk != "" {
-		if err := hcs.RevokeVmAccess(spec.ID, spec.BaseDisk); err != nil {
-			return err
-		}
+		revoked = hcs.RevokeVmAccess(spec.ID, spec.BaseDisk)
 	}
 	ctx, cancel := callContext()
 	defer cancel()
-	return m.host.ReleaseID(ctx, spec.ID)
+	return errors.Join(revoked, m.host.ReleaseID(ctx, spec.ID))
 }
 
 // brokerDown reports an error from a broker that is not answering, as

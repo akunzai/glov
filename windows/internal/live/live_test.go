@@ -22,6 +22,7 @@ type memSide struct {
 	mtimes  map[string]int64
 	dirs    map[string]bool
 	other   map[string]bool
+	held    map[string]bool
 	fail    map[string]error // what the next change of a path fails with
 	pending map[string]error
 	ops     []string
@@ -29,13 +30,15 @@ type memSide struct {
 
 func newSide(name string) *memSide {
 	return &memSide{name: name, files: map[string]string{}, mtimes: map[string]int64{}, dirs: map[string]bool{},
-		other: map[string]bool{}, fail: map[string]error{}, pending: map[string]error{}}
+		other: map[string]bool{}, held: map[string]bool{}, fail: map[string]error{}, pending: map[string]error{}}
 }
 
 func (m *memSide) Name() string { return m.name }
 
 func (m *memSide) state(p string) (State, bool) {
 	switch {
+	case m.held[p]:
+		return State{Other: true, Held: true}, true
 	case m.other[p]:
 		return State{Other: true}, true
 	case m.dirs[p]:
@@ -47,7 +50,7 @@ func (m *memSide) state(p string) (State, bool) {
 
 func (m *memSide) List(scope string) (Snapshot, error) {
 	out := Snapshot{}
-	all := slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs)), slices.Collect(maps.Keys(m.other)))
+	all := slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs)), slices.Collect(maps.Keys(m.other)), slices.Collect(maps.Keys(m.held)))
 	for _, p := range all {
 		if scope == "" || strings.HasPrefix(p, scope+"/") {
 			out[p], _ = m.state(p)
@@ -498,4 +501,53 @@ func TestWorkInAWorktreeStillReachesTheHost(t *testing.T) {
 	delete(p.host.dirs, a)
 	p.round(true)
 	p.inStep()
+}
+
+func TestAHeldFileIsTriedAgainNotSkipped(t *testing.T) {
+	p := newPair(t)
+	p.host.held["a"] = true
+	if r := p.round(true); !errors.Is(r.Retry["a"], ErrHeld) || len(r.Skipped) != 0 {
+		t.Fatalf("result %+v", r)
+	}
+	delete(p.host.held, "a")
+	p.host.files["a"] = "1"
+	if r := p.round(false, "a"); p.guest.files["a"] != "1" || len(r.Retry) != 0 {
+		t.Errorf("once let go: %+v, guest %v", r, p.guest.files)
+	}
+}
+
+// Taken for deleted, a held file in step would be deleted in the guest too.
+func TestAHeldPathInStepIsNotDeletedOnTheOtherSide(t *testing.T) {
+	p := newPair(t)
+	p.host.files["a"], p.host.dirs["d"], p.host.files["d/b"] = "1", true, "2"
+	p.round(true)
+	p.inStep()
+	delete(p.host.files, "a")
+	delete(p.host.dirs, "d")
+	delete(p.host.files, "d/b")
+	p.host.held["a"], p.host.held["d"] = true, true
+	for _, full := range []bool{true, false} {
+		r := p.round(full, "a", "d")
+		for _, q := range []string{"a", "d", "d/b"} {
+			if !errors.Is(r.Retry[q], ErrHeld) {
+				t.Errorf("full %v: %s: %v", full, q, r.Retry[q])
+			}
+		}
+		if p.guest.files["a"] != "1" || p.guest.files["d/b"] != "2" || !p.guest.dirs["d"] {
+			t.Fatalf("full %v: the guest lost it: %v %v", full, p.guest.files, p.guest.dirs)
+		}
+	}
+	p.host.held = map[string]bool{}
+	p.host.files["a"], p.host.dirs["d"], p.host.files["d/b"] = "new", true, "2"
+	p.round(false, "a", "d", "d/b")
+	p.inStep()
+}
+
+func TestHeldAtLooksAboveAnyName(t *testing.T) {
+	s := Snapshot{"d": {Other: true, Held: true}}
+	for p, want := range map[string]bool{"d": true, "d/a/b": true, "da": false, "": false, "/": false, "/d": false, "//x": false, "../d": false, "./g": false} {
+		if got := heldAt(s, p); got != want {
+			t.Errorf("%q: %v", p, got)
+		}
+	}
 }

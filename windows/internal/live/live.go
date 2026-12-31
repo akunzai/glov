@@ -22,6 +22,9 @@ import (
 type State struct {
 	Dir   bool
 	Other bool
+	// Held, with Other: something that could not be read this time, as a
+	// file while a program holds it without sharing it.
+	Held  bool `json:"-"`
 	Hash  string
 	Mtime int64
 }
@@ -57,6 +60,9 @@ var (
 	// ErrBusy: git is at work on one side (a *.lock file in its
 	// directory), so the path waits; it does not count as a failure.
 	ErrBusy = errors.New("git is at work on one side")
+	// ErrHeld: the file cannot be read, as while a program holds it without
+	// sharing it.
+	ErrHeld = errors.New("the file cannot be read; a program may hold it open")
 	// ErrName: the path is not one a Windows folder can hold as itself (see
 	// checkName), so the host refuses it untouched; it is not retried.
 	ErrName = errors.New("not a name a Windows folder can hold as itself")
@@ -225,6 +231,13 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 				continue
 			}
 		}
+		if heldAt(host, p) || heldAt(guest, p) {
+			if res.Retry == nil {
+				res.Retry = map[string]error{}
+			}
+			res.Retry[p] = ErrHeld
+			continue
+		}
 		h, g, b := host.at(p), guest.at(p), e.Base.at(p)
 		if h != nil && h.Other || g != nil && g.Other {
 			res.Skipped = append(res.Skipped, p)
@@ -287,6 +300,22 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	return res, nil
 }
 
+// heldAt reports whether p or a directory above it could not be read: what
+// p holds is then unknown, not nothing.
+func heldAt(s Snapshot, p string) bool {
+	// Not path.Dir, which stays at "/": a hostile guest names what it likes.
+	for {
+		if st := s.at(p); st != nil && st.Held {
+			return true
+		}
+		i := strings.LastIndexByte(p, '/')
+		if i < 0 {
+			return false
+		}
+		p = p[:i]
+	}
+}
+
 // worktreeFiles are what git needs of a worktree and deletes only with it.
 var worktreeFiles = []string{"gitdir", "commondir", "HEAD", "index", "logs/HEAD"}
 
@@ -321,6 +350,9 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 	}
 	if !gone && !slices.Contains(worktreeFiles, file) {
 		return false, nil
+	}
+	if heldAt(host, dir+"/gitdir") {
+		return true, nil // unknown whose: a deletion can wait
 	}
 	if st := host.at(dir + "/gitdir"); st == nil || st.Dir || st.Other {
 		return false, nil
