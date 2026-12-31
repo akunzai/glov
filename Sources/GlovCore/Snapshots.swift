@@ -163,25 +163,12 @@ public enum Snapshots {
     static func run(_ exe: String, _ args: [String]) async throws -> Data {
         // Not Task.detached: that still runs on the cooperative pool, and this blocks until qemu-img exits.
         try await Blocking.run {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: exe)
-            p.arguments = args
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
-            p.standardInput = FileHandle.nullDevice
-            let exited = DispatchSemaphore(value: 0)
-            p.terminationHandler = { _ in exited.signal() }
-            try p.run()
-            // qemu-img prints little; reading stderr after stdout cannot fill a pipe here.
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            let errData = err.fileHandleForReading.readDataToEndOfFile()
-            exited.wait()
-            guard p.terminationStatus == 0 else {
-                let text = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw SnapshotError.failed(text.isEmpty ? "\((exe as NSString).lastPathComponent) exited with status \(p.terminationStatus)" : text)
+            let result = try Subprocess.run(exe, args)
+            guard result.status == 0 else {
+                let text = String(decoding: result.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SnapshotError.failed(text.isEmpty ? "\((exe as NSString).lastPathComponent) exited with status \(result.status)" : text)
             }
-            return data
+            return result.output
         }
     }
 
