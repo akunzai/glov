@@ -31,6 +31,8 @@ type projectSetup struct {
 	// question and reads the answer, ok false when there is none.
 	terminal bool
 	ask      func(question string) (answer string, ok bool)
+	// resuming is set by resume: an earlier run created the VM.
+	resuming bool
 	// refresh runs a source secret's command again.
 	refresh func(ctx context.Context, s api.Secret) error
 	log     io.Writer
@@ -91,6 +93,7 @@ func (s *projectSetup) resume(ctx context.Context, info api.VMInfo, wanted strin
 		what = append(what, step.Summary())
 	}
 	s.say("finishing the setup of %s: %s", s.vm, strings.Join(what, ", "))
+	s.resuming = true
 	for _, step := range steps {
 		err := s.complete(ctx, step)
 		if name, ok := step.Harness(); err != nil && ok && name != wanted && ctx.Err() == nil {
@@ -269,7 +272,7 @@ func (s *projectSetup) allowProjectRepos(ctx context.Context) (done bool, err er
 	}
 	note := ""
 	if anyNew {
-		note = " (new: not confirmed for this project before)"
+		note = " (new: not confirmed for this project before; a guest may have added it)"
 	}
 	s.say("the project's git remotes name%s:", note)
 	for _, t := range texts {
@@ -286,12 +289,27 @@ func (s *projectSetup) allowProjectRepos(ctx context.Context) (done bool, err er
 	if anyNew {
 		choice = "y/N"
 	}
-	apply, answered := project.ApplyRemotes(anyNew, s.terminal, s.allowRemotes, func() (string, bool) {
+	// The guest of a live project writes its .git/config, and an earlier run
+	// started it: only an answer to this list covers a new remote then, not a
+	// flag typed without seeing it.
+	guestMayHaveAdded := false
+	if anyNew {
+		var info api.VMInfo
+		if err := call(ctx, s.c, api.MethodVMStatus, api.VMParams{VM: s.vm}, &info); err != nil {
+			return false, err
+		}
+		guestMayHaveAdded = info.Project != nil && info.Project.Sync == api.SyncLive
+	}
+	allowed := s.allowRemotes && !(s.resuming && guestMayHaveAdded)
+	apply, answered := project.ApplyRemotes(anyNew, s.terminal, allowed, func() (string, bool) {
 		return s.ask(fmt.Sprintf("let %s reach them? [%s] ", s.vm, choice))
 	})
 	switch {
 	case !answered && s.terminal:
 		s.say("not answered; the next run asks again")
+		return false, nil
+	case !answered && guestMayHaveAdded:
+		s.say("not applied without a terminal; run in a terminal, where glov asks again (--allow-remotes does not cover a new remote once the guest of a live project has run)")
 		return false, nil
 	case !answered:
 		s.say("not applied without a terminal; run with --allow-remotes, or in a terminal, where glov asks again")
