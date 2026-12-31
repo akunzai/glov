@@ -401,7 +401,14 @@ func (r syncResult) describe() string {
 func describeProgress(p api.SyncProgress) string {
 	mib := func(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 	if p.Stage == api.StageLive {
-		lines := []string{fmt.Sprintf("%s: live, kept in step for %d s", p.Share, int(p.Seconds))}
+		state := "kept in step"
+		switch {
+		case p.GuestAway:
+			state = "not in step: waiting for the Guest Service to answer; its agent runs"
+		case !p.InStep:
+			state = "not in step yet: its first round runs"
+		}
+		lines := []string{fmt.Sprintf("%s: live, %s for %d s", p.Share, state, int(p.Seconds))}
 		for _, c := range p.Conflicts {
 			line := fmt.Sprintf("  ! %s: kept the %s's (%s)", c.Path, c.Winner, c.Why)
 			if c.Kept != "" {

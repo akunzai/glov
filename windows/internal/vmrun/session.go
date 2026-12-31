@@ -101,7 +101,7 @@ func (s *Session) guest() (connection, error) {
 func (s *Session) ready() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state == "ready"
+	return s.state == "ready" && s.client != nil // guest() needs both
 }
 
 func (s *Session) set(state string, info *guestInfo) {

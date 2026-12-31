@@ -115,8 +115,20 @@ func TestALiveShareIsHeldByItsAgentWhichGlovdTellsOfChanges(t *testing.T) {
 	if err := call(api.MethodShareStatus, api.ShareStatusParams{VM: "dev"}, &status); err != nil {
 		t.Fatal(err)
 	}
-	if len(status) != 1 || status[0].Stage != api.StageLive || len(status[0].Conflicts) != 1 || status[0].Conflicts[0].Path != "a/b.txt" {
+	if len(status) != 1 || status[0].Stage != api.StageLive || len(status[0].Conflicts) != 1 || status[0].Conflicts[0].Path != "a/b.txt" ||
+		status[0].InStep || status[0].GuestAway {
 		t.Errorf("share.status = %+v", status)
+	}
+
+	if err := agent(api.MethodShareSyncProgress, api.ShareSyncProgressParams{VM: "dev", Name: "live", Stage: api.StageLive, InStep: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.guestSilent = true
+	status = nil
+	err := call(api.MethodShareStatus, api.ShareStatusParams{VM: "dev"}, &status)
+	f.guestSilent = false
+	if err != nil || len(status) != 1 || !status[0].InStep || !status[0].GuestAway {
+		t.Errorf("share.status of a guest that does not answer = %+v, %v", status, err)
 	}
 
 	// A reset the agent missed: its base is of the disk before.

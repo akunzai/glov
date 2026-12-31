@@ -52,3 +52,31 @@ func TestARefusedNameIsLoggedAndNotTriedAgain(t *testing.T) {
 		t.Errorf("log %q", log.String())
 	}
 }
+
+// A lock or a program that holds a file open can keep files of the first
+// round out; the share is not in step before they arrived.
+func TestTheFirstRoundIsDoneOnceWhatFailedInItWentThrough(t *testing.T) {
+	a := &Agent{Log: slog.New(slog.DiscardHandler), Tries: 1, Retry: time.Hour}
+	a.init()
+	round := func(full bool, paths []string, failed map[string]error) bool {
+		return a.caughtUp(full, paths, a.retry(paths, failed))
+	}
+	if round(true, nil, map[string]error{"busy": ErrBusy, "held": ErrConflict, "x.": ErrName}) {
+		t.Fatal("in step although paths of the first round are tried again")
+	}
+	if round(false, []string{"other"}, nil) {
+		t.Fatal("in step after a round without them")
+	}
+	if round(false, []string{"busy", "held"}, map[string]error{"busy": ErrBusy, "held": ErrConflict}) {
+		t.Fatal("in step although git still holds one")
+	}
+	// held is given up on, and what fails only later does not count.
+	if !round(false, []string{"busy", "new"}, map[string]error{"new": ErrBusy}) {
+		t.Fatal("not in step once nothing of the first round is left")
+	}
+	b := &Agent{Log: slog.New(slog.DiscardHandler)}
+	b.init()
+	if !b.caughtUp(true, nil, b.retry(nil, map[string]error{"x.": ErrName, "k": ErrExcluded})) {
+		t.Fatal("paths refused for good keep a share out of step")
+	}
+}

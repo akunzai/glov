@@ -82,6 +82,25 @@ func TestStopTurnsOffAVMWhoseShutdownHangs(t *testing.T) {
 	}
 }
 
+// deafSystem is a VM whose broker does not answer.
+type deafSystem struct{ *hungSystem }
+
+func (deafSystem) Terminate() error { return broker.ErrNotInstalled }
+
+func TestAStopThatCannotTurnTheVMOffSaysSo(t *testing.T) {
+	m := NewManager(nil)
+	s := hungVM(t, m)
+	s.r.sys = deafSystem{s}
+	cancelled := false
+	s.r.cancel = func() { cancelled = true }
+	if err := m.Stop(t.Context(), "vm1", true); !errors.Is(err, broker.ErrNotInstalled) {
+		t.Fatalf("Stop = %v", err)
+	}
+	if cancelled || !m.Running("vm1") {
+		t.Error("a VM that still runs is no longer watched")
+	}
+}
+
 func TestForcedStopEndsAPendingGracefulOne(t *testing.T) {
 	m := NewManager(nil)
 	m.stopTimeout = time.Hour

@@ -101,7 +101,7 @@ func waitInStep(ctx context.Context, c caller, vm string) error {
 	if len(names) == 0 {
 		return fmt.Errorf("VM %s has no share %s: delete it and run again", vm, project.ShareName)
 	}
-	told := false
+	told, locks := false, ""
 	deadline, noAgent := time.Now().Add(liveInStepWait), time.Now().Add(time.Minute)
 	for {
 		var running []api.SyncProgress
@@ -123,6 +123,12 @@ func waitInStep(ctx context.Context, c caller, vm string) error {
 		case !told:
 			fmt.Fprintf(os.Stderr, "waiting for %s to be in step (the first round copies the whole folder)\n", strings.Join(waiting, ", "))
 			told = true
+		}
+		for _, p := range running {
+			if l := strings.Join(p.Locks, ", "); l != "" && l != locks && slices.Contains(waiting, p.Share) {
+				fmt.Fprintf(os.Stderr, "%s waits for git: %s; if no git runs there, it was left behind: delete it\n", p.Share, l)
+				locks = l
+			}
 		}
 		select {
 		case <-ctx.Done():

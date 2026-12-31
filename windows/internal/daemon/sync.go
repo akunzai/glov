@@ -371,10 +371,12 @@ func (d *Daemon) shareStatus(ctx context.Context, caller string, p api.ShareStat
 	}
 	d.syncMu.Unlock()
 	slices.SortFunc(list, func(a, b running) int { return strings.Compare(a.name, b.name) })
+	_, gs := d.VMs.Info(r.ID)
+	away := gs == nil || gs.State != "ready"
 	out := make([]api.SyncProgress, 0, len(list))
 	for _, s := range list {
 		sp := api.SyncProgress{Share: s.st.label, Stage: s.st.stage, Seconds: time.Since(s.st.started).Seconds(), SentBytes: s.st.sent, TotalBytes: s.st.total,
-			Conflicts: s.st.conflicts, Locks: s.st.locks, InStep: s.st.inStep}
+			Conflicts: s.st.conflicts, Locks: s.st.locks, InStep: s.st.inStep, GuestAway: s.st.live && away}
 		if s.st.stage == api.StageGuestListing || s.st.stage == api.StageApplying {
 			var g guestSyncStatus
 			err := withTimeout(ctx, 5*time.Second, func(ctx context.Context) error {

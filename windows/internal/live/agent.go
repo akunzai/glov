@@ -24,7 +24,8 @@ type Agent struct {
 	// one behind, which holds its directory until someone deletes it.
 	Stale     func(locks []string)
 	StaleLock time.Duration
-	// InStep, if set, is called once the first full round is done.
+	// InStep, if set, is called once the first full round is done and the
+	// paths that failed in it went through or were given up on.
 	InStep func()
 	Log    *slog.Logger
 	// Settle is how long changes are gathered before a round; FullEvery
@@ -42,6 +43,8 @@ type Agent struct {
 	full  bool
 	kick  chan struct{}
 	tries map[string]int
+	// behind are the paths of the first full round still tried again.
+	behind map[string]bool
 	// locks are when each lock file of the last rounds was first seen;
 	// stale what Stale was last told.
 	locks map[string]time.Time
@@ -147,16 +150,33 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.Conflict(c)
 		}
 		a.watchLocks(res.Locks, started)
-		if isFull && a.InStep != nil {
+		if a.caughtUp(isFull, paths, a.retry(paths, res.Retry)) && a.InStep != nil {
 			a.InStep()
 			a.InStep = nil
 		}
-		a.retry(paths, res.Retry)
 		if res.ToGuest+res.ToHost+len(res.Retry) > 0 || isFull {
 			a.Log.Info("live share round", "full", isFull, "toGuest", res.ToGuest, "toHost", res.ToHost,
 				"retry", len(res.Retry), "seconds", time.Since(started).Seconds())
 		}
 	}
+}
+
+// caughtUp reports whether nothing of the first full round is left to do,
+// after a round of paths of which again are tried again.
+func (a *Agent) caughtUp(isFull bool, paths, again []string) bool {
+	if a.behind == nil {
+		if !isFull {
+			return false
+		}
+		a.behind = map[string]bool{}
+		for _, p := range again {
+			a.behind[p] = true
+		}
+	}
+	maps.DeleteFunc(a.behind, func(p string, _ bool) bool {
+		return (isFull || slices.Contains(paths, p)) && !slices.Contains(again, p)
+	})
+	return len(a.behind) == 0
 }
 
 // watchLocks tells Stale of the lock files seen since StaleLock ago.
@@ -190,7 +210,8 @@ func (a *Agent) watchLocks(locks []string, now time.Time) {
 // a.Tries times in a row; the paths of the round that went through start
 // counting afresh. A path the host refused (ErrName, ErrExcluded) is
 // logged, not queued: it would be refused again, until the guest changes it.
-func (a *Agent) retry(paths []string, failed map[string]error) {
+// It returns the paths queued.
+func (a *Agent) retry(paths []string, failed map[string]error) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, p := range paths {
@@ -237,4 +258,5 @@ func (a *Agent) retry(paths []string, failed map[string]error) {
 	if len(again) > 0 {
 		time.AfterFunc(a.Retry, func() { a.Changed(again) })
 	}
+	return again
 }
