@@ -398,7 +398,8 @@ root) in an isolated VM of the project's own,
 creating it on the first run with the harness, the
 secrets of it you stored, and, once you confirm, the
 repositories of the project's remotes
-(--allow-remotes without a terminal). A step that
+(--allow-remotes without a terminal; on a later run of
+a live project, not for remotes new to it). A step that
 failed or was interrupted, or a question nobody
 answered, is left for the next run; what you removed
 stays removed. The project

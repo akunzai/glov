@@ -19,7 +19,8 @@ struct AgentCommand: AsyncParsableCommand {
 
             A new VM may reach the repositories of the project's git remotes: glov lists them, with the git secrets of \
             their hosts, and asks; Enter accepts only when you confirmed each of them for this project before (a new remote may \
-            be a guest's). Without a terminal, --allow-remotes applies them.
+            be a guest's). Without a terminal, --allow-remotes applies them; on a later run of a live project, only those confirmed \
+            before.
 
             --herdr runs the harness in herdr-core instead of tmux: in herdr-app, in a space of the VM's machine; elsewhere, \
             attached here with hc (detach with ctrl+\\). It makes the VM a herdr-core machine, which herdr-core trusts: glov \
@@ -38,7 +39,7 @@ struct AgentCommand: AsyncParsableCommand {
     @Flag(help: "Start another session instead of attaching the harness's own.") var new = false
     @Option(help: "On a new VM: git (the default: the project reaches the guest as commits, in a repository on its disk) or live (the folder itself is shared read-write, .git included). A VM keeps its mode.")
     var sync: VMConfig.Project.Sync?
-    @Flag(help: "Let the VM reach the repositories of the project's git remotes without asking (needed without a terminal). Only while that is not settled: on a new VM, or one whose question nobody answered.")
+    @Flag(help: "Let the VM reach the repositories of the project's git remotes without asking (needed without a terminal). Only while that is not settled: on a new VM, or one whose question nobody answered, except for new remotes of a live project, which its guest may have added.")
     var allowRemotes = false
     @Flag(help: "Run the harness in herdr: the VM becomes a herdr-core machine (glov warns what that lets the guest do) and herdr-app shows it in a space of that machine, or this terminal attaches with hc.")
     var herdr = false

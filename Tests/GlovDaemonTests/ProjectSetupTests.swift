@@ -24,7 +24,7 @@ private typealias Method = GlovDaemonAPI.Method
         /// Runs before each call of a run: what somebody else does meanwhile.
         var before: ((_ method: String) async throws -> Void)?
 
-        init(pending: [ProjectSetupStep] = ProjectSetupStep.initial(harness: "claude", repository: true), open: Bool = false) async throws {
+        init(pending: [ProjectSetupStep] = ProjectSetupStep.initial(harness: "claude", repository: true), open: Bool = false, sync: VMConfig.Project.Sync = .git) async throws {
             root = try shortTempDir()
             home = GlovHome(path: root + "/home")
             try FileManager.default.createDirectory(atPath: root + "/app/.git", withIntermediateDirectories: true)
@@ -32,7 +32,7 @@ private typealias Method = GlovDaemonAPI.Method
             try home.create(VMConfig(
                 name: "app", directory: home.directory(of: "app"), engine: .vz, firmwareCode: "", tpm: false, isolated: true,
                 egress: .init(allow: ["api.anthropic.com"], open: open ? true : nil), harnesses: ["claude"],
-                project: .init(path: root + "/app", sync: .git, pending: pending)))
+                project: .init(path: root + "/app", sync: sync, pending: pending)))
             dispatcher = Dispatcher(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
             try await call(Method.secretSet, Params.Secret(name: "anthropic", hosts: ["api.anthropic.com"], value: "v"))
             try await call(Method.secretSet, Params.Secret(name: "openai", hosts: ["api.openai.com"], value: "v"))
@@ -119,6 +119,27 @@ private typealias Method = GlovDaemonAPI.Method
         #expect(f.said.last?.contains("--allow-remotes") == true)
         try await f.setup(terminal: false, allowRemotes: true).finish(resuming: true, wanted: "claude")
         #expect(try f.pending == [] && f.home.loadConfig("app").egress?.repos == ["github.com/o/app"])
+    }
+
+    /// The guest of a live project may have added a remote since the first run.
+    @Test func theFlagCoversNoNewRemoteOfALiveProjectOnALaterRun() async throws {
+        let f = try await Fixture(sync: .live)
+        try await f.setup(terminal: false).finish(resuming: false, wanted: "claude")
+        try await f.setup(terminal: false, allowRemotes: true).finish(resuming: true, wanted: "claude")
+        #expect(try f.pending == ["remotes"] && f.home.loadConfig("app").egress?.repos == nil)
+        #expect(f.said.last?.contains("in a terminal") == true)
+        try await f.setup(answer: "n", allowRemotes: true).finish(resuming: true, wanted: "claude")
+        #expect(try f.asked.count == 1 && f.pending == [] && f.home.loadConfig("app").egress?.repos == nil)
+    }
+
+    @Test func theFlagCoversTheRemotesOfANewLiveProjectAndConfirmedOnes() async throws {
+        let new = try await Fixture(sync: .live)
+        try await new.setup(terminal: false, allowRemotes: true).finish(resuming: false, wanted: "claude")
+        #expect(try new.home.loadConfig("app").egress?.repos == ["github.com/o/app"])
+        let known = try await Fixture(sync: .live)
+        try ProjectRemotes(home: known.home.path).confirm(known.project, [try #require(RepoPattern("github.com/o/app"))])
+        try await known.setup(terminal: false, allowRemotes: true).finish(resuming: true, wanted: "claude")
+        #expect(try known.home.loadConfig("app").egress?.repos == ["github.com/o/app"])
     }
 
     @Test func aVMWithoutTheRecordIsLeftAsItIs() async throws {

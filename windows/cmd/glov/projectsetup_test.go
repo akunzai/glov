@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -24,6 +25,7 @@ var errInterrupted = errors.New("interrupted")
 
 // setupFixture is a project with a GitHub remote, and glovd.
 type setupFixture struct {
+	sync  string // live unless set
 	t     *testing.T
 	c     caller
 	home  string
@@ -131,7 +133,7 @@ func (f *setupFixture) create(o runOptions) error {
 
 func (f *setupFixture) params() api.CreateParams {
 	return api.CreateParams{
-		VM: "app", Isolated: true, Harnesses: []string{"claude"}, Project: &api.Project{Path: f.root, Sync: api.SyncLive},
+		VM: "app", Isolated: true, Harnesses: []string{"claude"}, Project: &api.Project{Path: f.root, Sync: cmp.Or(f.sync, api.SyncLive)},
 		Shares: []share.Share{
 			{Name: harness.SessionsShare, HostPath: `C:\glov\sessions\app`, Mode: share.Live, Guest: harness.SessionsGuestPath},
 			{Name: project.ShareName, HostPath: `C:\src\app`, Mode: share.Live, Exclude: []string{"/.git"}},
@@ -213,7 +215,7 @@ func TestAProjectSetupInterruptedAnywhereIsFinishedByTheNextRun(t *testing.T) {
 		t.Fatalf("uninterrupted: %s", want)
 	}
 	whole.wantPending()
-	if whole.asked != 1 || calls != 14 || strings.Contains(whole.said.String(), "finishing") {
+	if whole.asked != 1 || calls != 15 || strings.Contains(whole.said.String(), "finishing") {
 		t.Fatalf("asked %d times in %d calls, said %q", whole.asked, calls, whole.said.String())
 	}
 	// From after the first call on, the VM exists.
@@ -260,6 +262,7 @@ func TestANoIsKeptAndNotAskedAgain(t *testing.T) {
 
 func TestNoAnswerIsAskedAgain(t *testing.T) {
 	f := newSetupFixture(t)
+	f.sync = api.SyncGit
 	if err := f.create(runOptions{unanswered: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +277,49 @@ func TestNoAnswerIsAskedAgain(t *testing.T) {
 	f.wantPending()
 	if e := f.record().Egress; !slices.Equal(e.Repos, []string{"github.com/o/app"}) {
 		t.Errorf("repos %q", e.Repos)
+	}
+}
+
+// The guest of a live project may have added a remote since the first run.
+func TestTheFlagCoversNoNewRemoteOfALiveProjectOnALaterRun(t *testing.T) {
+	f := newSetupFixture(t)
+	if err := f.create(runOptions{noTerminal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.again(runOptions{noTerminal: true, allowRemotes: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantPending("remotes")
+	if e := f.record().Egress; e.Repos != nil || !strings.Contains(f.said.String(), "run in a terminal") {
+		t.Errorf("repos %q, said %q", e.Repos, f.said.String())
+	}
+	if err := f.again(runOptions{answer: "n", allowRemotes: true}); err != nil || f.asked != 1 {
+		t.Errorf("at a terminal: %v, asked %d times", err, f.asked)
+	}
+	f.wantPending()
+	if e := f.record().Egress; e.Repos != nil {
+		t.Errorf("after N: repos %q", e.Repos)
+	}
+}
+
+func TestTheFlagCoversTheRemotesOfANewLiveProjectAndConfirmedOnes(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		f := newSetupFixture(t)
+		if err := f.create(runOptions{noTerminal: true, allowRemotes: !confirmed}); err != nil {
+			t.Fatal(err)
+		}
+		if confirmed {
+			s := f.setup(runOptions{})
+			if err := s.remotes.Confirm(f.root, []string{"github.com/o/app"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.again(runOptions{noTerminal: true, allowRemotes: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if e := f.record().Egress; !slices.Equal(e.Repos, []string{"github.com/o/app"}) {
+			t.Errorf("confirmed %v: repos %q", confirmed, e.Repos)
+		}
 	}
 }
 

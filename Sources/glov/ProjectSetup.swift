@@ -44,7 +44,7 @@ struct ProjectSetup {
         guard !steps.isEmpty else { return }
         if resuming { say("finishing the setup of \(vm): \(steps.map(\.summary).joined(separator: ", "))") }
         for step in steps {
-            do { try await complete(step) } catch {
+            do { try await complete(step, resuming: resuming) } catch {
                 guard case .secrets(let harness) = step, harness != wanted, !(error is CancellationError) else { throw error }
                 say("warning: \(step.summary): \(error); the next run tries again")
             }
@@ -66,11 +66,11 @@ struct ProjectSetup {
 
     /// Does `step`, and records it as done unless nobody answered its question or the step ended meanwhile
     /// (`stillPending`).
-    func complete(_ step: ProjectSetupStep) async throws {
+    func complete(_ step: ProjectSetupStep, resuming: Bool = false) async throws {
         guard try stillPending(step) else { return }
         let done = switch step {
         case .secrets(let harness): try await grantStoredSecrets(try HarnessProfile.named(harness))
-        case .remotes: try await allowProjectRepos()
+        case .remotes: try await allowProjectRepos(resuming: resuming)
         }
         if done { _ = try home.update(vm) { $0.project?.finish(step) } }
     }
@@ -117,7 +117,7 @@ struct ProjectSetup {
 
     /// Lets the VM reach the repositories of the project's remotes, grants the git secrets of their hosts and allows
     /// those hosts, once the owner confirms (`ProjectRemotes`). False when nobody answered or the step ended meanwhile.
-    private func allowProjectRepos() async throws -> Bool {
+    private func allowProjectRepos(resuming: Bool) async throws -> Bool {
         let repos = ProjectAgent.remoteRepos(project: project)
         guard !repos.isEmpty else { return true }
         let store = ProjectRemotes(home: home.path)
@@ -132,12 +132,17 @@ struct ProjectSetup {
         say("the project's git remotes name\(anyNew ? " (new: not confirmed for this project before; a guest may have added it)" : ""):")
         for r in repos { say("  \(known.contains(r.text) ? "" : "new: ")\(r.text)") }
         if !git.isEmpty { say("  git sign-in \(git.map(\.name).joined(separator: ", ")), allowing \(allow.joined(separator: ", "))") }
-        let apply = ProjectRemotes.apply(anyNew: anyNew, isTerminal: terminal, allowFlag: allowRemotes) {
+        // The guest of a live project writes its .git/config, and an earlier run started it: only an answer to this list
+        // covers a new remote then, not a flag typed without seeing it.
+        let guestMayHaveAdded = try anyNew && home.loadConfig(vm).project?.sync == .live
+        let apply = ProjectRemotes.apply(anyNew: anyNew, isTerminal: terminal, allowFlag: allowRemotes && !(resuming && guestMayHaveAdded)) {
             ask("let \(vm) reach them? [\(anyNew ? "y/N" : "Y/n")] ")
         }
         guard let apply else {
             say(terminal ? "not answered; the next run asks again"
-                : "not applied without a terminal; run with --allow-remotes, or in a terminal, where glov asks again")
+                : guestMayHaveAdded
+                    ? "not applied without a terminal; run in a terminal, where glov asks again (--allow-remotes does not cover a new remote once the guest of a live project has run)"
+                    : "not applied without a terminal; run with --allow-remotes, or in a terminal, where glov asks again")
             return false
         }
         guard apply else {

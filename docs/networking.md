@@ -445,7 +445,8 @@ Service session and after each grant, revoke or secret change, writing only file
   The project's `.git/config` is writable by every guest it was shared with, so the remotes the owner applied are
   kept on the Mac in `<home>/project-remotes.json` (project path to repositories), and any other is listed as `new:`.
   At a terminal glov asks, `[Y/n]` when none is new and `[y/N]` otherwise; without one it applies them only with
-  `--allow-remotes`, warning of each new one. Declined, the VM is made without them; without an answer, the next run
+  `--allow-remotes`, warning of each new one. On a later run of a live project, whose guest may have added a remote
+  since, `--allow-remotes` covers no new one: glov asks at a terminal. Declined, the VM is made without them; without an answer, the next run
   [asks again](isolated-harness-vms.md#on-the-current-project).
 - `glab config get token --host <host>` prints the token glab stored. After `glab auth login` in a browser that is an
   OAuth token, which GitLab expires within hours, and `config get` may print it expired: a VM then gets `401` until
