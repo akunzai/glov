@@ -16,12 +16,13 @@ import Testing
     }
 
     @Test func enterAcceptsOnlyWhatWasConfirmedBefore() {
-        func apply(_ anyNew: Bool, terminal: Bool = true, flag: Bool = false, _ answer: String?) -> Bool {
+        func apply(_ anyNew: Bool, terminal: Bool = true, flag: Bool = false, _ answer: String?) -> Bool? {
             ProjectRemotes.apply(anyNew: anyNew, isTerminal: terminal, allowFlag: flag) { answer }
         }
-        #expect(apply(false, "") && apply(false, nil) && !apply(false, "n"))
-        #expect(!apply(true, "") && !apply(true, nil) && apply(true, "y") && apply(true, " Yes "))
-        #expect(!apply(false, terminal: false, "y"), "no terminal: no question")
-        #expect(apply(true, terminal: false, flag: true, nil))
+        #expect(apply(false, "") == true && apply(false, "n") == false)
+        #expect(apply(true, "") == false && apply(true, "y") == true && apply(true, " Yes ") == true)
+        #expect(apply(false, nil) == nil && apply(true, nil) == nil, "the end of the input is no answer")
+        #expect(apply(false, terminal: false, "y") == nil, "no terminal: no question")
+        #expect(apply(true, terminal: false, flag: true, nil) == true)
     }
 }

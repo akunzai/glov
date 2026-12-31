@@ -107,6 +107,11 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 	if d.Secrets == nil {
 		return errNoSecrets
 	}
+	defs, err := d.Secrets.List()
+	if err != nil {
+		return err
+	}
+	defs = slices.DeleteFunc(defs, func(def secret.Definition) bool { return def.Name != p.Name })
 	ok, err := d.Secrets.Remove(p.Name)
 	if err != nil {
 		return err
@@ -123,7 +128,7 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 				e.Secrets = nil
 			}
 			return nil
-		}); err != nil {
+		}, defs...); err != nil {
 			return err
 		}
 	}

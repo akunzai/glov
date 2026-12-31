@@ -17,11 +17,6 @@ import (
 	"github.com/akunzai/glov/windows/internal/share"
 )
 
-// caller is glovd's control connection (*rpc.Client).
-type caller interface {
-	Call(ctx context.Context, method string, params, result any) error
-}
-
 // sync.apply limits, as on macOS: a call stays well under the 1 MiB frame,
 // as data is base64 (4/3) and each op carries its path.
 const (
