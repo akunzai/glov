@@ -214,16 +214,19 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			}
 		}
 	}
+	var res Result
+	busy, locks, err := e.busyGitDirs(full, host, guest)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := e.respell(host, guest, cands, busy); err != nil {
+		return Result{}, err
+	}
 	for p := range host {
 		cands[p] = true
 	}
 	for p := range guest {
 		cands[p] = true
-	}
-	var res Result
-	busy, locks, err := e.busyGitDirs(full, host, guest)
-	if err != nil {
-		return Result{}, err
 	}
 	res.Locks = locks
 	var acts []action

@@ -153,3 +153,42 @@ func TestAFolderThatCannotBeListedStopsNoOther(t *testing.T) {
 		t.Errorf("retry %v", r.Retry)
 	}
 }
+
+func TestAFolderRenamedOnlyInCaseTakesItsExcludedFilesAlong(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	ex, err := share.CompileExcludes([]string{"node_modules"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := newSide("guest")
+	e := &Engine{Host: NewHost(root, ex, nil), Guest: guest}
+	write(t, dir, "Src/a", "a")
+	write(t, dir, "Src/node_modules/x", "x")
+	if _, err := e.Round(true, nil); err != nil {
+		t.Fatal(err)
+	}
+	guest.files, guest.dirs = map[string]string{"src/a": "a"}, map[string]bool{"src": true}
+	open, err := os.Open(filepath.Join(dir, "Src", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := e.Round(false, []string{"Src", "src"})
+	if got := onHost(t, dir); err != nil || got["Src/a"] != "a" && got["src/a"] != "a" || guest.files["src/a"] != "a" {
+		t.Errorf("while a file is open: host %v, guest %v, %+v, %v", got, guest.files, r, err)
+	}
+	open.Close()
+	for _, full := range []bool{false, true} {
+		if r, err = e.Round(full, []string{"Src", "src"}); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"src": "dir", "src/a": "a", "src/node_modules": "dir", "src/node_modules/x": "x"}
+		if got := onHost(t, dir); !maps.Equal(got, want) || !maps.Equal(guest.files, map[string]string{"src/a": "a"}) || len(r.Retry) != 0 {
+			t.Errorf("full %v: host %v, guest %v, %+v", full, got, guest.files, r)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package live
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -599,5 +601,109 @@ func TestTheGuestSaysWhatItDoesNotKnow(t *testing.T) {
 	}
 	if _, err := g.Stat([]string{"x"}); !errors.Is(err, ErrRootMissing) {
 		t.Errorf("stat below a missing root: %v", err)
+	}
+}
+
+// foldHost is a side that finds names in any case, as a Windows folder does.
+// hidden is what it holds and does not list.
+type foldHost struct {
+	*memSide
+	hidden map[string]bool
+}
+
+func (f foldHost) real(p string) string {
+	parts := strings.Split(p, "/")
+	for i := range parts {
+		at := strings.Join(parts[:i+1], "/")
+		for _, m := range []map[string]bool{f.dirs, f.held, f.hidden} {
+			for q := range m {
+				if strings.EqualFold(q, at) {
+					parts[i] = path.Base(q)
+				}
+			}
+		}
+		for q := range f.files {
+			if strings.EqualFold(q, at) {
+				parts[i] = path.Base(q)
+			}
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+func (f foldHost) refuse(p string) error {
+	if f.real(p) != p {
+		return ErrSpelling
+	}
+	return nil
+}
+
+func (f foldHost) Put(p string, r io.Reader, hash, expect string) error {
+	return cmp.Or(f.refuse(p), f.memSide.Put(p, r, hash, expect))
+}
+func (f foldHost) Mkdir(p string) error { return cmp.Or(f.refuse(p), f.memSide.Mkdir(p)) }
+func (f foldHost) Rmdir(p string) error {
+	for q := range f.hidden {
+		if strings.HasPrefix(q, p+"/") {
+			return nil
+		}
+	}
+	return f.memSide.Rmdir(p)
+}
+
+func (f foldHost) Respell(from, to string) (bool, error) {
+	for q := range f.held { // an open file keeps every folder above it
+		if q == from || strings.HasPrefix(q, from+"/") {
+			return false, errors.New("in use")
+		}
+	}
+	for _, m := range []map[string]bool{f.dirs, f.hidden} {
+		moveBelow(m, from, to)
+	}
+	moveBelow(f.files, from, to)
+	return true, nil
+}
+
+func moveBelow[V any](m map[string]V, from, to string) {
+	for q, v := range maps.Clone(m) {
+		if rest, ok := strings.CutPrefix(q, from); ok && (rest == "" || rest[0] == '/') {
+			delete(m, q)
+			m[to+rest] = v
+		}
+	}
+}
+
+func TestAFolderRenamedOnlyInCaseIsRenamedOnTheHost(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		h, g := foldHost{newSide("host"), map[string]bool{"Src/node_modules": true}}, newSide("guest")
+		e := &Engine{Host: h, Guest: g}
+		round := func(full bool, paths ...string) Result {
+			t.Helper()
+			r, err := e.Round(full, paths)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		h.dirs["Src"], h.dirs["Src/Lib"] = true, true
+		h.files["Src/a"], h.files["Src/Lib/b"], h.files["Src/gone"] = "a", "b", "c"
+		round(true)
+		g.dirs = map[string]bool{"src": true, "src/lib": true}
+		g.files = map[string]string{"src/a": "a2", "src/lib/b": "b", "src/new": "n"}
+		g.mtimes["src/a"] = 9
+
+		h.held["Src/a"] = true // a program has it open
+		r := round(full, "Src", "src")
+		if len(h.files) != 3 || h.files["Src/Lib/b"] != "b" || !errors.Is(r.Retry["src/lib/b"], ErrHeld) || len(g.files) != 3 {
+			t.Fatalf("full %v: while in use: host %v, guest %v, retry %v", full, h.files, g.files, r.Retry)
+		}
+		delete(h.held, "Src/a")
+		r = round(full, "Src", "src")
+		for range 2 {
+			if !maps.Equal(h.files, g.files) || !maps.Equal(h.dirs, g.dirs) || !h.hidden["src/node_modules"] || len(r.Retry) != 0 || len(r.Conflicts) != 0 {
+				t.Fatalf("full %v: host %v %v, guest %v %v, %+v", full, h.files, h.dirs, g.files, g.dirs, r)
+			}
+			r = round(true)
+		}
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -401,6 +403,29 @@ func (h *Host) Rmdir(p string) error {
 		}
 	}
 	return err
+}
+
+// Respell takes from, the round's own name, and to, one of the guest's.
+func (h *Host) Respell(from, to string) (bool, error) {
+	if err := h.refuse(from, true); err != nil {
+		return false, err
+	}
+	if err := h.refuse(to, true); err == nil || !errors.Is(err, ErrSpelling) {
+		return false, err
+	}
+	if real, _, err := h.onDisk(to); err != nil || real != from {
+		return false, err
+	}
+	if err := h.Root.Rename(native(from), native(to)); err != nil {
+		return false, err
+	}
+	for _, q := range slices.Collect(maps.Keys(h.Keys)) {
+		if rest, ok := strings.CutPrefix(q, from); ok && (rest == "" || rest[0] == '/') {
+			h.Keys[to+rest] = h.Keys[q]
+			delete(h.Keys, q)
+		}
+	}
+	return true, nil
 }
 
 func (h *Host) Flush() map[string]error { return nil }
