@@ -84,7 +84,7 @@ main() {
   fi
   ln -sfn "$opt/glov/glov" "$bin/glov"
 
-  [ -z "$incomplete" ] || die "glov $version is installed, but not every VM is back as it was: see above"
+  [ -z "$incomplete" ] || die "glov $version is installed, but not every VM is back: see above"
   say "glov $version is ready: glov --help"
   case ":$PATH:" in
     *":$bin:"*) ;;

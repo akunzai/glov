@@ -20,10 +20,12 @@ struct DaemonCommand: AsyncParsableCommand {
                 before the reload, started again afterwards and waited for (up to 300 s each), and then every idle VM whose Guest \
                 Service is older than the bundled one is updated; a busy one is skipped, never forced.
 
-                A glovd that does not start, or does not answer within 30 s, gives way to the previous one.
+                A glovd that does not run within 30 s gives way to the previous one. One that runs but does not answer yet is \
+                waited for, up to 10 minutes, and then left in place.
 
                 Exits 0 when glovd runs and every VM is back, 3 when glovd was replaced and runs but a VM that was running \
-                is not back as it was, and 1 when glovd was not installed or you declined.
+                does not run again or its Guest Service update failed, and 1 when glovd was not installed or does not answer, or \
+                you declined.
                 """)
         @Flag(name: .shortAndLong, help: "Do not ask before interrupting running VMs and work.") var yes = false
         @Flag(help: "Leave the Linux VMs that were running stopped.") var noRestart = false
@@ -48,7 +50,7 @@ struct DaemonCommand: AsyncParsableCommand {
                     if let vms { print(DaemonReload.summary(vms)) }
                     if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) { standardError(note) }
                     if result.verdict == .vmsNotBack {
-                        standardError("glov: glovd was replaced and runs, but not every VM is back as it was: see glov vm list and the failures above")
+                        standardError("glov: glovd was replaced and runs, but not every VM is back: see glov vm list and the failures above")
                     }
                 }
                 try result.verdict.exit()

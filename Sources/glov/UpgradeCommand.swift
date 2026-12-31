@@ -12,7 +12,7 @@ struct UpgradeCommand: AsyncParsableCommand {
             digest before unpacking, runs the new release's 'glov host install' to reload glovd and update idle Guest \
             Services, and then replaces the bundle. When glovd is not installed, the old bundle stays.
 
-            Exits 0 when all went well, 3 when glov was upgraded but a VM that was running is not back as it was (see \
+            Exits 0 when all went well, 3 when glov was upgraded but a VM that was running is not back (see \
             'glov host install --help'), and 1 when the upgrade failed or you declined.
 
             Source builds (under .build/ or untagged development builds) and Homebrew installs are never overwritten; \
@@ -156,7 +156,7 @@ struct UpgradeCommand: AsyncParsableCommand {
             if vmsNotBack { result.warning = install?.output.trimmingCharacters(in: .whitespacesAndNewlines) }
             try printJSON(result)
         } else {
-            print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back as it was: see above." : ""))
+            print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back: see above." : ""))
             if noInstall {
                 print("Skipped 'glov host install'; run it manually to reload glovd.")
             }
@@ -170,7 +170,7 @@ struct UpgradeCommand: AsyncParsableCommand {
         if noRestart { args.append("--no-restart") }
         if noGuestUpdate { args.append("--no-guest-update") }
         var output = ""
-        let verdict = try await DaemonInstall.Verdict.ofInstall(in: .resolve()) {
+        let verdict = try await DaemonInstall.Verdict.ofInstall(in: .resolve(), answers: { await DaemonReload.cli(.resolve()).answers() }) {
             let (status, printed) = try await runInstaller(executable: bundle + "/glov", arguments: args, quiet: json)
             output = printed
             return status

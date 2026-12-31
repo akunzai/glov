@@ -307,14 +307,15 @@ private struct UpgradeFixture {
     }
 
     /// A release before exit code 3 exits 1 both when it installed nothing and when a VM did not come back.
-    @Test(arguments: [(0, false, 0), (3, true, 3), (1, false, 1), (1, true, 3), (15, true, 1)] as [(Int32, Bool, Int32)])
-    func theVerdictOfAnInstallThatRanAsAProcess(_ code: Int32, _ replaced: Bool, _ verdict: Int32) async throws {
+    @Test(arguments: [(0, false, true, 0), (3, true, true, 3), (1, false, true, 1), (1, true, true, 3), (1, true, false, 1), (15, true, true, 1)]
+        as [(Int32, Bool, Bool, Int32)])
+    func theVerdictOfAnInstallThatRanAsAProcess(_ code: Int32, _ replaced: Bool, _ answers: Bool, _ verdict: Int32) async throws {
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         let glovd = URL(fileURLWithPath: LaunchAgent.installedExecutable(home: home))
         try FileManager.default.createDirectory(at: glovd.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("old".utf8).write(to: glovd)
-        let got = try await DaemonInstall.Verdict.ofInstall(in: home) {
+        let got = try await DaemonInstall.Verdict.ofInstall(in: home, answers: { answers }) {
             if replaced { try Data("new".utf8).write(to: glovd, options: .atomic) }
             return code
         }

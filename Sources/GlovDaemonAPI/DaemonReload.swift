@@ -59,6 +59,16 @@ public struct DaemonReload: Sendable {
 
     func vms() async throws -> [Results.VMInfo] { try await rpc(Method.vmList, .null).decode(Results.List.self).vms }
 
+    /// Whether a daemon lists its VMs within `limit`.
+    public func answers(within limit: Duration = .seconds(5)) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { (try? await vms()) != nil }
+            group.addTask { try? await Task.sleep(for: limit); return false }
+            defer { group.cancelAll() }
+            return await group.next() ?? false
+        }
+    }
+
     /// Asks the running daemon; throws when none answers.
     public func impact() async throws -> Impact {
         var impact = Impact()

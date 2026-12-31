@@ -135,7 +135,7 @@ After an upgrade, `glov vm guest update <vm>` updates the Guest Service of a VM 
 The upgrade installs the new `glovd` first and then swaps `~/.local/opt/glov`, so when `glovd` cannot be installed, or you
 decline, the old release stays whole. It exits with the codes of
 [`glov host install`](operations.md#the-daemon-on-a-mac): 0 when all went well, 3 when glov was upgraded but a VM that was
-running is not back as it was (`--json` then has a `warning`), and 1 when it was not upgraded. Should only the swap fail, the
+running is not back (`--json` then has a `warning`), and 1 when it was not upgraded. Should only the swap fail, the
 message says so and names the command that finishes the upgrade.
 
 Reloading `glovd` powers off running Linux VMs, which it starts again, and cuts off
