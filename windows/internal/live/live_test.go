@@ -22,6 +22,7 @@ type memSide struct {
 	mtimes  map[string]int64
 	dirs    map[string]bool
 	other   map[string]bool
+	held    map[string]bool
 	fail    map[string]error // what the next change of a path fails with
 	pending map[string]error
 	ops     []string
@@ -29,13 +30,15 @@ type memSide struct {
 
 func newSide(name string) *memSide {
 	return &memSide{name: name, files: map[string]string{}, mtimes: map[string]int64{}, dirs: map[string]bool{},
-		other: map[string]bool{}, fail: map[string]error{}, pending: map[string]error{}}
+		other: map[string]bool{}, held: map[string]bool{}, fail: map[string]error{}, pending: map[string]error{}}
 }
 
 func (m *memSide) Name() string { return m.name }
 
 func (m *memSide) state(p string) (State, bool) {
 	switch {
+	case m.held[p]:
+		return State{Other: true, Held: true}, true
 	case m.other[p]:
 		return State{Other: true}, true
 	case m.dirs[p]:
@@ -47,7 +50,7 @@ func (m *memSide) state(p string) (State, bool) {
 
 func (m *memSide) List(scope string) (Snapshot, error) {
 	out := Snapshot{}
-	all := slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs)), slices.Collect(maps.Keys(m.other)))
+	all := slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs)), slices.Collect(maps.Keys(m.other)), slices.Collect(maps.Keys(m.held)))
 	for _, p := range all {
 		if scope == "" || strings.HasPrefix(p, scope+"/") {
 			out[p], _ = m.state(p)
@@ -498,4 +501,17 @@ func TestWorkInAWorktreeStillReachesTheHost(t *testing.T) {
 	delete(p.host.dirs, a)
 	p.round(true)
 	p.inStep()
+}
+
+func TestAHeldFileIsTriedAgainNotSkipped(t *testing.T) {
+	p := newPair(t)
+	p.host.held["a"] = true
+	if r := p.round(true); !errors.Is(r.Retry["a"], ErrHeld) || len(r.Skipped) != 0 {
+		t.Fatalf("result %+v", r)
+	}
+	delete(p.host.held, "a")
+	p.host.files["a"] = "1"
+	if r := p.round(false, "a"); p.guest.files["a"] != "1" || len(r.Retry) != 0 {
+		t.Errorf("once let go: %+v, guest %v", r, p.guest.files)
+	}
 }

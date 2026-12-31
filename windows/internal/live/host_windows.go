@@ -121,7 +121,7 @@ func (h *Host) state(p string, typ fs.FileMode) (State, bool) {
 		return State{}, false
 	}
 	if err != nil {
-		return State{Other: true}, true // held by a program that shares no access
+		return State{Other: true, Held: true}, true
 	}
 	return st, true
 }

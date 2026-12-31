@@ -22,6 +22,9 @@ import (
 type State struct {
 	Dir   bool
 	Other bool
+	// Held, with Other: a file that could not be read this time, as while a
+	// program holds it without sharing it.
+	Held  bool `json:"-"`
 	Hash  string
 	Mtime int64
 }
@@ -57,6 +60,9 @@ var (
 	// ErrBusy: git is at work on one side (a *.lock file in its
 	// directory), so the path waits; it does not count as a failure.
 	ErrBusy = errors.New("git is at work on one side")
+	// ErrHeld: the file cannot be read, as while a program holds it without
+	// sharing it.
+	ErrHeld = errors.New("the file cannot be read; a program may hold it open")
 	// ErrName: the path is not one a Windows folder can hold as itself (see
 	// checkName), so the host refuses it untouched; it is not retried.
 	ErrName = errors.New("not a name a Windows folder can hold as itself")
@@ -227,6 +233,13 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		}
 		h, g, b := host.at(p), guest.at(p), e.Base.at(p)
 		if h != nil && h.Other || g != nil && g.Other {
+			if h != nil && h.Held || g != nil && g.Held {
+				if res.Retry == nil {
+					res.Retry = map[string]error{}
+				}
+				res.Retry[p] = ErrHeld
+				continue
+			}
 			res.Skipped = append(res.Skipped, p)
 			continue
 		}
