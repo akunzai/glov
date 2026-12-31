@@ -13,6 +13,8 @@ public struct DaemonReload: Sendable {
         public var linuxVMs: [String] = []
         /// Linux VMs among them without a Guest Service, which are waited for until running rather than guest-ready.
         public var withoutGuestService: Set<String> = []
+        /// Running Windows VMs, which the next daemon reattaches to.
+        public var otherVMs: [String] = []
         /// Running work, as "<vm>: job j3" or "<vm>: share sync proj"; "<vm>: running work unknown" from an older daemon.
         public var work: [String] = []
         public var isEmpty: Bool { linuxVMs.isEmpty && work.isEmpty }
@@ -55,7 +57,52 @@ public struct DaemonReload: Sendable {
         try await rpc(method, try JSONValue(encoding: params)).decode(R.self)
     }
 
-    private func vms() async throws -> [Results.VMInfo] { try await rpc(Method.vmList, .null).decode(Results.List.self).vms }
+    func vms() async throws -> [Results.VMInfo] { try await rpc(Method.vmList, .null).decode(Results.List.self).vms }
+
+    /// Whether a daemon lists its VMs within `limit`.
+    public func answers(within limit: Duration = .seconds(5)) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { (try? await vms()) != nil }
+            group.addTask { try? await Task.sleep(for: limit); return false }
+            defer { group.cancelAll() }
+            return await group.next() ?? false
+        }
+    }
+
+    public enum Running: Sendable {
+        /// No glovd listens.
+        case none
+        case answers(Impact)
+        /// One listens and says nothing: it runs, and what it runs is unknown.
+        case silent
+    }
+
+    /// What a reload would interrupt, asked for no longer than `limit`: a glovd that attaches to a VM whose QEMU hangs
+    /// never answers.
+    public func running(within limit: Duration = .seconds(30)) async -> Running {
+        await withTaskGroup(of: Running?.self) { group in
+            group.addTask { (try? await impact()).map(Running.answers) ?? Running.none }
+            group.addTask {
+                try? await Task.sleep(for: min(limit, .seconds(1)))
+                if !Task.isCancelled { log("glovd runs but does not answer yet; waiting up to \(limit.components.seconds) s...") }
+                return nil
+            }
+            group.addTask { try? await Task.sleep(for: limit); return .silent }
+            defer { group.cancelAll() }
+            for await running in group { if let running { return running } }
+            return .silent
+        }
+    }
+
+    /// Why a silent glovd is not replaced, and how to go on.
+    public static func silentRefusal(log: String) -> String {
+        """
+        glovd runs but does not answer, so what this would interrupt is unknown: nothing changed. Its log is \(log)
+        It may be attaching to a running Windows VM whose QEMU hangs. Try again in a few minutes. If it still does not answer:
+          pgrep -fl qemu-system-aarch64   # the VM is in "-name glov-<vm>"; kill <pid> turns a hung one off, losing what it had not saved
+        or run glov host uninstall, which does not need glovd's answer, and then install again.
+        """
+    }
 
     /// Asks the running daemon; throws when none answers.
     public func impact() async throws -> Impact {
@@ -64,6 +111,8 @@ public struct DaemonReload: Sendable {
             if vm.engine == "vz" {
                 impact.linuxVMs.append(vm.name)
                 if vm.agent?.state == "disabled" { impact.withoutGuestService.insert(vm.name) }
+            } else {
+                impact.otherVMs.append(vm.name)
             }
             guard let agent = vm.agent, agent.state != "disabled" else { continue }
             if let busy = agent.busy {
@@ -89,6 +138,15 @@ public struct DaemonReload: Sendable {
             }
         }
         return outcomes
+    }
+
+    /// The VMs that were to run on through the reload and do not, given what the new daemon lists.
+    func missing(_ impact: Impact, in vms: [Results.VMInfo]) -> [Outcome] {
+        impact.otherVMs.compactMap { name in
+            let state = vms.first { $0.name == name }?.state ?? "gone"
+            guard state != "running", state != "installing" else { return nil }
+            return .init(vm: name, step: "reattach", result: "failed: \(state) after the reload", failed: true)
+        }
     }
 
     /// Starts the VMs the reload stopped and waits until each is guest-ready.

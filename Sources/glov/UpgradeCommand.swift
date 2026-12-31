@@ -9,8 +9,11 @@ struct UpgradeCommand: AsyncParsableCommand {
         abstract: "Check for newer glov releases or upgrade the installed release bundle and reload glovd.",
         discussion: """
             Queries GitHub Releases directly over HTTPS (no gh CLI required), verifies the release archive's SHA-256 \
-            digest before unpacking, swaps the bundle atomically, and runs the new 'glov host install' to reload glovd \
-            and update idle Guest Services.
+            digest before unpacking, runs the new release's 'glov host install' to reload glovd and update idle Guest \
+            Services, and then replaces the bundle. When glovd is not installed, the old bundle stays.
+
+            Exits 0 when all went well, 3 when glov was upgraded but a VM that was running is not back (see \
+            'glov host install --help'), and 1 when the upgrade failed or you declined.
 
             Source builds (under .build/ or untagged development builds) and Homebrew installs are never overwritten; \
             --check still reports whether a newer release exists. Set GLOV_SKIP_UPDATE_CHECK=1 to silence the daily \
@@ -123,29 +126,18 @@ struct UpgradeCommand: AsyncParsableCommand {
                 print("Dry run: would upgrade glov \(currentVersion) -> \(result.latestTag)")
                 print("  Target:   \(targetDir)")
                 print("  Archive:  \(assetURLString)")
-                if !noInstall { print("  Reload:   \(targetDir)/glov host install --yes") }
+                if !noInstall { print("  Reload:   glov host install --yes of the new release, before the target is replaced") }
             }
             return
         }
 
         if !noInstall {
-            let impact = try? await DaemonReload.cli(GlovHome.resolve()).impact()
-            if let impact, !impact.isEmpty, !yes {
-                if json {
-                    throw ProvisionError("\(impact.summary)\nNot upgrading without confirmation; rerun with --yes to proceed.")
-                }
-                let decision = DaemonReload.decide(impact, verb: "upgrading", yes: false, isTerminal: isatty(STDIN_FILENO) == 1) { question in
-                    FileHandle.standardError.write(Data(question.utf8))
-                    return readLine()
-                }
-                switch decision {
-                case .proceed: break
-                case .declined:
-                    FileHandle.standardError.write(Data("nothing changed\n".utf8))
-                    return
-                case .refused(let message):
-                    throw ProvisionError(message)
-                }
+            // Before the download; the new release's install then runs with --yes.
+            let home = GlovHome.resolve()
+            switch await DaemonReload.cli(home).running() {
+            case .none: break
+            case .answers(let impact): try confirm(impact, verb: "upgrading", yes: yes, ask: json ? nil : terminalAsk())
+            case .silent: throw SelfUpgradeError(DaemonReload.silentRefusal(log: home.logPath))
             }
         }
 
@@ -156,40 +148,37 @@ struct UpgradeCommand: AsyncParsableCommand {
         let sha256Text = String(decoding: checksumData, as: UTF8.self)
         let archiveData = try await fetcher.download(url: assetURL, timeout: 180)
 
-        let backupDir = try await Blocking.run {
-            try SelfUpgrade.stageAndSwapBundle(
-                archiveData: archiveData, archiveName: archiveName, sha256Text: sha256Text, installDir: targetDir)
-        }
+        let retry = "glov host upgrade --version \(result.latestTag) --no-install" + (force ? " --force" : "")
+        let install = try await SelfUpgrade.replaceBundle(
+            in: targetDir, with: .init(data: archiveData, name: archiveName, sha256Text: sha256Text), retry: retry,
+            installGlovd: noInstall ? nil : { try await installGlovd(from: $0) })
 
-        if !noInstall {
-            var args = ["host", "install", "--yes"]
-            if noRestart { args.append("--no-restart") }
-            if noGuestUpdate { args.append("--no-guest-update") }
-            let status: Int32
-            let failureOutput: String
-            do {
-                (status, failureOutput) = try await runInstaller(executable: targetDir + "/glov", arguments: args, quiet: json)
-            } catch {
-                throw SelfUpgradeError("replaced bundle in \(targetDir) (previous bundle kept at \(backupDir)), but running 'glov host install' failed: \(error)")
-            }
-            guard status == 0 else {
-                let tail = failureOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw SelfUpgradeError(
-                    "replaced bundle in \(targetDir) (previous bundle kept at \(backupDir)), but 'glov host install' exited \(status)"
-                        + (tail.isEmpty ? "" : ": \(tail)"))
-            }
-        }
-        try? FileManager.default.removeItem(atPath: backupDir)
-
+        let vmsNotBack = install?.verdict == .vmsNotBack
         result.status = "upgraded"
         if json {
+            if vmsNotBack { result.warning = install?.output.trimmingCharacters(in: .whitespacesAndNewlines) }
             try printJSON(result)
         } else {
-            print("Upgraded glov to \(result.latestTag) in \(targetDir).")
+            print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back: see above." : ""))
             if noInstall {
-                print("Skipped 'glov host install'; run it manually to reload glovd.")
+                print("Skipped 'glov host install'; run it if glovd is not of this release yet.")
             }
         }
+        try install?.verdict.exit()
+    }
+
+    /// Runs `glov host install` of the unpacked release, which knows how to install its own glovd.
+    private func installGlovd(from bundle: String) async throws -> SelfUpgrade.GlovdInstall {
+        var args = ["host", "install", "--yes"]
+        if noRestart { args.append("--no-restart") }
+        if noGuestUpdate { args.append("--no-guest-update") }
+        var output = ""
+        let (verdict, replaced) = try await DaemonInstall.Verdict.ofInstall(in: .resolve(), answers: { await DaemonReload.cli(.resolve()).answers() }) {
+            let (status, printed) = try await runInstaller(executable: bundle + "/glov", arguments: args, quiet: json)
+            output = printed
+            return status
+        }
+        return .init(verdict: verdict, output: output, replaced: replaced)
     }
 
     private func printCheckSummary(_ result: SelfUpgrade.CheckResult, layout: SelfUpgrade.InstallLayout, pinned: Bool) {

@@ -101,84 +101,6 @@ import Testing
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func stageAndSwapBundleReplacesAtomicallyAndRejectsInvalidArchives() async throws {
-        let root = try shortTempDir()
-        defer { try? FileManager.default.removeItem(atPath: root) }
-        let fm = FileManager.default
-
-        // Set up an installed bundle and a symlink pointing at it (as ~/.local/bin/glov does).
-        let installDir = root + "/opt-glov"
-        let linkDir = root + "/bin"
-        try fm.createDirectory(atPath: installDir, withIntermediateDirectories: true)
-        try fm.createDirectory(atPath: linkDir, withIntermediateDirectories: true)
-        try Data("#!/bin/sh\necho old\n".utf8).write(to: URL(fileURLWithPath: installDir + "/glov"))
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installDir + "/glov")
-        let symlink = linkDir + "/glov"
-        try fm.createSymbolicLink(atPath: symlink, withDestinationPath: installDir + "/glov")
-
-        // Build a valid new bundle tarball.
-        let buildRoot = root + "/build"
-        let folderName = "glov-0.4.0-macos-arm64"
-        let bundleSrc = buildRoot + "/" + folderName
-        try fm.createDirectory(atPath: bundleSrc + "/guest-services/linux-arm64", withIntermediateDirectories: true)
-        try fm.createDirectory(atPath: bundleSrc + "/guest-services/windows-arm64", withIntermediateDirectories: true)
-        for exe in ["glov", "glovd", "glov-image"] {
-            let p = bundleSrc + "/" + exe
-            try Data("#!/bin/sh\necho new-\(exe)\n".utf8).write(to: URL(fileURLWithPath: p))
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: p)
-        }
-        try Data("{\"version\":\"0.4.0\"}".utf8).write(to: URL(fileURLWithPath: bundleSrc + "/guest-services/linux-arm64/manifest.json"))
-        try Data("{\"version\":\"0.4.0\"}".utf8).write(to: URL(fileURLWithPath: bundleSrc + "/guest-services/windows-arm64/manifest.json"))
-
-        let archiveName = "glov-0.4.0-macos-arm64.tar.gz"
-        let archivePath = root + "/" + archiveName
-        let tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-C", buildRoot, "-czf", archivePath, folderName]
-        try await runToExit(tar)
-        #expect(tar.terminationStatus == 0)
-
-        let archiveData = try Data(contentsOf: URL(fileURLWithPath: archivePath))
-        let digest = SHA256.hash(data: archiveData).map { String(format: "%02x", $0) }.joined()
-        let shaText = "\(digest)  \(archiveName)\n"
-
-        // Bad checksum keeps the original install untouched.
-        #expect(throws: SelfUpgradeError.self) {
-            try SelfUpgrade.stageAndSwapBundle(
-                archiveData: archiveData, archiveName: archiveName, sha256Text: String(repeating: "a", count: 64) + "  \(archiveName)\n",
-                installDir: installDir)
-        }
-        #expect(try String(contentsOfFile: symlink, encoding: .utf8).contains("old"))
-
-        // Incomplete tarball fails validation before touching the existing install.
-        let badSrc = root + "/bad-src/" + folderName
-        try fm.createDirectory(atPath: badSrc, withIntermediateDirectories: true)
-        try Data("x".utf8).write(to: URL(fileURLWithPath: badSrc + "/glov"))
-        let badArchivePath = root + "/bad.tar.gz"
-        let badTar = Process()
-        badTar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        badTar.arguments = ["-C", root + "/bad-src", "-czf", badArchivePath, folderName]
-        try await runToExit(badTar)
-        let badData = try Data(contentsOf: URL(fileURLWithPath: badArchivePath))
-        let badDigest = SHA256.hash(data: badData).map { String(format: "%02x", $0) }.joined()
-        #expect(throws: SelfUpgradeError.self) {
-            try SelfUpgrade.stageAndSwapBundle(
-                archiveData: badData, archiveName: archiveName, sha256Text: "\(badDigest)  \(archiveName)\n", installDir: installDir)
-        }
-        #expect(try String(contentsOfFile: symlink, encoding: .utf8).contains("old"))
-
-        // Valid swap replaces installDir atomically while keeping backupDir until caller deletes it.
-        let backupDir = try SelfUpgrade.stageAndSwapBundle(
-            archiveData: archiveData, archiveName: archiveName, sha256Text: shaText, installDir: installDir)
-        #expect(fm.fileExists(atPath: backupDir + "/glov"))
-        #expect(try String(contentsOfFile: backupDir + "/glov", encoding: .utf8).contains("old"))
-        #expect(try String(contentsOfFile: symlink, encoding: .utf8).contains("new-glov"))
-        #expect(fm.isExecutableFile(atPath: installDir + "/glovd"))
-        #expect(fm.isExecutableFile(atPath: installDir + "/glov-image"))
-        #expect(fm.fileExists(atPath: installDir + "/guest-services/linux-arm64/manifest.json"))
-    }
-
     @Test func dailyNoticeFilteringAndThrottling() async throws {
         let releaseExe = "/Users/me/.local/opt/glov/glov"
         let releaseVersion = "0.3.0+v0.3.0"
@@ -264,5 +186,168 @@ import Testing
 
         let refused = try await runglov(["host", "upgrade", "--json"], home: home)
         #expect(refused.status != 0 && refused.out.contains("\"status\"") && refused.out.contains("error"))
+    }
+}
+
+/// An installed bundle with a link to it, as ~/.local/bin/glov is, and a release archive to upgrade it with.
+private struct UpgradeFixture {
+    let root: String
+    var installDir: String { root + "/opt/glov" }
+    let name = "glov-0.4.0-macos-arm64"
+    let archive: SelfUpgrade.Archive
+
+    /// `complete`: whether the archive holds everything a release does.
+    init(complete: Bool = true) async throws {
+        root = try shortTempDir()
+        let fm = FileManager.default
+        func write(_ text: String, _ path: String) throws {
+            try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: URL(fileURLWithPath: path))
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        }
+        try write("old", root + "/opt/glov/glov")
+        try fm.createDirectory(atPath: root + "/bin", withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: root + "/bin/glov", withDestinationPath: root + "/opt/glov/glov")
+        let files = ["glov", "glovd", "glov-image", "guest-services/linux-arm64/manifest.json", "guest-services/windows-arm64/manifest.json"]
+        for file in complete ? files : ["glov"] { try write("new", root + "/build/" + name + "/" + file) }
+        let tar = Process()
+        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        tar.arguments = ["-C", root + "/build", "-czf", root + "/archive", name]
+        try await runToExit(tar)
+        let data = try Data(contentsOf: URL(fileURLWithPath: root + "/archive"))
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        archive = .init(data: data, name: name + ".tar.gz", sha256Text: "\(digest)  \(name).tar.gz\n")
+    }
+
+    func cleanup() {
+        chmod(root + "/opt", 0o755)
+        try? FileManager.default.removeItem(atPath: root)
+    }
+
+    /// What ~/.local/bin/glov runs.
+    var linked: String? { try? String(contentsOfFile: root + "/bin/glov", encoding: .utf8) }
+    /// What is beside the bundle: nothing is to stay behind.
+    var beside: [String] { (try? FileManager.default.contentsOfDirectory(atPath: root + "/opt")) ?? [] }
+
+    func upgrade(_ archive: SelfUpgrade.Archive? = nil, install: SelfUpgrade.GlovdInstaller?) async throws -> SelfUpgrade.GlovdInstall? {
+        try await SelfUpgrade.replaceBundle(
+            in: installDir, with: archive ?? self.archive, retry: "glov host upgrade --version v0.4.0 --no-install", installGlovd: install)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1))) struct BundleReplacementTests {
+    private func failure(_ body: () async throws -> Void) async -> String {
+        do { try await body() } catch { return "\(error)" }
+        Issue.record("no failure")
+        return ""
+    }
+
+    @Test(arguments: [DaemonInstall.Verdict.ready, .vmsNotBack])
+    func theBundleIsReplacedOnceTheNewGlovdRuns(_ verdict: DaemonInstall.Verdict) async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let install = try await f.upgrade { bundle in
+            // The new release installs its own glovd while the old bundle is still in place.
+            #expect(f.linked == "old")
+            #expect(FileManager.default.contents(atPath: bundle + "/glovd") == Data("new".utf8))
+            #expect(FileManager.default.isExecutableFile(atPath: bundle + "/glov"))
+            return .init(verdict: verdict, output: "lin start: failed")
+        }
+        #expect(install?.verdict == verdict && install?.output == "lin start: failed")
+        #expect(f.linked == "new" && f.beside == ["glov"])
+        #expect(FileManager.default.fileExists(atPath: f.installDir + "/guest-services/linux-arm64/manifest.json"))
+    }
+
+    @Test func withoutAnInstallOnlyTheBundleIsReplaced() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        #expect(try await f.upgrade(install: nil) == nil)
+        #expect(f.linked == "new" && f.beside == ["glov"])
+    }
+
+    @Test func aBadArchiveChangesNothing() async throws {
+        let f = try await UpgradeFixture(), incomplete = try await UpgradeFixture(complete: false)
+        defer { f.cleanup(); incomplete.cleanup() }
+        var wrong = f.archive
+        wrong.sha256Text = String(repeating: "a", count: 64) + "  \(wrong.name)\n"
+        for archive in [wrong, incomplete.archive] {
+            await #expect(throws: SelfUpgradeError.self) {
+                _ = try await f.upgrade(archive) { _ in Issue.record("installed"); return .init(verdict: .ready, output: "") }
+            }
+            #expect(f.linked == "old" && f.beside == ["glov"])
+        }
+    }
+
+    @Test func whatAKilledUpgradeLeftIsRemovedAndARunningOneIsNot() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let fm = FileManager.default
+        for name in ["killed", "older1", "recent"] {
+            try fm.createDirectory(atPath: f.root + "/opt/.glov-upgrade-\(name)/stage", withIntermediateDirectories: true)
+        }
+        try Data().write(to: URL(fileURLWithPath: f.root + "/opt/.glov-upgrade-killed/lock"))
+        // Releases before the lock leave no way to tell but the age.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: f.root + "/opt/.glov-upgrade-older1")
+        _ = try await f.upgrade { _ in
+            let mine = f.beside.filter { $0 != "glov" && $0 != ".glov-upgrade-recent" }
+            #expect(mine.count == 1)
+            _ = try await f.upgrade(install: nil)
+            #expect(f.beside.contains(mine[0]), "another upgrade took it away")
+            return .init(verdict: .ready, output: "")
+        }
+        #expect(f.beside.sorted() == [".glov-upgrade-recent", "glov"])
+    }
+
+    @Test func aGlovdThatWasNotInstalledKeepsTheOldBundle() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let message = await failure { _ = try await f.upgrade { _ in .init(verdict: .failed, output: "no space\n") } }
+        #expect(message.contains("not upgraded") && message.contains("no space"), "\(message)")
+        #expect(f.linked == "old" && f.beside == ["glov"])
+    }
+
+    @Test func aBundleThatCannotBeReplacedSaysHowToFinishAndRunningItAgainDoes() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let message = await failure {
+            _ = try await f.upgrade { _ in
+                chmod(f.root + "/opt", 0o555)
+                return .init(verdict: .ready, output: "")
+            }
+        }
+        #expect(message.contains("glovd is upgraded") && message.contains("glov host upgrade --version v0.4.0 --no-install"), "\(message)")
+        #expect(f.linked == "old")
+
+        chmod(f.root + "/opt", 0o755)
+        // The old glov is still the one that runs, so it does not take itself for up to date.
+        let release = SelfUpgrade.ReleaseInfo(tagName: "v0.4.0", htmlURL: "", assets: [])
+        #expect(SelfUpgrade.buildCheckResult(currentVersion: "0.3.0+v0.3.0", release: release, pinned: true).updateAvailable)
+        _ = try await f.upgrade(install: nil)
+        // With the directory the first run could not remove.
+        #expect(f.linked == "new" && f.beside == ["glov"], "\(f.beside)")
+    }
+
+    @Test func aNewGlovdThatDoesNotAnswerIsNotCalledAMissedUpgrade() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let message = await failure { _ = try await f.upgrade { _ in .init(verdict: .failed, output: "silent", replaced: true) } }
+        #expect(message.contains("glovd was replaced") && message.contains("--no-install") && !message.contains("not upgraded"), "\(message)")
+        #expect(f.linked == "old" && f.beside == ["glov"])
+    }
+
+    /// A release before exit code 3 exits 1 both when it installed nothing and when a VM did not come back.
+    @Test(arguments: [(0, false, true, 0), (3, true, true, 3), (1, false, true, 1), (1, true, true, 3), (1, true, false, 1), (15, true, true, 1)]
+        as [(Int32, Bool, Bool, Int32)])
+    func theVerdictOfAnInstallThatRanAsAProcess(_ code: Int32, _ replaced: Bool, _ answers: Bool, _ verdict: Int32) async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let glovd = URL(fileURLWithPath: LaunchAgent.installedExecutable(home: home))
+        try FileManager.default.createDirectory(at: glovd.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: glovd)
+        let got = try await DaemonInstall.Verdict.ofInstall(in: home, answers: { answers }) {
+            if replaced { try Data("new".utf8).write(to: glovd, options: .atomic) }
+            return code
+        }
+        #expect(got.verdict.rawValue == verdict && got.replaced == replaced)
     }
 }

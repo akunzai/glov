@@ -19,6 +19,13 @@ struct DaemonCommand: AsyncParsableCommand {
                 first, and without a terminal it refuses unless --yes is given. Linux VMs are shut down cleanly (as vm stop does) \
                 before the reload, started again afterwards and waited for (up to 300 s each), and then every idle VM whose Guest \
                 Service is older than the bundled one is updated; a busy one is skipped, never forced.
+
+                A glovd that does not run within 30 s gives way to the previous one. One that runs but does not answer yet is \
+                waited for, up to 10 minutes, and then left in place.
+
+                Exits 0 when glovd runs and every VM is back, 3 when glovd was replaced and runs but a VM that was running \
+                does not run again or its Guest Service update failed, and 1 when glovd was not installed or does not answer, or \
+                you declined.
                 """)
         @Flag(name: .shortAndLong, help: "Do not ask before interrupting running VMs and work.") var yes = false
         @Flag(help: "Leave the Linux VMs that were running stopped.") var noRestart = false
@@ -26,47 +33,27 @@ struct DaemonCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let home = GlovHome.resolve()
-                let reload = DaemonReload.cli(home)
-                // No daemon answering (a first install): nothing to interrupt or restart.
-                let impact = try? await reload.impact()
-                var outcomes: [DaemonReload.Outcome] = []
-                if let impact {
-                    try confirm(impact, verb: "installing", yes: yes)
-                    outcomes += await reload.stop(impact.linuxVMs)
-                }
-                try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let daemon = try await Blocking.run {
+                let install = DaemonInstall(home: home, reload: .cli(home), launchctl: launchctl) {
                     let source = try daemonExecutable()
                     let assets = (source as NSString).deletingLastPathComponent
+                    try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                     try GuestServiceDistribution.install(from: assets, to: home.path + "/bin")
                     try DiskImageTool.install(from: assets, to: home.path + "/bin")
-                    return try LaunchAgent.installExecutable(from: source, home: home)
+                    _ = try LaunchAgent.installExecutable(from: source, home: home)
                 }
-                try FileManager.default.createDirectory(
-                    atPath: (LaunchAgent.plistPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                try LaunchAgent.plist(
-                    executable: daemon, home: home, installed: FileManager.default.contents(atPath: LaunchAgent.plistPath)
-                ).write(to: URL(fileURLWithPath: LaunchAgent.plistPath))
-                _ = try await launchctl(["bootout", "gui/\(getuid())/\(LaunchAgent.label)"])  // reload cleanly if already loaded
-                // bootout returns before launchd has let go of the service, and a bootstrap in that window fails with
-                // "Bootstrap failed: 5: Input/output error"; retry for a few seconds.
-                var result = try await launchctl(["bootstrap", "gui/\(getuid())", LaunchAgent.plistPath])
-                for _ in 0..<20 where result.status != 0 {
-                    try await Task.sleep(for: .milliseconds(250))
-                    result = try await launchctl(["bootstrap", "gui/\(getuid())", LaunchAgent.plistPath])
+                let result = await install.run(.init(yes: yes, noRestart: noRestart, noGuestUpdate: noGuestUpdate), ask: terminalAsk())
+                switch result {
+                case .declined: standardError("nothing changed")
+                case .failed(let message): throw ProvisionError(message)
+                case .installed(let vms):
+                    print("installed \(LaunchAgent.plistPath); glovd runs \(LaunchAgent.installedExecutable(home: home)) for \(home.path)")
+                    if let vms { print(DaemonReload.summary(vms)) }
+                    if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) { standardError(note) }
+                    if result.verdict == .vmsNotBack {
+                        standardError("glov: glovd was replaced and runs, but not every VM is back: see glov vm list and the failures above")
+                    }
                 }
-                guard result.status == 0 else { throw LaunchctlError(output: result.output) }
-                // Return once the daemon answers, so a command run right after this one finds it.
-                let client = DaemonClient(socketPath: home.socketPath)
-                for _ in 0..<50 where (try? await client.call(Method.vmList)) == nil { try await Task.sleep(for: .milliseconds(100)) }
-                print("installed \(LaunchAgent.plistPath); glovd runs \(daemon) for \(home.path)")
-                if let impact, !noRestart { outcomes += await reload.restart(impact) }
-                if impact != nil, !noGuestUpdate { outcomes += await reload.updateGuestServices() }
-                if impact != nil { print(DaemonReload.summary(outcomes)) }
-                if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) {
-                    FileHandle.standardError.write(Data((note + "\n").utf8))
-                }
-                if outcomes.contains(where: \.failed) { throw ExitCode.failure }
+                try result.verdict.exit()
             }
         }
     }
@@ -82,11 +69,20 @@ struct DaemonCommand: AsyncParsableCommand {
         @Flag(name: .shortAndLong, help: "Do not ask before interrupting running VMs and work.") var yes = false
         func run() async throws {
             try await report {
-                let reload = DaemonReload.cli(GlovHome.resolve())
+                let home = GlovHome.resolve()
+                // Without a home there is no install to keep away from, and none is made for the lock.
+                let lock = FileManager.default.fileExists(atPath: home.path) ? try InstallLock(home: home) : nil
+                defer { lock?.release() }
+                let reload = DaemonReload.cli(home)
                 var outcomes: [DaemonReload.Outcome] = []
-                if let impact = try? await reload.impact() {
+                switch await reload.running() {
+                case .none: break
+                case .answers(let impact):
                     try confirm(impact, verb: "uninstalling", yes: yes)
+                    DaemonInstall.forgetPrevious(home: home)
                     outcomes = await reload.stop(impact.linuxVMs)
+                case .silent:
+                    try confirm(.init(work: ["whatever glovd does: it runs but does not answer"]), verb: "uninstalling", yes: yes)
                 }
                 _ = try await launchctl(["bootout", "gui/\(getuid())/\(LaunchAgent.label)"])
                 try? FileManager.default.removeItem(atPath: LaunchAgent.plistPath)
@@ -104,17 +100,30 @@ extension DaemonReload {
     }
 }
 
-/// Throws unless the reload may go ahead: declined at the prompt, or refused without a terminal.
-private func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool) throws {
-    let decision = DaemonReload.decide(impact, verb: verb, yes: yes, isTerminal: isatty(STDIN_FILENO) == 1) { question in
+extension DaemonInstall.Verdict {
+    /// Ends the command with this verdict's exit code.
+    func exit() throws { if self != .ready { throw ExitCode(rawValue) } }
+}
+
+func standardError(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+
+/// Asks on the terminal; nil when there is none.
+func terminalAsk() -> ((String) -> String?)? {
+    guard isatty(STDIN_FILENO) == 1 else { return nil }
+    return { question in
         FileHandle.standardError.write(Data(question.utf8))
         return readLine()
     }
+}
+
+/// Throws unless the reload may go ahead: declined at the prompt, or refused without a terminal.
+func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool, ask: ((String) -> String?)? = terminalAsk()) throws {
+    let decision = DaemonReload.decide(impact, verb: verb, yes: yes, isTerminal: ask != nil, ask: ask ?? { _ in nil })
     switch decision {
     case .proceed: return
     case .declined:
-        FileHandle.standardError.write(Data("nothing changed\n".utf8))
-        throw ExitCode.failure
+        standardError("nothing changed")
+        try DaemonInstall.Verdict.failed.exit()
     case .refused(let message): throw ProvisionError(message)
     }
 }
@@ -128,7 +137,7 @@ private func daemonExecutable() throws -> String {
 }
 
 /// Off the cooperative pool, since it waits for launchctl to exit.
-private func launchctl(_ arguments: [String]) async throws -> (status: Int32, output: String) {
+@Sendable private func launchctl(_ arguments: [String]) async throws -> (status: Int32, output: String) {
     try await Blocking.run {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")

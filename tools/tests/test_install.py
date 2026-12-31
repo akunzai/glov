@@ -186,6 +186,12 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(os.listdir(old.parent), ["glov"])
 
     def test_a_vm_that_did_not_come_back_keeps_the_new_release(self):
+        result = self.install(TEST_GLOV_EXIT="3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not every VM", result.stderr)
+        self.assertTrue((self.home / ".local/bin/glov").exists())
+
+    def test_a_release_without_exit_code_3_is_told_by_its_new_glovd(self):
         result = self.install(TEST_GLOV_EXIT="1", TEST_RELOADED="1", GLOV_HOME=str(self.root / "glov"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not every VM", result.stderr)
