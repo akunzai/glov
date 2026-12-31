@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/akunzai/glov/windows/internal/durable"
 )
 
 // suffix marks a value file.
@@ -46,11 +48,7 @@ func (f *Files) Set(name, value string) error {
 	if err := os.MkdirAll(f.Dir, 0o700); err != nil {
 		return err
 	}
-	p := f.path(name)
-	if err := os.WriteFile(p+".tmp", blob, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(p+".tmp", p)
+	return durable.WriteFile(f.path(name), blob, 0o600)
 }
 
 func (f *Files) Get(name string) (string, bool, error) {

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/akunzai/glov/windows/internal/durable"
 	"github.com/akunzai/glov/windows/internal/egress"
 )
 
@@ -163,10 +164,7 @@ func (s *Store) save(all []Definition) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(s.path()+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(s.path()+".tmp", s.path())
+	return durable.WriteFile(s.path(), data, 0o600)
 }
 
 // canonicalHosts is hosts in canonical form, each once.

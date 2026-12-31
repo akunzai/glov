@@ -9,6 +9,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/akunzai/glov/windows/internal/durable"
 )
 
 // Remotes are the repositories of project remotes the owner has let a
@@ -39,11 +41,7 @@ func (r Remotes) Confirm(project string, repos []string) error {
 	if err != nil {
 		return err
 	}
-	tmp := r.Path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.Path)
+	return durable.WriteFile(r.Path, b, 0o600)
 }
 
 func (r Remotes) load() (map[string][]string, error) {
