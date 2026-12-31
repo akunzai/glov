@@ -378,7 +378,13 @@ func (s *Server) hold(id string, sys System) {
 // forget turns sys off and closes it, removes its network adapter, and drops
 // it from conn and the held systems. The caller holds the VM's lock.
 func (s *Server) forget(conn *connVMs, id string, sys System) {
-	sys.Terminate()
+	if sys.Terminate() != nil {
+		// Off already, or a handle that no longer works.
+		if again, err := s.HCS.Open(id); err == nil {
+			again.Terminate()
+			again.Close()
+		}
+	}
 	s.Networks.Detach(id)
 	conn.mu.Lock()
 	if conn.vms[id] == sys {
