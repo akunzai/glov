@@ -52,6 +52,8 @@ public actor QMPClient {
         private let state = Mutex<(handle: UnixSocket.Handle?, over: Bool)>((nil, false))
         /// False once the attempt was given up.
         func opened(_ handle: UnixSocket.Handle) -> Bool { state.withLock { $0.handle = handle; return !$0.over } }
+        /// Keeps the connection from being given up; false once it was.
+        func succeed() -> Bool { state.withLock { $0.handle = nil; return !$0.over } }
         func giveUp() { state.withLock { $0.over = true; return $0.handle }?.shutdown() }
     }
 
@@ -62,14 +64,19 @@ public actor QMPClient {
         let attempt = Attempt()
         Task {
             do {
-                result.yield(try await negotiate(socketPath: socketPath, attempt))
+                let client = try await negotiate(socketPath: socketPath, attempt)
+                guard attempt.succeed() else {
+                    await client.close()
+                    throw QMPError.closed
+                }
+                result.yield(client)
                 result.finish()
-            } catch { result.finish(throwing: error) }
+            } catch { result.finish(throwing: attempt.succeed() ? error : QMPError.timedOut(timeout)) }
         }
         let limit = Task {
             try await Task.sleep(for: timeout)
-            result.finish(throwing: QMPError.timedOut(timeout))
             attempt.giveUp()
+            result.finish(throwing: QMPError.timedOut(timeout))
         }
         defer { limit.cancel() }
         for try await client in clients { return client }

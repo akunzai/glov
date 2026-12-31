@@ -202,14 +202,17 @@ actor VMRuntime {
     /// does not wait for long either: an operation that holds the VM while its QEMU hangs never ends by itself.
     nonisolated func powerOff(force: Bool) async throws {
         let ran = await isUp()
+        // Again and again: what holds the VM may start another process, as a revert does.
         let hurry = force ? Task {
-            try await Task.sleep(for: host.forcedStopGrace)
-            await killProcess()
+            var ended = false
+            while (try? await Task.sleep(for: host.forcedStopGrace)) != nil { ended = await endProcess(ended ? SIGKILL : SIGTERM) || ended }
+            return ended
         } : nil
         defer { hurry?.cancel() }
         try await exclusive {
             hurry?.cancel()
-            try await self.stopWhateverRuns(force: force, ran: ran)
+            let ended = await hurry?.value ?? false
+            try await self.stopWhateverRuns(force: force, ran: ran || ended)
         }
     }
 
@@ -222,28 +225,33 @@ actor VMRuntime {
         if await running() == nil, let pid = await unattached() {
             if force { return try await killUnattached(pid) }
             do { _ = try await reattach() } catch { throw unreachable(pid, error) }
+            if await running() == nil, await unattached() == nil { return await ended() }  // attaching to it ended it
         }
         if await running() == nil, force, ran { return }  // it ended meanwhile
         _ = try await requireRunning()
         await stop(timeout: force ? .zero : .seconds(60))
     }
 
-    private func killProcess() async {
-        guard let config = try? host.home.loadConfig(name) else { return }
+    /// SIGTERM lets a QEMU that still can write its disk image out first.
+    private func endProcess(_ signal: Int32) async -> Bool {
+        guard !Task.isCancelled, let config = try? host.home.loadConfig(name) else { return false }
         var pid = await machine?.processID
         if pid == nil { pid = host.engine(config).process(leftRunning: config) }
-        guard let pid else { return }
-        DaemonLog.write("\(name): forced to stop while something else holds it: killing its process \(pid)")
-        kill(pid, SIGKILL)
+        // Not after the VM was let go meanwhile: the process may then be a later start's.
+        guard let pid, !Task.isCancelled else { return false }
+        DaemonLog.write("\(name): forced to stop while something else holds it: ending its process \(pid) with \(signal == SIGKILL ? "SIGKILL" : "SIGTERM")")
+        return kill(pid, signal) == 0
     }
 
     private func killUnattached(_ pid: Int32) async throws {
-        guard kill(pid, SIGKILL) == 0 || errno == ESRCH else {
-            throw GlovError.unsupported("cannot stop VM \(name) (pid \(pid)): \(String(cString: strerror(errno)))")
-        }
-        for _ in 0..<100 {
-            if await unattached() == nil { return }
-            try await Task.sleep(for: .milliseconds(50))
+        for signal in [SIGTERM, SIGKILL] {
+            guard kill(pid, signal) == 0 || errno == ESRCH else {
+                throw GlovError.unsupported("cannot stop VM \(name) (pid \(pid)): \(String(cString: strerror(errno)))")
+            }
+            for _ in 0..<100 {
+                if await unattached() == nil { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
         }
         throw GlovError.unsupported("VM \(name) (pid \(pid)) did not exit after SIGKILL")
     }

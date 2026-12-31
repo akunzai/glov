@@ -193,8 +193,13 @@ final class FakeQEMU: @unchecked Sendable {
     var pid: Int32 { process.processIdentifier }
     private let listener: Mutex<Int32?>
     private let exited: AsyncStream<Void>
-    private final class Connection: Sendable { let fd = Mutex<Int32?>(nil) }
+    private final class Connection: Sendable {
+        let fd = Mutex<Int32?>(nil)
+        let hangs = Mutex(false)
+    }
     private let connection = Connection()
+    /// The command it does not answer has arrived.
+    var hangs: Bool { connection.hangs.withLock { $0 } }
 
     init(dir: String, qmpSocket: String, _ behavior: Behavior = .answers) async throws {
         let exe = dir + "/qemu-system-aarch64"
@@ -242,7 +247,6 @@ final class FakeQEMU: @unchecked Sendable {
                 while read(fd, &byte, 1) > 0 {}
                 return
             }
-            var hangs = false
             send(#"{"QMP":{"version":{"qemu":{"major":11,"minor":1,"micro":2}},"capabilities":["oob"]}}"#)
             var buf = [UInt8](repeating: 0, count: 65536)
             var acc = Data()
@@ -253,8 +257,8 @@ final class FakeQEMU: @unchecked Sendable {
                 while let nl = acc.firstIndex(of: 10) {
                     let line = Data(acc[acc.startIndex..<nl])
                     acc.removeSubrange(acc.startIndex...nl)
-                    if let msg = try? JSONDecoder().decode(JSONValue.self, from: line), case .int(let id)? = msg["id"], !hangs {
-                        if case .answersNothingAfter(let command) = behavior, msg["execute"] == .string(command) { hangs = true; continue }
+                    if let msg = try? JSONDecoder().decode(JSONValue.self, from: line), case .int(let id)? = msg["id"], !connection.hangs.withLock({ $0 }) {
+                        if case .answersNothingAfter(let command) = behavior, msg["execute"] == .string(command) { connection.hangs.withLock { $0 = true }; continue }
                         send(#"{"return":{},"id":\#(id)}"#)
                     }
                 }

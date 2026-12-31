@@ -13,7 +13,7 @@ import Testing
         let runtime: VMRuntime
         let qemu: FakeQEMU
 
-        init(_ behavior: FakeQEMU.Behavior) async throws {
+        init(_ behavior: FakeQEMU.Behavior, attachTimeout: Duration? = nil) async throws {
             let home = GlovHome(path: try shortTempDir())
             try Data(count: 4096).write(to: URL(fileURLWithPath: home.path + "/code.fd"))
             var vm = VMConfig(name: "w", directory: home.directory(of: "w"), firmwareCode: home.path + "/code.fd", tpm: false)
@@ -23,7 +23,7 @@ import Testing
             qemu = try await FakeQEMU(dir: home.path, qmpSocket: config.qmpSocketPath, behavior)
             try "\(qemu.pid)\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
             var engine = QEMUEngine(home: home, secrets: SecretBroker(home: home, values: MemoryValues()))
-            engine.attachTimeout = .milliseconds(500)
+            if let attachTimeout { engine.attachTimeout = attachTimeout }
             dispatcher = Dispatcher(home: home, engines: [.qemu: engine])
             runtime = VMRuntime(name: "w", host: .init(
                 home: home, engine: { [engine] _ in engine }, guestServiceDirectory: home.path, clock: SystemClock(), desiredState: { _ in .init() },
@@ -41,7 +41,7 @@ import Testing
     }
 
     @Test func aDaemonStartsBesideAQEMUThatNeverAnswers() async throws {
-        let f = try await Fixture(.neverGreets)
+        let f = try await Fixture(.neverGreets, attachTimeout: .milliseconds(500))
         #expect(await f.dispatcher.attachRunning().isEmpty)
         let info = try await f.info()
         #expect(info.state == "running" && info.pid == f.qemu.pid)
@@ -51,7 +51,7 @@ import Testing
     }
 
     @Test func aVMGlovdIsNotConnectedToIsNotTakenForStopped() async throws {
-        let f = try await Fixture(.neverGreets)
+        let f = try await Fixture(.neverGreets, attachTimeout: .milliseconds(500))
         for (method, params) in [
             (Method.vmConfigure, ["vm": "w", "cpus": 2]), (Method.snapshotCreate, ["vm": "w", "name": "s"]),
             (Method.snapshotList, ["vm": "w"]), (Method.vmStop, ["vm": "w"]),
@@ -80,10 +80,20 @@ import Testing
         let f = try await Fixture(.answersNothingAfter(command: "query-named-block-nodes"))
         #expect(try await f.runtime.reattach() != nil)
         let hung = Task { try await f.runtime.exclusive { _ = try await f.runtime.snapshots() } }
-        try await Task.sleep(for: .milliseconds(200))
+        await eventually("nothing holds the VM") { f.qemu.hangs }
         try await f.runtime.powerOff(force: true)
         #expect(!f.qemu.process.isRunning)
         _ = await hung.result
+        await f.cleanup()
+    }
+
+    @Test func aForcedStopOfAStartThatHangsSucceeds() async throws {
+        let f = try await Fixture(.neverGreets, attachTimeout: .seconds(100))
+        let start = Task { try await f.runtime.exclusive { _ = try await f.runtime.start() } }
+        await eventually("not starting") { await f.runtime.unattached() == nil }
+        try await f.runtime.powerOff(force: true)
+        #expect(!f.qemu.process.isRunning)
+        _ = await start.result
         await f.cleanup()
     }
 }
