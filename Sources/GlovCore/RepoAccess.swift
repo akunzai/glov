@@ -257,7 +257,7 @@ public enum GraphQLRepos {
         var ids = Set<String>()
         for op in operations {
             for field in fields(op.selections, document.fragments) {
-                let args: [String: Any] = field.arguments.compactMapValues { resolve($0, variables) }
+                let args: [String: Any] = field.arguments.compactMapValues { resolve($0, op.variables) }
                 if op.kind == .mutation {
                     for (key, v) in args { collectIDs(key, v, into: &ids) }
                 } else if field.name == "node" || field.name == "nodes" {
