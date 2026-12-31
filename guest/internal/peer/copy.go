@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -165,12 +166,23 @@ func copyBack(s *session, to target, rel, dest string) (*copyResult, error) {
 // copied.
 type remoteError struct{ error }
 
-// fetch copies one file, starting again when it changes between two chunks.
+// fetch copies one file, starting again when it changes between two chunks. It
+// is written beside local and renamed at the end, so one cut short leaves an
+// older file as it was.
 func (s *session) fetch(root *os.Root, from, local string) (int64, error) {
 	var f *os.File
+	name, mode := path.Join(path.Dir(local), "."+rand.Text()[:12]+".glov-sync"), fs.FileMode(0o666)
+	if fi, err := root.Lstat(local); err == nil {
+		if mode = fi.Mode().Perm(); !fi.Mode().IsRegular() {
+			name = local // a link is written through
+		}
+	}
 	defer func() {
 		if f != nil {
 			f.Close()
+			if name != local {
+				root.Remove(name) // gone when it was renamed
+			}
 		}
 	}()
 	for range 3 {
@@ -185,7 +197,7 @@ func (s *session) fetch(root *os.Root, from, local string) (int64, error) {
 				return 0, asRemote(err)
 			}
 			if f == nil { // only once there is something to write
-				if f, err = root.Create(local); err != nil {
+				if f, err = root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, mode); err != nil {
 					return 0, err
 				}
 			}
@@ -197,7 +209,10 @@ func (s *session) fetch(root *os.Root, from, local string) (int64, error) {
 			}
 			key, offset = c.Key, offset+int64(len(c.Data))
 			if c.EOF {
-				return offset, f.Close()
+				if err := f.Close(); err != nil || name == local {
+					return offset, err
+				}
+				return offset, root.Rename(name, local)
 			}
 			if len(c.Data) == 0 {
 				return 0, io.ErrUnexpectedEOF
