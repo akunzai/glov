@@ -74,12 +74,17 @@ enum SecretSubstitution {
     ) -> Result<Plan, Refusal> {
         func bad(_ message: String) -> Result<Plan, Refusal> { .failure(Refusal(status: 400, message: message, reason: "malformed request")) }
         guard let text = String(data: head, encoding: .utf8) else { return bad("the request head is not UTF-8") }
-        var lines = text.components(separatedBy: "\r\n")
+        guard var lines = EgressProxy.lines(text) else { return bad("a bare CR, LF or NUL in the head") }
         while lines.last == "" { lines.removeLast() }
         guard let first = lines.first else { return bad("empty request") }
         let parts = first.split(separator: " ", omittingEmptySubsequences: false)
         guard parts.count == 3, ["HTTP/1.0", "HTTP/1.1"].contains(parts[2]), parts[1].hasPrefix("/") else {
             return bad("expected an origin-form HTTP/1.x request")
+        }
+        // Upstreams disagree on what a '#' or a letter outside ASCII in a target means, so the path that was checked
+        // might not be the one served.
+        guard parts[1].utf8.allSatisfy({ (0x21...0x7E).contains($0) && $0 != UInt8(ascii: "#") }) else {
+            return bad("a request target with a character that must be percent-encoded")
         }
         let method = String(parts[0])
         guard !method.isEmpty, method.allSatisfy({ $0.isLetter && $0.isASCII }) else { return bad("malformed method") }
@@ -106,12 +111,30 @@ enum SecretSubstitution {
         guard hosts == 1 else { return bad("send exactly one Host header") }
 
         var secrets: [String] = []
-        for (_, value) in headers {
-            for name in names(in: value) + names(in: basicCredentials(value: value) ?? "") where !secrets.contains(name) { secrets.append(name) }
+        for (header, value) in headers {
+            let named = names(in: value) + names(in: basicCredentials(value: value) ?? "")
+            if !named.isEmpty, echoed(header) {
+                return .failure(Refusal(
+                    status: 403, message: "a secret does not go into the \(header) header, which the answer may repeat", reason: "secret in an echoed header"))
+            }
+            for name in named where !secrets.contains(name) { secrets.append(name) }
         }
         if let refusal = check(secrets, host: host, port: port, vm: vm, granted: granted, definitions: definitions) { return .failure(refusal) }
+        // The answer to TRACE is the request itself, and a CORS preflight never has credentials.
+        if !secrets.isEmpty, ["OPTIONS", "TRACE"].contains(method.uppercased()) {
+            return .failure(Refusal(status: 403, message: "a secret does not go into \(method) requests, whose answer may repeat it", reason: "secret in \(method)"))
+        }
         headers.append(("Connection", "close"))
         return .success(Plan(method: method, path: String(parts[1].prefix { $0 != "?" }), requestLine: first, headers: headers, secrets: secrets))
+    }
+
+    /// Whether a server may hand back the value of the header `name` in its answer, where the guest would read a secret:
+    /// CORS copies the first two (https://fetch.spec.whatwg.org/#http-cors-protocol), many repeat a request's ID, and
+    /// errors quote a version, a feature or a type they do not know. Some servers read '_' as '-'.
+    static func echoed(_ name: String) -> Bool {
+        let name = name.lowercased().replacingOccurrences(of: "_", with: "-")
+        return name == "origin" || ["access-control-", "content-", "accept"].contains(where: name.hasPrefix)
+            || ["request-id", "correlation", "trace", "version", "beta"].contains(where: name.contains)
     }
 
     /// Why the placeholders `names` may not go to `host:port`, or nil when each is defined, granted and bound to it.

@@ -173,7 +173,7 @@ func (p *Proxy) intercept(raw net.Conn, req request, addrs []netip.Addr, setting
 	// can.
 	if check, ok := forgeOf(req.host, req.port, settings, defined); ok && len(plan.Secrets) > 0 {
 		var body []byte
-		if body, rest, f = p.checkRepos(guest, req, plan, check, rest); f != nil {
+		if body, rest, f = p.checkRepos(guest, req, &plan, check, rest); f != nil {
 			refuse(f)
 			return
 		}

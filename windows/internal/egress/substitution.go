@@ -138,6 +138,11 @@ func NewPlan(head []byte, host string, port int, vm string, granted []string, de
 	if len(parts) != 3 || parts[2] != "HTTP/1.0" && parts[2] != "HTTP/1.1" || !strings.HasPrefix(parts[1], "/") {
 		return bad("expected an origin-form HTTP/1.x request")
 	}
+	// Upstreams disagree on what a '#' or a letter outside ASCII in a target
+	// means, so the path that was checked might not be the one served.
+	if strings.ContainsFunc(parts[1], func(r rune) bool { return r <= ' ' || r >= 0x7f || r == '#' }) {
+		return bad("a request target with a character that must be percent-encoded")
+	}
 	method := parts[0]
 	if method == "" || strings.ContainsFunc(method, func(r rune) bool { return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') }) {
 		return bad("malformed method")
@@ -182,6 +187,9 @@ func NewPlan(head []byte, host string, port int, vm string, granted []string, de
 		if c, ok := basic(h.Value); ok {
 			names = append(names, placeholderNames(c)...)
 		}
+		if len(names) > 0 && echoed(h.Name) {
+			return Plan{}, &Refusal{Status: 403, Message: "a secret does not go into the " + h.Name + " header, which the answer may repeat", Reason: "secret in an echoed header"}
+		}
 		for _, n := range names {
 			if !slices.Contains(secrets, n) {
 				secrets = append(secrets, n)
@@ -191,9 +199,32 @@ func NewPlan(head []byte, host string, port int, vm string, granted []string, de
 	if r := Check(secrets, host, port, vm, granted, defined, where); r != nil {
 		return Plan{}, r
 	}
+	if len(secrets) > 0 && !carriesCredentials(method) {
+		return Plan{}, &Refusal{Status: 403, Message: "a secret does not go into " + method + " requests, whose answer may repeat it", Reason: "secret in " + method}
+	}
 	headers = append(headers, Header{"Connection", "close"})
 	path, _, _ := strings.Cut(parts[1], "?")
 	return Plan{Method: method, Path: path, RequestLine: lines[0], Headers: headers, Secrets: secrets}, nil
+}
+
+// echoed reports whether a server may hand back the value of the header name
+// in its answer, where the guest would read a secret: CORS copies the first
+// two (https://fetch.spec.whatwg.org/#http-cors-protocol), many servers repeat
+// a request's ID, and errors quote a version, a feature or a type they do not
+// know. Some servers read '_' as '-'.
+func echoed(name string) bool {
+	name = strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	return name == "origin" || strings.HasPrefix(name, "access-control-") ||
+		strings.HasPrefix(name, "content-") || strings.HasPrefix(name, "accept") ||
+		slices.ContainsFunc([]string{"request-id", "correlation", "trace", "version", "beta"}, func(s string) bool { return strings.Contains(name, s) })
+}
+
+// carriesCredentials reports whether a request with method may sign in: the
+// answer to TRACE is the request itself, and a CORS preflight (OPTIONS) never
+// has credentials.
+func carriesCredentials(method string) bool {
+	m := strings.ToUpper(method)
+	return m != "OPTIONS" && m != "TRACE"
 }
 
 // Check is why the placeholders names may not go to host:port, or nil when

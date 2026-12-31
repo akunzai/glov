@@ -182,10 +182,18 @@ struct EgressProxy: Sendable {
         return nil
     }
 
+    /// A request head's lines, which end in CRLF only; nil when a CR, LF or NUL stands anywhere else. An upstream might
+    /// read it as a line end, and so find a header, or a whole second request, that no check here has seen.
+    static func lines(_ head: String) -> [String]? {
+        let lines = head.components(separatedBy: "\r\n")
+        // Bytes, not Characters: "\n" with a combining mark after it is another Character.
+        return lines.allSatisfy { !$0.utf8.contains { $0 == 0x0D || $0 == 0x0A || $0 == 0 } } ? lines : nil
+    }
+
     /// A CONNECT or an absolute-form `http://` request; nil for anything else.
     static func parse(_ head: Data) -> Request? {
         guard let text = String(data: head, encoding: .utf8) else { return nil }
-        var lines = text.components(separatedBy: "\r\n")
+        guard var lines = lines(text) else { return nil }
         while lines.last == "" { lines.removeLast() }
         guard let first = lines.first else { return nil }
         let parts = first.split(separator: " ", omittingEmptySubsequences: false)

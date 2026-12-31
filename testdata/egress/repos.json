@@ -341,6 +341,150 @@
       "host": "gitlab.example.com",
       "path": "/team/sub/%2e%2e/proj/info/refs",
       "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/comments",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/timeline",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/%69ssues/1/sub_issues",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/sub_issue",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/parent",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/dependencies/blocked_by",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/notes",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/%69ssues/1/links",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/links.json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/links/7",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/related_merge_requests",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/closed_by",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/move",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/clone.json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/merge_requests/1/closes_issues",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/merge_requests/1/related_issues",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/Merge_Requests/1/BLOCKS",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/merge_requests/1/notes.json",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/files/links",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/timeline.json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/othergroup.atom",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/login",
+      "target": "none"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1/%2F%CC%81",
+      "target": "unknown"
     }
   ],
   "refusals": {
@@ -444,7 +588,27 @@
         "variables": {}
       },
       {
-        "query": "query Q($s: String = \"\"\"\n  block \\\"\"\" string\n\"\"\") { viewer { login } }",
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { assignedActors(first: 9) { nodes { ... on User { id login name } } } linkedBranches(first: 9) { nodes { ref { name } } } projectItems(first: 9) { nodes { id project { id title } status: fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { optionId name } } } } reactionGroups { content users { totalCount } } } } }",
+        "variables": {}
+      },
+      {
+        "query": "mutation { createCheckRun(input: {repositoryId: \"R_app\", name: \"x\", detailsUrl: \"https://ci.example.com/1\"}) { clientMutationId } }",
+        "variables": {}
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/Owner/App/issues/2\"}) { issue { id } } }",
+        "variables": {}
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on ReferencedEvent { commit { oid abbreviatedOid } } } } } } }",
+        "variables": {}
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { pullRequest(number: 1) { commits(last: 1) { nodes { commit { message statusCheckRollup { state } } } } timelineItems(first: 1) { nodes { ... on PullRequestCommit { pullRequest { commits(last: 1) { nodes { commit { message } } } } } } } } } }",
+        "variables": {}
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { comments(first: 1) { nodes { body } } labels(first: 1, orderBy: {field: NAME, direction: ASC}) { nodes { name } } } } user(login: \"\") { login } }",
         "variables": {}
       }
     ],
@@ -629,6 +793,203 @@
         "query": "{ repository(owner: \"owner\", name: \"app\") { id } a: repository(owner: \"x\n\", name: \"y\") { id } }",
         "variables": {},
         "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on SubIssueAddedEvent { subIssue { title body } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field subIssue leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on BlockedByAddedEvent { blockingIssue { body } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field blockingIssue leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on BlockingAddedEvent { blockedIssue { body } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field blockedIssue leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { duplicateOf { body } } } }",
+        "variables": {},
+        "refusal": "GraphQL field duplicateOf leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { relatesTo(first: 9) { nodes { body } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field relatesTo leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { linkedBranches(first: 9) { nodes { ref { target { ... on Commit { message } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field target reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { recentProjects(first: 9) { nodes { items(first: 9) { nodes { content { ... on Issue { body } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field items under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { projectItems(first: 9) { nodes { fieldValues(first: 9) { nodes { ... on ProjectV2ItemFieldPullRequestValue { pullRequests(first: 9) { nodes { body } } } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field pullRequests under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { assignedActors(first: 9) { nodes { ... on User { issues(first: 9) { nodes { body } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field issues under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on AssignedEvent { assignee { ... on User { issues(first: 9) { nodes { body } } } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field issues under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { suggestedActors(capabilities: [CAN_BE_ASSIGNED], first: 9) { nodes { ... on User { topRepositories(first: 9, orderBy: {field: NAME, direction: ASC}) { nodes { name } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field topRepositories under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { release(tagName: \"v1\") { mentions(first: 9) { nodes { pullRequests(first: 9) { nodes { body } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field pullRequests under a person reaches repositories the request does not name"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/owner/other/issues/1\"}) { issue { id } } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/owner/app/../other/issues/1\"}) { issue { id } } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/owner/app%2F..%2F..%2Fowner%2Fother/issues/1\"}) { issue { id } } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"http://github.com/owner/app/issues/1\"}) { issue { id } } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com.evil.example/owner/app/issues/1\"}) { issue { id } } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
+      },
+      {
+        "query": "fragment f0 on Repository { ...f1 ...f1 } fragment f1 on Repository { ...f2 ...f2 } fragment f2 on Repository { ...f3 ...f3 } fragment f3 on Repository { ...f4 ...f4 } fragment f4 on Repository { ...f5 ...f5 } fragment f5 on Repository { ...f6 ...f6 } fragment f6 on Repository { ...f7 ...f7 } fragment f7 on Repository { ...f8 ...f8 } fragment f8 on Repository { ...f9 ...f9 } fragment f9 on Repository { ...f10 ...f10 } fragment f10 on Repository { ...f11 ...f11 } fragment f11 on Repository { ...f12 ...f12 } fragment f12 on Repository { ...f13 ...f13 } fragment f13 on Repository { ...f14 ...f14 } fragment f14 on Repository { ...f15 ...f15 } fragment f15 on Repository { ...f16 ...f16 } fragment f16 on Repository { ...f17 ...f17 } fragment f17 on Repository { ...f18 ...f18 } fragment f18 on Repository { ...f19 ...f19 } fragment f19 on Repository { ...f20 ...f20 } fragment f20 on Repository { ...f21 ...f21 } fragment f21 on Repository { ...f22 ...f22 } fragment f22 on Repository { ...f23 ...f23 } fragment f23 on Repository { ...f24 ...f24 } fragment f24 on Repository { ...f25 ...f25 } fragment f25 on Repository { ...f26 ...f26 } fragment f26 on Repository { ...f27 ...f27 } fragment f27 on Repository { ...f28 ...f28 } fragment f28 on Repository { ...f29 ...f29 } fragment f29 on Repository { ...f30 ...f30 } fragment f30 on Repository { id } { repository(owner: \"owner\", name: \"app\") { ...f0 } }",
+        "variables": {},
+        "refusal": "a GraphQL query nested too deep or too large"
+      },
+      {
+        "query": "fragment f on Repository { id ...f } { repository(owner: \"owner\", name: \"app\") { ...f } }",
+        "variables": {},
+        "refusal": "a GraphQL query nested too deep or too large"
+      },
+      {
+        "query": "fragment f0 on Repository { ...f1 } fragment f1 on Repository { ...f2 } fragment f2 on Repository { ...f3 } fragment f3 on Repository { ...f4 } fragment f4 on Repository { ...f5 } fragment f5 on Repository { ...f6 } fragment f6 on Repository { ...f7 } fragment f7 on Repository { ...f8 } fragment f8 on Repository { ...f9 } fragment f9 on Repository { ...f10 } fragment f10 on Repository { ...f11 } fragment f11 on Repository { ...f12 } fragment f12 on Repository { ...f13 } fragment f13 on Repository { ...f14 } fragment f14 on Repository { ...f15 } fragment f15 on Repository { ...f16 } fragment f16 on Repository { ...f17 } fragment f17 on Repository { ...f18 } fragment f18 on Repository { ...f19 } fragment f19 on Repository { ...f20 } fragment f20 on Repository { ...f21 } fragment f21 on Repository { ...f22 } fragment f22 on Repository { ...f23 } fragment f23 on Repository { ...f24 } fragment f24 on Repository { ...f25 } fragment f25 on Repository { ...f26 } fragment f26 on Repository { ...f27 } fragment f27 on Repository { ...f28 } fragment f28 on Repository { ...f29 } fragment f29 on Repository { ...f30 } fragment f30 on Repository { ...f31 } fragment f31 on Repository { ...f32 } fragment f32 on Repository { ...f33 } fragment f33 on Repository { ...f34 } fragment f34 on Repository { ...f35 } fragment f35 on Repository { ...f36 } fragment f36 on Repository { ...f37 } fragment f37 on Repository { ...f38 } fragment f38 on Repository { ...f39 } fragment f39 on Repository { ...f40 } fragment f40 on Repository { ...f41 } fragment f41 on Repository { ...f42 } fragment f42 on Repository { ...f43 } fragment f43 on Repository { ...f44 } fragment f44 on Repository { ...f45 } fragment f45 on Repository { ...f46 } fragment f46 on Repository { ...f47 } fragment f47 on Repository { ...f48 } fragment f48 on Repository { ...f49 } fragment f49 on Repository { ...f50 } fragment f50 on Repository { ...f51 } fragment f51 on Repository { ...f52 } fragment f52 on Repository { ...f53 } fragment f53 on Repository { ...f54 } fragment f54 on Repository { ...f55 } fragment f55 on Repository { ...f56 } fragment f56 on Repository { ...f57 } fragment f57 on Repository { ...f58 } fragment f58 on Repository { ...f59 } fragment f59 on Repository { ...f60 } fragment f60 on Repository { ...f61 } fragment f61 on Repository { ...f62 } fragment f62 on Repository { ...f63 } fragment f63 on Repository { ...f64 } fragment f64 on Repository { ...f65 } fragment f65 on Repository { ...f66 } fragment f66 on Repository { ...f67 } fragment f67 on Repository { ...f68 } fragment f68 on Repository { ...f69 } fragment f69 on Repository { ...f70 } fragment f70 on Repository { id } { repository(owner: \"owner\", name: \"app\") { ...f0 } }",
+        "variables": {},
+        "refusal": "a GraphQL query nested too deep or too large"
+      },
+      {
+        "query": "{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a{a}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "{ viewer(x: [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) { login } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "{ viewer(x: {a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:{a:1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}) { login } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", owner: \"evil\", name: \"app\") { id } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "mutation { addReaction(input: {subjectId: \"PR_app\", subjectId: \"R_other\"}) { clientMutationId } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "query($K: String = \"x\") { viewer { login } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "query { viewer { login } }",
+        "variables": {
+          "K": "x"
+        },
+        "refusal": "a GraphQL request with malformed variables"
+      },
+      {
+        "query": "query Q($s: String = \"\"\"block\"\"\") { viewer { login } }",
+        "variables": {},
+        "refusal": "a GraphQL query with a block string (\"\"\"): pass the text in a variable"
+      },
+      {
+        "query": "query($o:String!,$n:String!){repository(owner:\"owner\",name:\"app\"){issues(first:1,labels:[\"\"\"a\"\"\"\"\"\" \" ]){nodes{id}}} evil:repository(owner:$o,name:$n){id} } #\"\"\"]){nodes{id}}}}",
+        "variables": {
+          "o": "owner",
+          "n": "other"
+        },
+        "refusal": "a GraphQL query with a block string (\"\"\"): pass the text in a variable"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issueTypes(first: 1) { nodes { issues(first: 9, repositoryId: \"R_other\") { nodes { title } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL argument repositoryId of issues names a repository the proxy does not check there"
+      },
+      {
+        "query": "query($r: ID!) { viewer { packages(first: 1, repositoryId: $r) { totalCount } } }",
+        "variables": {
+          "r": "R_other"
+        },
+        "refusal": "GraphQL argument repositoryId of packages names a repository the proxy does not check there"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on ReferencedEvent { commit { message } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field message reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timeline(first: 9) { nodes { ... on ReferencedEvent { commit { tree { entries { name } } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field tree reads more of another repository than its name"
+      },
+      {
+        "query": "{ node(id: \"PR_app\") { ... on ReferencedEvent { commit { messageBody } } } }",
+        "variables": {},
+        "refusal": "GraphQL field messageBody reads more of another repository than its name"
+      },
+      {
+        "query": "query A { viewer { login } } query B { viewer { login } }",
+        "variables": {},
+        "refusal": "a GraphQL request with several operations and no operationName"
+      },
+      {
+        "query": "{ viewer { aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } }",
+        "variables": {},
+        "refusal": "a GraphQL query that does not parse"
+      },
+      {
+        "query": "{ node(id: \"PR_appK\") { id } }",
+        "variables": {},
+        "refusal": "a GraphQL request with a malformed node ID"
+      },
+      {
+        "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/owner/app/.\\t./.\\t./owner/other/issues/1\"}) { clientMutationId } }",
+        "variables": {},
+        "refusal": "GraphQL argument subIssueUrl names no allowed repository"
       }
     ],
     "refusedBodies": [
@@ -639,6 +1000,22 @@
       {
         "body": "{\"query\":\"query A { viewer { login } }\",\"operationName\":\"B\"}",
         "refusal": "no GraphQL operation named B"
+      },
+      {
+        "body": "{\"query\":\"{viewer{login}}\",\"variables\":\"{}\"}",
+        "refusal": "a GraphQL request with malformed variables"
+      },
+      {
+        "body": "{\"query\":\"{viewer{login}}\",\"operationName\":[\"A\"]}",
+        "refusal": "a GraphQL request with malformed operationName"
+      },
+      {
+        "body": "{\"query\":\"{viewer{login}}\",\"variables\":{\"v\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":{\"ids\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+        "refusal": "a GraphQL request that is not one JSON object with a query"
+      },
+      {
+        "body": "{\"query\":\"{viewer{login}}\",\"variables\":{\"a\":[-1e400]}}",
+        "refusal": "a GraphQL request that is not one JSON object with a query"
       }
     ],
     "nodeIDs": [
@@ -670,6 +1047,13 @@
           "PR_app"
         ]
       }
-    ]
+    ],
+    "twiceKeyed": {
+      "about": "A key given twice: a reader may take either value. An edition refuses the body or sends on just the query it checked.",
+      "bodies": [
+        "{\"query\":\"{viewer{login}}\",\"query\":\"{repository(owner:\\\"evil\\\",name:\\\"x\\\"){id}}\"}",
+        "{\"query\":\"{repository(owner:\\\"evil\\\",name:\\\"x\\\"){id}}\",\"query\":\"{viewer{login}}\"}"
+      ]
+    }
   }
 }

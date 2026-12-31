@@ -58,6 +58,41 @@ import Testing
         #expect(SecretSubstitution.apply(p, values: ["gh": "a\r\nInjected: 1"]).failure?.reason == "secret gh unusable")
     }
 
+    /// The shared substitution cases (`testdata/egress/substitution.json`), which the Windows edition's tests read too.
+    struct Shared: Decodable {
+        struct Definition: Decodable { let name: String, hosts: [String] }
+        struct Refusal: Decodable, Equatable { let status: Int, reason: String }
+        struct Plan: Decodable { let secrets: [String], path: String }
+        struct Case: Decodable {
+            let name: String, host: String, port: Int, vm: String, granted: [String], head: String
+            let plan: Plan?, refusal: Refusal?, values: [String: String]?, output: String?, applyRefusal: Refusal?
+        }
+        struct Plain: Decodable { let head: String, mentionsPlaceholder: Bool }
+        let definitions: [Definition], cases: [Case], plainHTTP: [Plain]
+    }
+
+    @Test func sharedCases() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let shared = try JSONDecoder().decode(Shared.self, from: Data(contentsOf: root.appendingPathComponent("testdata/egress/substitution.json")))
+        let definitions = try shared.definitions.map { try SecretDefinition(name: $0.name, source: .keychain, hosts: $0.hosts) }
+        #expect(!shared.cases.isEmpty)
+        for c in shared.cases {
+            let result = SecretSubstitution.plan(Data(c.head.utf8), host: c.host, port: c.port, vm: c.vm, granted: c.granted, definitions: definitions)
+            #expect(result.failure.map { Shared.Refusal(status: $0.status, reason: $0.reason) } == c.refusal, "\(c.name)")
+            guard case .success(let plan) = result, let want = c.plan else { continue }
+            #expect(plan.secrets == want.secrets && plan.path == want.path, "\(c.name)")
+            guard let values = c.values else { continue }
+            let applied = SecretSubstitution.apply(plan, values: values)
+            #expect(applied.failure.map { Shared.Refusal(status: $0.status, reason: $0.reason) } == c.applyRefusal, "\(c.name)")
+            #expect((try? applied.get()).map { String(decoding: $0, as: UTF8.self) } == c.output, "\(c.name)")
+        }
+        for c in shared.plainHTTP { #expect(SecretSubstitution.mentionsPlaceholder(Data(c.head.utf8)) == c.mentionsPlaceholder, "\(c.head)") }
+    }
+
+    @Test(arguments: ["\n", "\r", "\0", "\n\u{301}"]) func aPlainRequestWithABareLineEndIsNotForwarded(end: String) {
+        #expect(EgressProxy.parse(Data("GET http://a.example/ HTTP/1.1\r\nHost: a.example\r\nX: a\(end)Host: b.example\r\n\r\n".utf8)) == nil)
+    }
+
     @Test func plainHTTPCarryingAPlaceholderIsRefusedBeforeConnecting() {
         let h = EgressProxyTests.Harness()
         let (guest, done) = h.open()

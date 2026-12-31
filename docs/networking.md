@@ -378,6 +378,11 @@ for example `Authorization: Bearer glov-secret:github`, or as the user or passwo
 - Placeholders are replaced in header values only, including inside Basic credentials, which are re-encoded. A
   placeholder in the request line or the body is passed through unchanged, except at a subscription's token endpoint
   ([Subscriptions](#subscriptions)).
+- A placeholder is refused (`403`) where the answer may repeat it, since the guest would then read the value: in an
+  `OPTIONS` or `TRACE` request, and in the headers known to come back: `Origin`, `Access-Control-*`,
+  `Content-*`, `Accept*`, and any whose name holds `request-id`, `correlation`, `trace`, `version` or `beta`.
+- Lines of a request head end in CRLF only: one with a bare CR, LF or NUL is refused (`400`), since an upstream might
+  read a second request there.
 - Refusals, answered as plain text before anything goes upstream: a secret that is not defined or not granted to the
   VM (`403`, naming `glov secret grant <vm> <name>`), one not bound to the host (`403`), a `Host` mismatch (`403`), a
   malformed head (`400`), and a value that cannot be read or contains CR, LF or NUL (`502`). A plain-HTTP request
@@ -401,9 +406,17 @@ private repository answers it `401`, after which git asks its credential helper 
   `/orgs/<o>`, `/rate_limit`, `/meta`; GitLab `/user`, `/users/<u>`, `/version`, `/metadata`,
   `/personal_access_tokens/self`. The rest (`/user/repos`, `/issues`, `/notifications`, search, a repository or
   project by number, GitLab GraphQL) is refused, since it spans repositories. A web path of one segment (`/login`)
-  may only read (`GET`, `HEAD`, `OPTIONS`).
+  may only read (`GET`, `HEAD`, `OPTIONS`), and on GitLab not with a format (`/<group>.atom`, a feed of all projects).
+- An issue's or merge request's paths that lead to other repositories are refused: GitHub's `timeline`, `sub_issues`,
+  `sub_issue`, `parent` and `dependencies`; GitLab's `links`, `related_merge_requests`, `closed_by`, `move`, `clone`,
+  `closes_issues`, `related_issues`, `blocks` and `blockees`. A request target may hold only visible ASCII without `#`.
+  The body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names.
 - GitHub GraphQL (`/graphql`, `/api/graphql`) is read whole (at most 256 KiB, with a `Content-Length`), parsed, and
-  sent on as it came only when every part passes; a query the proxy cannot parse is refused. Node IDs it passes are
+  sent on only when every part passes; a query the proxy cannot parse is refused, as are a query string, a
+  block string (`"""`: pass the text in a variable), several operations without an `operationName`, more than 64
+  levels of nesting (128 in the JSON), more than 20,000 selections (fragments opened) and arguments that would take too
+  long to read. What goes on is what was checked: `query`, `variables` and `operationName`, written anew as
+  `application/json`. Node IDs it passes are
   resolved through the forge with the VM's git secret (`nodes(ids:)`, kept for the daemon's life): a repository, or a
   node of one (a pull request, issue, label, ref, commit, milestone), must be allowed; a user, organization, bot or
   team is a person; anything else is refused.
@@ -413,14 +426,17 @@ private repository answers it `401`, after which git asks its credential helper 
   - Inside a repository, fields that lead to another repository (`forks`, cross-referenced issues, `repository`) are
     refused, and fields that lead to a person or project (`owner`, `author`, `assignees`, `projectsV2`) are read by
     the person rules. A fork's `parent` or `source` and a pull request's `headRepository` or `baseRepository` are
-    read for their identity only: fields without a selection set (not `title` or `body`), `owner`, `defaultBranchRef`.
+    read for their identity only: fields without a selection set (not `title` or `body`), `owner`, `defaultBranchRef`;
+    so are an issue's `linkedBranches` (`ref`) and the `commit` of an event in a timeline (not its message or files).
+    A nested field with a `repositoryId` argument is refused.
   - Under a person or project only fields without a selection set (`login`, `title`), other people
     (`requestedReviewer`) and `nodes`, `edges`, `node`, `pageInfo` are read: its `repositories`, `issues` or `items`
     span repositories.
   - Each top-level mutation field must name an allowed repository by a node ID among its arguments (`repositoryId`,
     `pullRequestId`; `clientMutationId` is no node) or a `nameWithOwner`; its other node IDs must be allowed
     repositories or people. Unused variables are not read; one the request's JSON leaves out takes its definition's
-    default, else null. Subscriptions are refused.
+    default, else null. An argument ending in `Url` must be an `https` address in an allowed repository
+    (`subIssueUrl`), except those GitHub only stores (`detailsUrl`, `homepageUrl`). Subscriptions are refused.
 
 **Git sign-in in the guest.** For the git secrets granted to an isolated VM, glovd sets up the guest at each Guest
 Service session and after each grant, revoke or secret change, writing only files that differ:
