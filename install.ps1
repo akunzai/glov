@@ -27,7 +27,7 @@ param([string]$Version = 'latest', [switch]$Yes)
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   $repo = 'akunzai/glov'
 
-  if ($env:OS -ne 'Windows_NT') { throw "This installs glov on Windows; for macOS see https://github.com/$repo/blob/main/docs/install.md" }
+  if ($env:OS -ne 'Windows_NT') { throw "This installs glov on Windows; for macOS see https://github.com/$repo/blob/main/docs/INSTALL.md" }
   # PROCESSOR_ARCHITEW6432 is the PC's in a 32-bit PowerShell.
   $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
   if ($arch -ne 'AMD64') { throw "glov needs an x64 PC; this one is $arch" }

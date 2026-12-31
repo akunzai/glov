@@ -27,7 +27,7 @@ main() {
   done
 
   # hw.optional.arm64, not uname -m, which says x86_64 in a shell under Rosetta.
-  [ "$(uname -s)" = Darwin ] || die "this installs glov on macOS; for Windows see https://github.com/$repo/blob/main/docs/windows-host.md"
+  [ "$(uname -s)" = Darwin ] || die "this installs glov on macOS; for Windows see https://github.com/$repo/blob/main/docs/INSTALL.md#windows"
   [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] || die "glov needs an Apple silicon Mac"
   local macos; macos="$(sw_vers -productVersion)"
   [ "${macos%%.*}" -ge 26 ] || die "glov needs macOS 26 or later; this is $macos"

@@ -26,74 +26,11 @@ It has no live snapshots: a snapshot holds the disk of a stopped VM, never its m
 `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
 
-## Requirements
+## Install
 
-- An x64 PC on Windows 11 with the feature **Virtual Machine Platform** on: run `optionalfeatures`,
-  tick it and restart Windows. The Hyper-V feature itself is not needed. Verified on Windows 11 Pro x64.
-- Nothing else to install a release; to build from source instead,
-  [mise](https://mise.jdx.dev), which installs the Go version in `mise.toml`, and Git. PowerShell or Git Bash both
-  work.
-- An administrator account, once, to install glov-broker. Everything else, `glov host install` included, runs from a
-  normal, non-elevated shell.
-- Disk space: about 2 GiB in the cache for Ubuntu, 1 GiB for Debian and 10 GiB for Windows 11, and each VM's disk
-  grows to what its guest writes (a Windows guest starts at about 18 GiB).
-- For Windows VMs, a Windows licence for each: glov installs without one and does not activate it.
+[Installation](INSTALL.md#windows) has the requirements, and how to install, upgrade, uninstall and build it.
 
-## Install a release
-
-In a normal PowerShell, not an elevated one:
-
-```powershell
-irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1 | iex
-```
-
-The script downloads the latest release, checks its SHA-256 and runs its `glov host install`. When glov-broker is
-missing or too old, `glov host install` on a console has Windows ask for administrator approval and installs it. If
-Virtual Machine Platform is off, it asks nothing and says to turn that on first.
-Without a console, or when you decline, it prints the command to run from an elevated PowerShell. Running the script again upgrades, asking first
-if `glovd` is running. To pass options (`-Version <tag>`, or `-Yes` to skip that question):
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1))) -Version <tag>
-```
-
-To install by hand instead, take the Windows x64 archive with `glov.exe`, `glovd.exe`, `glov-broker.exe` and the Guest
-Services, and its SHA-256 file:
-
-```powershell
-$dir = New-Item -ItemType Directory -Force "$env:TEMP\glov-release"; Set-Location $dir
-Remove-Item glov-*-windows-x64* -Recurse -ErrorAction SilentlyContinue
-gh release download -R akunzai/glov -p 'glov-*-windows-x64.zip*'
-$zip = Get-Item glov-*-windows-x64.zip
-(Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split(' ')[0]   # must print True
-Expand-Archive $zip .
-& (Resolve-Path glov-*-windows-x64\glov.exe).Path host install
-```
-
-To upgrade, in a normal PowerShell:
-
-```powershell
-glov host upgrade --check   # ask GitHub Releases, change nothing
-glov host upgrade           # download, check the SHA-256, unpack, and run its glov host install
-```
-
-`glov host upgrade` fetches releases over HTTPS without `gh` (`GITHUB_TOKEN` or `GH_TOKEN`, if set, goes only to
-`api.github.com`, never to the asset downloads). On a console it asks first, and elsewhere (a script, an agent, `--json`) it
-refuses without `--yes`: glovd restarts, which cuts off running `exec` jobs and share syncs, while VMs keep running. `--version <tag>` picks another release, `--dry-run` shows the
-plan, `--json` prints the result for scripts (`--check` exits 0 either way; read `update_available`), and
-`--no-install` only unpacks the release and prints where. Routine releases that leave glov-broker unchanged need no
-elevation. When glov-broker is missing or its protocol is older than the release requires, `glov host upgrade` has
-Windows ask for administrator approval on a console, and elsewhere, or when that fails, flags a required
-`host install-broker` step (`broker_update: "required"` in `--json`); when only a newer non-breaking broker
-revision is available, `glovd` still upgrades cleanly and prints a non-blocking optional note (`broker_update: "optional"`),
-omitting `broker_update` when nothing changed. A development build (`dev`, `-dirty`, or run from `.build`) is never replaced;
-`mise run windows:install` installs those. Management commands also check at most once a day on a console and print
-one line to stderr when a newer release exists; `glov claude`, `codex` and `agy` print it before the session, from the
-last check, and check again in the background. `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
-
-You can also upgrade by hand: run the steps above with the newer release. Name a tag (`gh release download v0.2.0 -R akunzai/glov ...`) to pick a
-release other than the latest. The download folder can be deleted afterwards: `glov host install` copies what it
-needs, `glov-broker.exe` included, so the installed `glov host install-broker` works later.
+## How it runs
 
 glov runs in two parts:
 
@@ -111,11 +48,8 @@ glov runs in two parts:
   now; `glov` also starts it when it is not running. It keeps your VMs, secrets and egress proxies in your glov home,
   `%LOCALAPPDATA%\glov` (`GLOV_HOME`, set as a user environment variable, moves it).
 
-On an upgrade VMs keep running, but every connection a VM has open through the egress proxy breaks while `glovd`
-restarts, so let downloads, pushes and harness turns in the VMs finish first. After an upgrade, `glov vm status <vm>`
-ends in `update available` until `glov vm guest update <vm>` installs the new Guest Service
-([Updates](operations.md#update-the-guest-service)). `glov host install --cache D:\glov-cache` keeps the image cache
-elsewhere (Windows' media stay in the glov home), and `glov host uninstall` removes your `glovd`, keeping VMs and data.
+`glov host install --cache D:\glov-cache` keeps the image cache
+elsewhere (Windows' media stay in the glov home).
 `glov` names `glov host install-broker` when glov-broker is missing or too old for it.
 
 Signing out of Windows ends `glovd`, and glov-broker shuts your VMs down unless you are still signed in to another
@@ -133,22 +67,6 @@ the sign-in command; `GLOV_KEEP_AWAKE=1 glov host install` turns it back on.
 Earlier builds ran `glovd` as a SYSTEM service with its data in `%ProgramData%\glov`. Nothing is migrated: copy out
 what the old VMs hold, run `glov host install-broker` (which removes that service), create the VMs again and store
 the secrets again. Delete `%ProgramData%\glov` from an elevated shell once you no longer need it.
-
-## Build from source
-
-For development, build the same files from a clone and install them the same way:
-
-```powershell
-mise trust; mise install
-mise run windows:build                        # glov.exe, glovd.exe, glov-broker.exe and the Guest Services in .build\windows
-# once, in an elevated shell:
-.build\windows\glov.exe host install-broker   # or: mise run windows:install-broker
-# then, in a normal shell:
-.build\windows\glov.exe host install          # or: mise run windows:install
-```
-
-`tools/package-windows.ps1` (pwsh) builds the release archive and its SHA-256 file into `.build\dist\`, as the
-release workflow does for a `v<VERSION>` tag.
 
 ## First VM
 
@@ -232,7 +150,7 @@ glov vm screenshot win11 -o screen.png        # --max-width N scales it down (de
 
 This works from the VM's first second, without the Guest Service: during Windows Setup, at the sign-in and lock screens,
 and with a UAC prompt on the secure desktop. No window opens and nothing needs elevation. Clicks, keys and scrolling go
-through the MCP tools `click`, `move`, `drag`, `type`, `key` and `scroll` ([MCP](install.md)), whose coordinates are
+through the MCP tools `click`, `move`, `drag`, `type`, `key` and `scroll` ([MCP](mcp.md)), whose coordinates are
 pixels of the latest screenshot of that VM, whoever took it. A new VM's screen is 1280x800; screenshots show whatever
 size the guest sets it to, and an open `glov view` window sets it to its own. They show the guest's pointer in its
 current shape, where glov last moved it; one that a program in the guest moved by itself still shows there.
@@ -381,6 +299,6 @@ Read a Linux VM's boot with `glov vm console <vm>`, without elevation.
 - Networking on a Windows host, of [Linux](networking.md#linux-vms-on-a-windows-host) and
   [Windows](networking.md#windows-vms-on-a-windows-host) VMs, and
   [isolated VMs](networking.md#isolated-vms-on-a-windows-host) with model-API keys and harnesses.
-- [MCP on a Windows host](install.md#connect-an-mcp-client): the tools that differ from macOS.
+- [MCP on a Windows host](mcp.md#connect-an-mcp-client): the tools that differ from macOS.
 - From Git Bash, set `MSYS_NO_PATHCONV=1` for `glov exec` and `glov cp`. Otherwise guest paths such as `/bin/sh` turn
   into Windows paths.

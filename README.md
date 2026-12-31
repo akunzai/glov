@@ -42,7 +42,7 @@ flowchart LR
   hcs -- hv_sock --> ha["Guest Service"]
 ```
 
-Status: glov is in early use by its author. Each release has a macOS arm64 and a Windows x64 archive, installed without administrator rights except for the Windows broker, once ([Install a release](docs/install.md#install-a-release), [Windows host](docs/windows-host.md#install-a-release)).
+Status: glov is in early use by its author. Each release has a macOS arm64 and a Windows x64 archive, installed without administrator rights except for the Windows broker, once ([Installation](docs/INSTALL.md)).
 
 ## Quick start
 
@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/akunzai/glov/main/install.ps1 | iex
 ```
 
 Run the same line again, or `glov host upgrade`, to upgrade; `glov` says when a newer release is out.
-[Install and run](docs/install.md) has the details and how to build from source. Then add the MCP server (or point any
+[Installation](docs/INSTALL.md) has the requirements, how to uninstall, and how to build from source. Then add the MCP server (or point any
 MCP client at `glov mcp`):
 
 ```sh
@@ -85,15 +85,16 @@ glov view win11
 
 ## Documentation
 
-- [Install and run](docs/install.md): requirements, building, the daemon and its logs, MCP clients and the agent skill
-- [Windows host](docs/windows-host.md): the Windows edition, its requirements, installing the service, and what it has
+- [Installation](docs/INSTALL.md): installing, upgrading, uninstalling and building, on a Mac or a Windows PC
+- [MCP and the agent skill](docs/mcp.md): connecting a client, and the tools it gets
+- [Windows host](docs/windows-host.md): the Windows edition, how it runs, and what it has
 - [Windows VMs](docs/windows.md): creating them, SSH, and syncing host folders into the guest
 - [Linux VMs](docs/linux.md): Ubuntu and Debian, and live host folder shares
 - [Run a coding agent in an isolated VM](docs/isolated-harness-vms.md): the threat model, setup, egress and its limits
 - [Let an isolated VM use a Windows VM](docs/peer-vms.md): building and testing on Windows from an agent's Linux VM
 - [Networking](docs/networking.md): what each engine's network reaches, isolated VMs, model API keys and port forwards
 - [Remote access](docs/remote.md): the VMs of another Mac or Windows PC over SSH
-- [Updates and resource use](docs/operations.md): updating the Guest Service, and `glov vm stats`
+- [The daemon, updates and resource use](docs/operations.md): `glovd`, its logs and disks, updating the Guest Service, and `glov vm stats`
 - [Naming](docs/naming.md): the naming contract
 - [The Guest Service protocol](docs/guest-protocol.md)
 - [Verification](docs/agents/verification.md): building, testing and end-to-end checks
