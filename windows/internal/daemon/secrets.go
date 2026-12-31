@@ -111,7 +111,7 @@ func (d *Daemon) secretList() (api.Secrets, error) {
 // secretRemove takes the secret from every VM granted it, then deletes it:
 // one that fails halfway can be run again, and no VM keeps a grant that a
 // later secret of the same name would fill.
-func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
+func (d *Daemon) secretRemove(caller string, p api.SecretParams) (err error) {
 	if p.Name == "" {
 		return proto.Errorf(proto.CodeInvalidParams, "name: name the secret")
 	}
@@ -129,6 +129,10 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 	if err != nil {
 		return err
 	}
+	// The guests follow whatever happens next: a VM already without the
+	// grant must not go on holding the value.
+	var revoked []string
+	defer func() { err = errors.Join(err, d.secretsFollow(caller, revoked)) }()
 	for _, vm := range holders {
 		if _, err := d.editEgress(caller, vm, func(_ string, e *store.Egress) error {
 			e.Secrets = slices.DeleteFunc(e.Secrets, func(n string) bool { return n == p.Name })
@@ -139,12 +143,13 @@ func (d *Daemon) secretRemove(caller string, p api.SecretParams) error {
 		}); err != nil {
 			return fmt.Errorf("the secret was kept: taking it from VM %s: %w", vm, err)
 		}
+		revoked = append(revoked, vm)
 	}
 	if _, err := d.Secrets.Remove(p.Name); err != nil {
 		return err
 	}
 	slog.Info("secret removed", "name", p.Name)
-	return d.secretsFollow(caller, holders)
+	return nil
 }
 
 func (d *Daemon) secretGrant(caller string, p api.SecretGrantParams, grant bool) (api.SecretGrants, error) {
@@ -344,7 +349,7 @@ func (d *Daemon) applyTmpfsSecrets(ctx context.Context, r store.Record) error {
 		return nil
 	}
 	defined, err := d.definedNames()
-	if err != nil {
+	if granted := r.Egress != nil && len(r.Egress.Secrets) > 0; err != nil && granted {
 		return fmt.Errorf("cannot read the secrets, so the guest keeps the ones it has: %w", err)
 	}
 	list := []guestSecret{}
