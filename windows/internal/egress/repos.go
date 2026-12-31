@@ -314,6 +314,10 @@ func gitlabAPI(path string) RepoTarget {
 		if len(rest) >= 2 && rest[0] == "repository" && noFormat(rest[1]) == "compare" {
 			return unknownTarget("GitLab's repository/compare may read another project (from_project_id); compare with git")
 		}
+		// So may one template (source_template_project_id); their list may not.
+		if len(rest) >= 3 && rest[0] == "templates" {
+			return unknownTarget("a GitLab template may be another project's (source_template_project_id); read it with git")
+		}
 		return repoTarget(strings.ToLower(strings.Join(parts, "/")))
 	}
 	s, ok := segments(path)

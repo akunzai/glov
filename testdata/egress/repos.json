@@ -477,6 +477,24 @@
     {
       "forge": "gitlab",
       "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/templates/issues",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/templates/issues/Bug",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/Templates/%69ssues/Bug.json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
       "path": "/api/v4/projects/g%2Fp/repository/compare",
       "target": "unknown"
     },
