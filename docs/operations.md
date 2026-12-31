@@ -16,7 +16,8 @@ run `glov host install` again to switch to it.
 
 A new `glovd` that does not run within 30 s gives way to the previous one; the reason is in the message and in
 `glovd.log`. One that runs but does not answer yet, as while it attaches to running Windows VMs, is waited for up to 10
-minutes and then left in place. An install you interrupt is made good by the next one. `glov host install` exits with
+minutes and then left in place. An install you interrupt is made good by the next one;
+only one runs at a time. `glov host install` exits with
 
 | Code | Meaning | What to do |
 | --- | --- | --- |

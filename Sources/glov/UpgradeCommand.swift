@@ -133,8 +133,11 @@ struct UpgradeCommand: AsyncParsableCommand {
 
         if !noInstall {
             // Before the download; the new release's install then runs with --yes.
-            if let impact = try? await DaemonReload.cli(GlovHome.resolve()).impact() {
-                try confirm(impact, verb: "upgrading", yes: yes, ask: json ? nil : terminalAsk())
+            let home = GlovHome.resolve()
+            switch await DaemonReload.cli(home).running() {
+            case .none: break
+            case .answers(let impact): try confirm(impact, verb: "upgrading", yes: yes, ask: json ? nil : terminalAsk())
+            case .silent: throw SelfUpgradeError(DaemonReload.silentRefusal(log: home.logPath))
             }
         }
 
@@ -170,12 +173,12 @@ struct UpgradeCommand: AsyncParsableCommand {
         if noRestart { args.append("--no-restart") }
         if noGuestUpdate { args.append("--no-guest-update") }
         var output = ""
-        let verdict = try await DaemonInstall.Verdict.ofInstall(in: .resolve(), answers: { await DaemonReload.cli(.resolve()).answers() }) {
+        let (verdict, replaced) = try await DaemonInstall.Verdict.ofInstall(in: .resolve(), answers: { await DaemonReload.cli(.resolve()).answers() }) {
             let (status, printed) = try await runInstaller(executable: bundle + "/glov", arguments: args, quiet: json)
             output = printed
             return status
         }
-        return .init(verdict: verdict, output: output)
+        return .init(verdict: verdict, output: output, replaced: replaced)
     }
 
     private func printCheckSummary(_ result: SelfUpgrade.CheckResult, layout: SelfUpgrade.InstallLayout, pinned: Bool) {

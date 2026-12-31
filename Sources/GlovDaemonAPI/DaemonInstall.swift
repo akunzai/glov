@@ -27,7 +27,10 @@ public struct DaemonInstall: Sendable {
 
         /// The verdict of a `glov host install` into `home` that `run` starts and that returns its exit code. Releases before
         /// `vmsNotBack` exit 1 for it too; there a replaced glovd that answers tells the two apart.
-        public static func ofInstall(in home: GlovHome, answers: () async -> Bool, _ run: () async throws -> Int32) async rethrows -> Verdict {
+        /// `replaced`: whether there is a new glovd, which after `failed` does not answer.
+        public static func ofInstall(
+            in home: GlovHome, answers: () async -> Bool, _ run: () async throws -> Int32
+        ) async rethrows -> (verdict: Verdict, replaced: Bool) {
             func installed() -> [Int] {
                 var st = stat()
                 guard stat(LaunchAgent.installedExecutable(home: home), &st) == 0 else { return [] }
@@ -35,8 +38,9 @@ public struct DaemonInstall: Sendable {
             }
             let before = installed()
             let code = try await run()
-            if code == failed.rawValue, installed() != before, await answers() { return .vmsNotBack }
-            return Verdict(rawValue: code) ?? .failed
+            let replaced = installed() != before
+            if code == failed.rawValue, replaced, await answers() { return (.vmsNotBack, replaced) }
+            return (Verdict(rawValue: code) ?? .failed, replaced)
         }
     }
 
@@ -79,8 +83,15 @@ public struct DaemonInstall: Sendable {
 
     /// `ask` puts a question to the user; nil without a terminal, where an install that interrupts anything needs `yes`.
     public func run(_ options: Options = Options(), ask: ((String) -> String?)?) async -> Result {
-        // No daemon answering (a first install): nothing to interrupt or restart.
-        let impact = try? await reload.impact()
+        let lock: InstallLock
+        do { lock = try InstallLock(home: home) } catch { return .failed("\(error)") }
+        defer { lock.release() }
+        let impact: DaemonReload.Impact?
+        switch await reload.running(within: answerTimeout) {
+        case .none: impact = nil  // a first install: nothing to interrupt or restart
+        case .answers(let running): impact = running
+        case .silent: return .failed(DaemonReload.silentRefusal(log: home.logPath))
+        }
         switch DaemonReload.decide(impact, verb: "installing", yes: options.yes, isTerminal: ask != nil, ask: ask ?? { _ in nil }) {
         case .proceed: break
         case .declined: return .declined
@@ -125,6 +136,14 @@ public struct DaemonInstall: Sendable {
         if !options.noRestart { outcomes += await reload.restart(impact) }
         if !options.noGuestUpdate { outcomes += await reload.updateGuestServices() }
         return .installed(outcomes)
+    }
+
+    /// Forgets the files a killed or silent install kept, once `host uninstall` had an answer from the glovd that replaced
+    /// them: with it gone, the next install could not tell that it worked. Not covered: a glovd that worked but crashed
+    /// or was ended by hand before any install or uninstall asked it; a failed install then still goes back to the older one.
+    public static func forgetPrevious(home: GlovHome) {
+        let kept = home.path + "/bin/.previous"
+        if FileManager.default.fileExists(atPath: kept + "/replaced") { PreviousFiles.remove(kept) }
     }
 
     /// Puts the previous glovd back and in charge of the VMs it ran, after the new one failed; returns what came of it.
@@ -227,6 +246,24 @@ public struct DaemonInstall: Sendable {
     }
 }
 
+/// Held for the whole of an install or uninstall: two at once would each take the other's files for the previous ones.
+public struct InstallLock: Sendable {
+    private let fd: Int32
+
+    public init(home: GlovHome) throws {
+        try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // The file stays: removing it would let two processes lock two files. O_CLOEXEC, so no child keeps the lock.
+        fd = open(home.path + "/install.lock", O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw ProvisionError(errno == EWOULDBLOCK
+                ? "another glov host install or uninstall is running: nothing changed; try again when it is done"
+                : "cannot lock \(home.path)/install.lock: \(String(cString: strerror(errno)))")
+        }
+    }
+
+    public func release() { close(fd) }
+}
+
 /// What an install replaces, kept in `bin/.previous` until a new glovd answers. A directory of that name is complete: it is
 /// filled, and removed, under another name. An install that finds one was killed before it knew whether its glovd works.
 private struct PreviousFiles: Sendable {
@@ -270,6 +307,8 @@ private struct PreviousFiles: Sendable {
     /// Puts everything back as it was, which removes what was not there. `kept` stays whole until all of it is done.
     func restore() throws {
         let fm = FileManager.default
+        // Without it nothing tells what was not there before from what is lost.
+        guard fm.fileExists(atPath: kept) else { throw ProvisionError("\(kept) is gone; the installed files stay as they are") }
         try? fm.removeItem(atPath: replaced)
         for name in Self.names {
             betweenSteps()
@@ -299,7 +338,7 @@ private struct PreviousFiles: Sendable {
 
     func discard() { Self.remove(kept) }
 
-    private static func remove(_ kept: String) {
+    static func remove(_ kept: String) {
         let partial = kept + ".partial"
         try? FileManager.default.removeItem(atPath: partial)
         try? rename(kept, partial)

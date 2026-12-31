@@ -69,11 +69,20 @@ struct DaemonCommand: AsyncParsableCommand {
         @Flag(name: .shortAndLong, help: "Do not ask before interrupting running VMs and work.") var yes = false
         func run() async throws {
             try await report {
-                let reload = DaemonReload.cli(GlovHome.resolve())
+                let home = GlovHome.resolve()
+                // Without a home there is no install to keep away from, and none is made for the lock.
+                let lock = FileManager.default.fileExists(atPath: home.path) ? try InstallLock(home: home) : nil
+                defer { lock?.release() }
+                let reload = DaemonReload.cli(home)
                 var outcomes: [DaemonReload.Outcome] = []
-                if let impact = try? await reload.impact() {
+                switch await reload.running() {
+                case .none: break
+                case .answers(let impact):
                     try confirm(impact, verb: "uninstalling", yes: yes)
+                    DaemonInstall.forgetPrevious(home: home)
                     outcomes = await reload.stop(impact.linuxVMs)
+                case .silent:
+                    try confirm(.init(work: ["whatever glovd does: it runs but does not answer"]), verb: "uninstalling", yes: yes)
                 }
                 _ = try await launchctl(["bootout", "gui/\(getuid())/\(LaunchAgent.label)"])
                 try? FileManager.default.removeItem(atPath: LaunchAgent.plistPath)

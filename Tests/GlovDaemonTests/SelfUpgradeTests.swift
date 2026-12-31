@@ -327,6 +327,14 @@ private struct UpgradeFixture {
         #expect(f.linked == "new" && f.beside == ["glov"], "\(f.beside)")
     }
 
+    @Test func aNewGlovdThatDoesNotAnswerIsNotCalledAMissedUpgrade() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let message = await failure { _ = try await f.upgrade { _ in .init(verdict: .failed, output: "silent", replaced: true) } }
+        #expect(message.contains("glovd was replaced") && message.contains("--no-install") && !message.contains("not upgraded"), "\(message)")
+        #expect(f.linked == "old" && f.beside == ["glov"])
+    }
+
     /// A release before exit code 3 exits 1 both when it installed nothing and when a VM did not come back.
     @Test(arguments: [(0, false, true, 0), (3, true, true, 3), (1, false, true, 1), (1, true, true, 3), (1, true, false, 1), (15, true, true, 1)]
         as [(Int32, Bool, Bool, Int32)])
@@ -340,6 +348,6 @@ private struct UpgradeFixture {
             if replaced { try Data("new".utf8).write(to: glovd, options: .atomic) }
             return code
         }
-        #expect(got.rawValue == verdict)
+        #expect(got.verdict.rawValue == verdict && got.replaced == replaced)
     }
 }

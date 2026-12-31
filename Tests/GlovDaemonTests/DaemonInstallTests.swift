@@ -359,6 +359,72 @@ final class FakeMac: @unchecked Sendable {
         #expect(await again.install("worse").verdict == .failed)
         #expect(again.files == "new new new" && again.running == "new")
     }
+
+    @Test func aSecondInstallAtOnceIsRefusedAndHarmsNothing() async throws {
+        let mac = try FakeMac()
+        defer { mac.cleanup() }
+        try mac.runs("old", vms: [("lin", "vz")])
+        mac.slow = ["new": 300]
+        async let first = mac.install("new")
+        await eventually { mac.running == "new" }
+        let second = await mac.install("other")
+        #expect(failure(second).contains("another glov host install"))
+        #expect(await first.verdict == .ready)
+        #expect(mac.files == "new new new" && mac.plist?.contains("bin/glovd") == true)
+    }
+
+    /// As when an install of a release without the lock ran beside this one.
+    @Test func withoutThePreviousFilesNothingIsRemoved() async throws {
+        let mac = try FakeMac()
+        defer { mac.cleanup() }
+        try mac.runs("old")
+        mac.broken = ["new"]
+        mac.betweenSteps = {
+            if mac.running == "new" { try? FileManager.default.removeItem(atPath: mac.home.path + "/bin/.previous") }
+        }
+        #expect(failure(await mac.install("new")).contains("could not be put back"))
+        #expect(mac.files == "new new new" && mac.plist != nil)
+    }
+
+    @Test func aProcessStartedDuringAnInstallDoesNotKeepTheLock() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let lock = try InstallLock(home: home)
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { child.terminate() }
+        #expect(throws: ProvisionError.self) { try InstallLock(home: home) }
+        lock.release()
+        try InstallLock(home: home).release()
+    }
+
+    @Test func aSilentGlovdIsNotTakenForNone() async throws {
+        let mac = try FakeMac()
+        defer { mac.cleanup() }
+        try mac.runs("old", vms: [("lin", "vz")])
+        mac.slow = ["old": 5_000]
+        let start = ContinuousClock.now
+        let message = failure(await mac.install("new", .init(yes: true), answer: nil))
+        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(message.contains(mac.home.logPath) && message.contains("glov host uninstall"), "\(message)")
+        #expect(mac.log.contains("does not answer yet"))
+        #expect(mac.running == "old" && mac.files == "old old old" && !mac.calls.contains("bootout"))
+    }
+
+    /// v2 was silent, worked later and was uninstalled; v3 fails.
+    @Test func anUninstalledGlovdThatWorkedDoesNotBringBackTheOneBefore() async throws {
+        let mac = try FakeMac()
+        defer { mac.cleanup() }
+        try mac.runs("v1")
+        mac.slow = ["v2": 60_000]
+        #expect(await mac.install("v2").verdict == .failed)
+        DaemonInstall.forgetPrevious(home: mac.home)
+        mac.broken = ["v2", "v3"]
+        #expect(await mac.install("v3").verdict == .failed)
+        #expect(mac.files == "v2 v2 v2")
+    }
 }
 
 @Suite struct ConfirmTests {

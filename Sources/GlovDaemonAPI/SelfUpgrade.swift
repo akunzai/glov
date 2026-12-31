@@ -341,7 +341,11 @@ public enum SelfUpgrade {
     public struct GlovdInstall: Equatable, Sendable {
         public var verdict: DaemonInstall.Verdict
         public var output: String
-        public init(verdict: DaemonInstall.Verdict, output: String) { self.verdict = verdict; self.output = output }
+        /// Whether the new glovd is in place, which after `failed` does not answer.
+        public var replaced: Bool
+        public init(verdict: DaemonInstall.Verdict, output: String, replaced: Bool = false) {
+            self.verdict = verdict; self.output = output; self.replaced = replaced
+        }
     }
 
     /// Installs glovd from the unpacked release in `bundle`.
@@ -368,6 +372,10 @@ public enum SelfUpgrade {
         }
         let output = install.map { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let detail = output.isEmpty ? "" : ": \(output)"
+        if let install, install.verdict == .failed, install.replaced {
+            throw SelfUpgradeError(
+                "glovd was replaced but does not answer yet, and glov is still the old one. Once 'glov vm list' answers, run '\(retry)' to finish\(detail)")
+        }
         if install?.verdict == .failed { throw SelfUpgradeError("glov was not upgraded: the new release's 'glov host install' failed\(detail)") }
         do { try await Blocking.run { try swap(bundle, into: installDir) } } catch {
             guard install != nil else { throw error }
