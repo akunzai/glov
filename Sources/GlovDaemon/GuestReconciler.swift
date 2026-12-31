@@ -363,7 +363,8 @@ public actor GuestReconciler {
                 guard let edited = HarnessMode.apply(edits.filter { $0.path == path }, to: text, path: path) else {
                     throw RPCError(code: RPCError.failed, message: "~/\(path) is not valid JSON; fix or remove it, then glov secret login again")
                 }
-                if edited != text { try await writeGuestText(full, edited, as: "user") }
+                // By root as that user: a session opens seconds before the console sign-in that "user" needs.
+                if edited != text { try await writeGuestText(full, edited, as: CloudInitSeed.user) }
             }
             try Task.checkCancellation()
             try await writeGuestText(HarnessMode.markerPath, HarnessMode.marker(subscribed), as: "system")
