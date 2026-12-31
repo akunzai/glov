@@ -25,6 +25,9 @@ const (
 // up on a crash loop, since the host depends on the Guest Service coming back.
 // A Guest Service that hangs past TimeoutStopSec gets SIGABRT, whose goroutine
 // dump lands in the journal: the only trace of where it hung.
+// OOMPolicy=continue: the commands it runs share its control group, and by
+// default systemd stops the whole service when the kernel kills one of them.
+// https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#OOMPolicy=
 func unit(bin string) string {
 	return `[Unit]
 Description=glov Guest Service
@@ -39,6 +42,7 @@ Restart=always
 RestartSec=2
 TimeoutStopSec=10
 TimeoutStopFailureMode=abort
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -16,10 +17,19 @@ import (
 // chunkSize is the largest raw payload of one exec.output notification.
 const chunkSize = 65536
 
-// defaultPostExitDrain bounds how long run waits for stdio EOF after the
-// direct child exits, so buffered output lands while lingering background
-// descendants do not block exec.exit.
+// defaultPostExitDrain is how long run waits for more output, or its end,
+// after the direct child exits, so buffered output lands while lingering
+// background descendants do not block exec.exit. Time spent sending to the
+// host does not count: a slow one would cost the end of the output.
 const defaultPostExitDrain = 150 * time.Millisecond
+
+const (
+	// drainTicks is how many looks at the pumps make up the drain.
+	drainTicks = 15
+	// maxDrain bounds what is still sent after the exit, more than two pipes
+	// hold, for a descendant that writes without a pause.
+	maxDrain = 2 << 20
+)
 
 // A leased command ends once leaseTicks intervals of defaultLeaseInterval in a
 // row passed without a word from its host session. Ticks are counted, not time,
@@ -231,9 +241,10 @@ func (m *Manager) run(pr *proc) {
 	pid := pr.Pid()
 	var notifyMu sync.Mutex
 	var exited bool
+	var flow flow
 	var wg sync.WaitGroup
-	wg.Go(func() { m.pump(pid, "stdout", pr.Stdout(), &notifyMu, &exited) })
-	wg.Go(func() { m.pump(pid, "stderr", pr.Stderr(), &notifyMu, &exited) })
+	wg.Go(func() { m.pump(pid, "stdout", pr.Stdout(), &notifyMu, &exited, &flow) })
+	wg.Go(func() { m.pump(pid, "stderr", pr.Stderr(), &notifyMu, &exited, &flow) })
 	pipesDone := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -241,12 +252,7 @@ func (m *Manager) run(pr *proc) {
 	}()
 
 	code := pr.Wait()
-	timer := time.NewTimer(cmp.Or(m.postExitDrain, defaultPostExitDrain))
-	select {
-	case <-pipesDone:
-		timer.Stop()
-	case <-timer.C:
-	}
+	flow.drain(pipesDone, cmp.Or(m.postExitDrain, defaultPostExitDrain))
 
 	notifyMu.Lock()
 	exited = true
@@ -260,18 +266,44 @@ func (m *Manager) run(pr *proc) {
 	pr.Close()
 }
 
-func (m *Manager) pump(pid int, stream string, r io.ReadCloser, mu *sync.Mutex, exited *bool) {
+// flow is what a process's two pumps are doing.
+type flow struct {
+	sending atomic.Int32 // pumps with output not yet sent
+	sent    atomic.Int64 // bytes read so far
+}
+
+// drain returns once done closes, the pumps have waited for output for quiet
+// in all, or a descendant has written more than the pipes could have held.
+func (f *flow) drain(done <-chan struct{}, quiet time.Duration) {
+	t := time.NewTicker(quiet / drainTicks)
+	defer t.Stop()
+	for before, waited := f.sent.Load(), 0; waited < drainTicks && f.sent.Load()-before <= maxDrain; {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		if f.sending.Load() == 0 {
+			waited++
+		}
+	}
+}
+
+func (m *Manager) pump(pid int, stream string, r io.ReadCloser, mu *sync.Mutex, exited *bool, flow *flow) {
 	defer r.Close()
 	buf := make([]byte, chunkSize)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
+			flow.sending.Add(1)
+			flow.sent.Add(int64(n))
 			mu.Lock()
 			done := *exited
 			if !done {
 				m.notify("exec.output", outputParams{pid, stream, buf[:n]})
 			}
 			mu.Unlock()
+			flow.sending.Add(-1)
 			if done {
 				_, _ = io.Copy(io.Discard, r)
 				return

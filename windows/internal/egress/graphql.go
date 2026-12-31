@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"maps"
 	"slices"
@@ -33,6 +34,82 @@ type GraphQLRequest struct {
 	fragments  map[string][]gqlSelection
 	// NodeIDs are the node IDs the request names, sorted.
 	NodeIDs []string
+	// Body is the request to send on: only the parts that were checked.
+	Body []byte
+}
+
+// jsonFits reports whether body nests no deeper than maxJSONDepth, and is
+// not UTF-16 or UTF-32, which some readers of JSON take as well.
+func jsonFits(body []byte) bool {
+	depth, quoted := 0, false
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case c == 0:
+			return false
+		case quoted && c == '\\':
+			i++
+			if i < len(body) && body[i] == 0 {
+				return false
+			}
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '{' || c == '[':
+			if depth++; depth > maxJSONDepth {
+				return false
+			}
+		case c == '}' || c == ']':
+			depth--
+		}
+	}
+	return true
+}
+
+// gqlSpend takes what reading v costs from left, and stops below zero.
+func gqlSpend(v gqlValue, variables map[string]any, left *int) {
+	*left--
+	switch v := v.(type) {
+	case string:
+		*left -= len(v) / 16
+	case gqlVariable:
+		gqlSpendJSON(variables[string(v)], left)
+	case []gqlValue:
+		for _, item := range v {
+			if *left < 0 {
+				return
+			}
+			gqlSpend(item, variables, left)
+		}
+	case map[string]gqlValue:
+		for k, item := range v {
+			if *left -= len(k) / 16; *left < 0 {
+				return
+			}
+			gqlSpend(item, variables, left)
+		}
+	}
+}
+
+func gqlSpendJSON(v any, left *int) {
+	*left--
+	switch v := v.(type) {
+	case string:
+		*left -= len(v) / 16
+	case []any:
+		for _, item := range v {
+			if *left < 0 {
+				return
+			}
+			gqlSpendJSON(item, left)
+		}
+	case map[string]any:
+		for k, item := range v {
+			if *left -= len(k) / 16; *left < 0 {
+				return
+			}
+			gqlSpendJSON(item, left)
+		}
+	}
 }
 
 func gqlSet(names ...string) map[string]bool {
@@ -54,43 +131,103 @@ var (
 		"repositories", "repository", "search", "network", "dependencyGraphManifests",
 		// issues and pull requests that may sit in other repositories
 		"subIssues", "trackedIssues", "trackedInIssues", "blockedBy", "blocking", "closingIssuesReferences",
-		"closedByPullRequestsReferences", "subject", "fromRepository", "commitRepository", "referencedSubjects")
+		"closedByPullRequestsReferences", "subject", "fromRepository", "commitRepository", "referencedSubjects",
+		"subIssue", "relatesTo", "duplicateOf", "blockedIssue", "blockingIssue",
+		// what a user or an organization holds, should a field to one be
+		// missing below
+		"repositoriesContributedTo", "starredRepositories", "topRepositories", "watching", "gist", "gists",
+		"repositoryDiscussions", "pinnedItems", "pinnableItems")
 	// gqlToPeople are fields inside a repository that lead to a person or a
 	// project, read by the person rules.
 	gqlToPeople = gqlSet("owner", "author", "editor", "actor", "user", "assignees", "participants", "mentionableUsers",
 		"assignableUsers", "collaborators", "stargazers", "watchers", "requestedReviewer", "mergedBy",
 		"enqueuedBy", "organization", "viewer", "committer", "reactors", "suggestedReviewers", "latestReviews",
 		"reviewRequests", "headRepositoryOwner", "lastEditedBy",
+		"answerChosenBy", "assignedActors", "assignee", "blockedUser", "bypassedUsers", "claimant", "creator",
+		"deletedBy", "deletedCommentAuthor", "disabler", "dismisser", "enabledBy", "enabler", "enqueuer",
+		"enterprise", "enterpriseOwners", "invitee", "inviter", "inviterActor", "maintainer", "members", "mentions",
+		"onBehalfOf", "parentTeam", "pinnedBy", "pusher", "relevantOrganizations", "relevantTeams", "resolvedBy",
+		"reviewer", "reviewers", "signer", "suggestedActors", "team", "teams", "uploadedBy", "users",
 		// a project holds items of any repository: only its own fields are read
-		"project", "projectV2", "projectsV2", "projects")
-	gqlProjects = gqlSet("project", "projectV2", "projectsV2", "projects")
+		"project", "projectV2", "projectsV2", "projects", "recentProjects",
+		// a project item's values: linked pull requests may sit in other
+		// repositories
+		"fieldValues", "fieldValueByName")
+	gqlProjects = gqlSet("project", "projectV2", "projectsV2", "projects", "recentProjects")
+	// gqlTimelines hold events, whose commit may be another repository's.
+	gqlTimelines = gqlSet("timelineItems", "timeline")
 	// gqlPlumbing is connection plumbing a person's leaf fields may sit
 	// under.
 	gqlPlumbing = gqlSet("nodes", "edges", "node", "pageInfo")
 	// gqlPeers are fields inside a repository that lead to another one gh
 	// reads the identity of: a fork's upstream, a pull request's head and
-	// base. (Issue.parent, a sub-issue's parent, is read the same way: its
-	// ID and URL only.)
-	gqlPeers = gqlSet("parent", "source", "templateRepository", "headRepository", "baseRepository")
+	// base, an issue's linked branches. (Issue.parent, a sub-issue's parent,
+	// is read the same way: its ID and URL only.)
+	gqlPeers = gqlSet("parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches")
 	// gqlPeerFields are fields of another repository's identity that may be
 	// opened under gqlPeers.
-	gqlPeerFields = gqlSet("owner", "defaultBranchRef", "parent", "source")
-	// gqlPeerContent are leaves of an issue or pull request (Issue.parent is
-	// read here too) that hold its content.
-	gqlPeerContent = gqlSet("title", "body", "bodyText", "bodyHTML", "text")
+	gqlPeerFields = gqlSet("owner", "defaultBranchRef", "ref", "parent", "source")
+	// gqlPeerContent are leaves of an issue, pull request (Issue.parent is
+	// read here too) or commit that hold its content.
+	gqlPeerContent = gqlSet("title", "body", "bodyText", "bodyHTML", "text",
+		"message", "messageBody", "messageBodyHTML", "messageHeadline", "messageHeadlineHTML")
+	// gqlStoredURLs are mutation arguments ending in Url that GitHub only
+	// stores; any other must name an allowed repository.
+	gqlStoredURLs = gqlSet("detailsUrl", "environmentUrl", "homepageUrl", "imageUrl", "logUrl", "websiteUrl")
 )
+
+const (
+	// gqlMaxDepth is the most levels a query's selections and values may
+	// nest, fragments opened.
+	gqlMaxDepth = 64
+	// gqlMaxSelections is the most selections a query may hold, fragments
+	// opened: a few that each spread the next one twice would otherwise
+	// double the work with every level.
+	gqlMaxSelections = 20_000
+	// maxJSONDepth is the most levels a request's JSON may nest.
+	maxJSONDepth = 128
+	// gqlMaxWork bounds the values the top-level fields' arguments hold,
+	// variables put in: a large one that every field names would be read
+	// again for each.
+	gqlMaxWork = 200_000
+	// gqlMaxName is the longest name a query may hold: each is compared and
+	// hashed wherever a fragment brings it in.
+	gqlMaxName = 256
+)
+
+const gqlTooLarge = "a GraphQL query nested too deep or too large"
 
 // ParseGraphQL reads a GraphQL request body, or is why it is refused.
 func ParseGraphQL(body []byte) (GraphQLRequest, string) {
 	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
+	var raw map[string]jsontext.Value
+	if !jsonFits(body) || json.Unmarshal(body, &doc) != nil || json.Unmarshal(body, &raw) != nil {
 		return GraphQLRequest{}, "a GraphQL request that is not one JSON object with a query"
 	}
 	query, ok := doc["query"].(string)
 	if !ok {
 		return GraphQLRequest{}, "a GraphQL request that is not one JSON object with a query"
 	}
-	variables, _ := doc["variables"].(map[string]any)
+	// Some servers also read variables written as a string of JSON, which
+	// the checks below would not see.
+	variables, ok := doc["variables"].(map[string]any)
+	if !ok && doc["variables"] != nil {
+		return GraphQLRequest{}, "a GraphQL request with malformed variables"
+	}
+	for name := range variables {
+		if strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			return GraphQLRequest{}, "a GraphQL request with malformed variables"
+		}
+	}
+	operation, ok := doc["operationName"].(string)
+	if !ok && doc["operationName"] != nil {
+		return GraphQLRequest{}, "a GraphQL request with malformed operationName"
+	}
+	// Readers disagree on where a block string ends when more quotes
+	// follow it, so one could hide the rest of the query.
+	if strings.Contains(query, `"""`) {
+		return GraphQLRequest{}, `a GraphQL query with a block string ("""): pass the text in a variable`
+	}
 	tokens, ok := gqlScan(query)
 	var d gqlDocument
 	if ok {
@@ -101,11 +238,18 @@ func ParseGraphQL(body []byte) (GraphQLRequest, string) {
 		return GraphQLRequest{}, "a GraphQL query that does not parse"
 	}
 	operations := d.operations
-	if name, _ := doc["operationName"].(string); name != "" {
-		operations = slices.DeleteFunc(operations, func(o gqlOperation) bool { return o.name != name })
+	if operation != "" {
+		operations = slices.DeleteFunc(operations, func(o gqlOperation) bool { return o.name != operation })
 		if len(operations) == 0 {
-			return GraphQLRequest{}, "no GraphQL operation named " + name
+			return GraphQLRequest{}, "no GraphQL operation named " + operation
 		}
+	}
+	// The server runs one, and refuses a request that leaves open which.
+	if len(operations) > 1 {
+		return GraphQLRequest{}, "a GraphQL request with several operations and no operationName"
+	}
+	if !gqlFits(operations, d.fragments) {
+		return GraphQLRequest{}, gqlTooLarge
 	}
 	// A variable the JSON leaves out takes its definition's default, as the
 	// server does, else null: an absent argument names no repository, which
@@ -123,8 +267,14 @@ func ParseGraphQL(body []byte) (GraphQLRequest, string) {
 		operations[i].variables = values
 	}
 	ids := map[string]bool{}
+	left := gqlMaxWork
 	for _, op := range operations {
 		for _, f := range gqlFields(op.selections, d.fragments, nil) {
+			for _, v := range f.arguments {
+				if gqlSpend(v, op.variables, &left); left < 0 {
+					return GraphQLRequest{}, gqlTooLarge
+				}
+			}
 			args := gqlArgs(f, op.variables)
 			if op.kind == gqlMutation {
 				for k, v := range args {
@@ -137,7 +287,22 @@ func ParseGraphQL(body []byte) (GraphQLRequest, string) {
 			}
 		}
 	}
-	return GraphQLRequest{operations: operations, fragments: d.fragments, NodeIDs: slices.Sorted(maps.Keys(ids))}, ""
+	for id := range ids {
+		if strings.ContainsFunc(id, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			return GraphQLRequest{}, "a GraphQL request with a malformed node ID"
+		}
+	}
+	sent := map[string]jsontext.Value{}
+	for _, key := range []string{"query", "variables", "operationName"} {
+		if v, ok := raw[key]; ok {
+			sent[key] = v
+		}
+	}
+	checked, err := json.Marshal(sent, json.Deterministic(true))
+	if err != nil {
+		return GraphQLRequest{}, "a GraphQL request that is not one JSON object with a query"
+	}
+	return GraphQLRequest{operations: operations, fragments: d.fragments, NodeIDs: slices.Sorted(maps.Keys(ids)), Body: checked}, ""
 }
 
 func gqlIDArg(field string) string {
@@ -188,6 +353,9 @@ func GraphQLRefusal(r GraphQLRequest, host string, nodes map[string]string, allo
 					}
 					named = true
 				}
+				if key := gqlForeignURL("", args, host, allowed); key != "" {
+					return "GraphQL argument " + key + " names no allowed repository"
+				}
 				if !named {
 					return "GraphQL mutation " + f.name + " names no allowed repository"
 				}
@@ -226,7 +394,7 @@ func GraphQLRefusal(r GraphQLRequest, host string, nodes map[string]string, allo
 						}
 						people = people || repo == ""
 					}
-					scope := scopeRepo
+					scope := scopeEvent
 					if people {
 						scope = scopePerson
 					}
@@ -252,18 +420,33 @@ const (
 	// login }, defaultBranchRef { name }), so gh can tell a fork from its
 	// upstream.
 	scopePeer
+	// scopeEvent is a repository's too, where a commit may be another
+	// repository's (ReferencedEvent) and is read as a peer.
+	scopeEvent
 )
 
 // gqlWalk is the first refusal under selections read in scope.
 func gqlWalk(selections []gqlSelection, scope gqlScope, fragments map[string][]gqlSelection, depth int) string {
-	if depth >= 64 {
+	if depth > gqlMaxDepth {
 		return "a GraphQL query nested too deep"
 	}
 	for _, f := range gqlFields(selections, fragments, nil) {
+		// It filters what a person or an organization has by a repository,
+		// which nothing has checked.
+		if _, ok := f.arguments["repositoryId"]; ok {
+			return "GraphQL argument repositoryId of " + f.name + " names a repository the proxy does not check there"
+		}
 		next := scope
 		switch scope {
-		case scopeRepo:
+		case scopeRepo, scopeEvent:
+			if scope == scopeEvent && !gqlPlumbing[f.name] {
+				next = scopeRepo
+			}
 			switch {
+			case gqlTimelines[f.name]:
+				next = scopeEvent
+			case scope == scopeEvent && f.name == "commit":
+				next = scopePeer
 			case gqlPeers[f.name]:
 				next = scopePeer
 			case gqlElsewhere[f.name]:
@@ -290,6 +473,93 @@ func gqlWalk(selections []gqlSelection, scope gqlScope, fragments map[string][]g
 		}
 	}
 	return ""
+}
+
+// gqlFits reports whether operations, with their fragments opened, stay
+// within the limits. Each fragment is measured once.
+func gqlFits(operations []gqlOperation, fragments map[string][]gqlSelection) bool {
+	type size struct{ count, depth int }
+	measured := map[string]size{}
+	var measure func(selections []gqlSelection, level int) (size, bool)
+	measure = func(selections []gqlSelection, level int) (size, bool) {
+		var total size
+		if level > gqlMaxDepth {
+			return total, false
+		}
+		for _, s := range selections {
+			var inner size
+			ok := true
+			switch {
+			case s.field != nil:
+				inner, ok = measure(s.field.selections, level+1)
+			case s.spread != "":
+				var known bool
+				if inner, known = measured[s.spread]; !known {
+					// A fragment that spreads itself runs into the depth
+					// limit; the server refuses it too.
+					if inner, ok = measure(fragments[s.spread], level+1); ok {
+						measured[s.spread] = inner
+					}
+				}
+			default:
+				inner, ok = measure(s.inline, level+1)
+			}
+			total.count += 1 + inner.count
+			total.depth = max(total.depth, 1+inner.depth)
+			if !ok || total.count > gqlMaxSelections || level+total.depth > gqlMaxDepth {
+				return total, false
+			}
+		}
+		return total, true
+	}
+	count := 0
+	for _, op := range operations {
+		s, ok := measure(op.selections, 0)
+		if count += s.count; !ok || count > gqlMaxSelections {
+			return false
+		}
+	}
+	return true
+}
+
+// gqlForeignURL is the first *Url argument, at any depth below key, that
+// GitHub may look up (subIssueUrl) and is not in an allowed repository, or "".
+func gqlForeignURL(key string, v any, host string, allowed func(repo string) bool) string {
+	inside := func(u string) bool {
+		path, ok := strings.CutPrefix(u, "https://"+host)
+		if !ok || !strings.HasPrefix(path, "/") || strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r >= 0x7f }) || strings.ContainsAny(path, `%\`) {
+			return false
+		}
+		if i := strings.IndexAny(path, "?#"); i >= 0 {
+			path = path[:i]
+		}
+		s, ok := segments(path)
+		return ok && len(s) >= 2 && allowed(strings.ToLower(s[0]+"/"+s[1]))
+	}
+	bad := ""
+	gqlLeaves(key, v, func(k, u string) {
+		if bad == "" && strings.HasSuffix(strings.ToLower(k), "url") && !gqlStoredURLs[k] && !inside(u) {
+			bad = k
+		}
+	})
+	return bad
+}
+
+// gqlLeaves calls visit for each string in v, once, with the key it is
+// under: its own object's, through lists.
+func gqlLeaves(key string, v any, visit func(key, s string)) {
+	switch v := v.(type) {
+	case string:
+		visit(key, v)
+	case []any:
+		for _, inner := range v {
+			gqlLeaves(key, inner, visit)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			gqlLeaves(k, v[k], visit)
+		}
+	}
 }
 
 // gqlFields is the fields of selections, inline fragments and fragment
@@ -371,48 +641,22 @@ func gqlStrings(v any) []string {
 }
 
 func gqlCollectIDs(key string, v any, ids map[string]bool) {
-	if gqlIsID(key) {
-		for _, s := range gqlStrings(v) {
+	gqlLeaves(key, v, func(k, s string) {
+		if gqlIsID(k) {
 			ids[s] = true
 		}
-	}
-	switch v := v.(type) {
-	case map[string]any:
-		for k, inner := range v {
-			gqlCollectIDs(k, inner, ids)
-		}
-	case []any:
-		for _, inner := range v {
-			gqlCollectIDs(key, inner, ids)
-		}
-	}
+	})
 }
 
 // gqlNameWithOwner is the owner/name strings a mutation passes as
 // *NameWithOwner or *nameWithOwner, at any depth, lower case.
 func gqlNameWithOwner(args map[string]any) []string {
 	var out []string
-	var visit func(key string, v any)
-	visit = func(key string, v any) {
-		if strings.HasSuffix(strings.ToLower(key), "namewithowner") {
-			for _, s := range gqlStrings(v) {
-				out = append(out, strings.ToLower(s))
-			}
+	gqlLeaves("", args, func(k, s string) {
+		if strings.HasSuffix(strings.ToLower(k), "namewithowner") {
+			out = append(out, strings.ToLower(s))
 		}
-		switch v := v.(type) {
-		case map[string]any:
-			for _, k := range slices.Sorted(maps.Keys(v)) {
-				visit(k, v[k])
-			}
-		case []any:
-			for _, inner := range v {
-				visit(key, inner)
-			}
-		}
-	}
-	for _, k := range slices.Sorted(maps.Keys(args)) {
-		visit(k, args[k])
-	}
+	})
 	return out
 }
 
@@ -474,13 +718,16 @@ type gqlToken struct {
 func (t gqlToken) isPunct(p string) bool { return t.kind == tokPunct && t.text == p }
 func (t gqlToken) isName(n string) bool  { return t.kind == tokName && t.text == n }
 
-// gqlScan is GraphQL's lexical tokens of text, without comments and commas;
-// false for a query that does not lex.
+// GraphQL's names and numbers are ASCII; any other letter does not lex.
+func gqlLetter(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' }
+func gqlDigit(r rune) bool  { return r >= '0' && r <= '9' }
+
+// gqlScan is GraphQL's lexical tokens of text, which has no block strings,
+// without comments and commas; false for a query that does not lex.
 func gqlScan(text string) ([]gqlToken, bool) {
 	var tokens []gqlToken
 	chars := []rune(text)
 	n := len(chars)
-	isQuote3 := func(j int) bool { return j+2 < n && chars[j] == '"' && chars[j+1] == '"' && chars[j+2] == '"' }
 	for i := 0; i < n; {
 		c := chars[i]
 		switch {
@@ -490,23 +737,6 @@ func gqlScan(text string) ([]gqlToken, bool) {
 			}
 		case unicode.IsSpace(c) || c == ',' || c == '\uFEFF':
 			i++
-		case c == '"' && isQuote3(i):
-			var s strings.Builder
-			j := i + 3
-			for j+2 < n && !isQuote3(j) {
-				if chars[j] == '\\' && j+3 < n && isQuote3(j+1) {
-					s.WriteString(`"""`)
-					j += 4
-					continue
-				}
-				s.WriteRune(chars[j])
-				j++
-			}
-			if j+2 >= n {
-				return nil, false
-			}
-			tokens = append(tokens, gqlToken{tokString, strings.TrimSpace(s.String())})
-			i = j + 3
 		case c == '"':
 			var s strings.Builder
 			j := i + 1
@@ -553,16 +783,19 @@ func gqlScan(text string) ([]gqlToken, bool) {
 			}
 			tokens = append(tokens, gqlToken{tokString, s.String()})
 			i = j + 1
-		case unicode.IsLetter(c) || c == '_':
+		case gqlLetter(c) || c == '_':
 			j := i
-			for j < n && (unicode.IsLetter(chars[j]) || unicode.IsNumber(chars[j]) || chars[j] == '_') {
+			for j < n && (gqlLetter(chars[j]) || gqlDigit(chars[j]) || chars[j] == '_') {
 				j++
+			}
+			if j-i > gqlMaxName {
+				return nil, false
 			}
 			tokens = append(tokens, gqlToken{tokName, string(chars[i:j])})
 			i = j
-		case unicode.IsNumber(c) || c == '-':
+		case gqlDigit(c) || c == '-':
 			j := i + 1
-			for j < n && (unicode.IsNumber(chars[j]) || strings.ContainsRune(".eE+-", chars[j])) {
+			for j < n && (gqlDigit(chars[j]) || strings.ContainsRune(".eE+-", chars[j])) {
 				j++
 			}
 			tokens = append(tokens, gqlToken{kind: tokNumber})
@@ -586,6 +819,8 @@ func gqlScan(text string) ([]gqlToken, bool) {
 type gqlParser struct {
 	tokens []gqlToken
 	i      int
+	// depth is how many selection sets, lists and objects are open.
+	depth int
 }
 
 func (p *gqlParser) peek() (gqlToken, bool) {
@@ -702,7 +937,7 @@ func (p *gqlParser) variableDefinitions() (map[string]gqlValue, bool) {
 		if p.peekPunct("=") {
 			p.i++
 			v, ok := p.value()
-			if !ok {
+			if _, twice := defaults[name]; !ok || twice {
 				return nil, false
 			}
 			defaults[name] = v
@@ -737,9 +972,11 @@ func (p *gqlParser) typeRef(depth int) bool {
 }
 
 func (p *gqlParser) selectionSet() ([]gqlSelection, bool) {
-	if !p.peekPunct("{") {
+	if !p.peekPunct("{") || p.depth >= gqlMaxDepth {
 		return nil, false
 	}
+	p.depth++
+	defer func() { p.depth-- }()
 	p.i++
 	out := []gqlSelection{}
 	for {
@@ -831,7 +1068,7 @@ func (p *gqlParser) keyed(end string) (map[string]gqlValue, bool) {
 		}
 		p.i += 2
 		v, ok := p.value()
-		if !ok {
+		if _, twice := out[t.text]; !ok || twice {
 			return nil, false
 		}
 		out[t.text] = v
@@ -845,9 +1082,11 @@ func (p *gqlParser) arguments() (map[string]gqlValue, bool) {
 
 func (p *gqlParser) value() (gqlValue, bool) {
 	t, ok := p.peek()
-	if !ok {
+	if !ok || p.depth >= gqlMaxDepth {
 		return nil, false
 	}
+	p.depth++
+	defer func() { p.depth-- }()
 	switch {
 	case t.kind == tokString:
 		p.i++

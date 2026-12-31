@@ -203,7 +203,8 @@ extension VMGuestService {
             for entry in try await client.fileList(guest) {
                 let name = entry.name
                 // The names come from the guest: one that is a path would write outside the destination.
-                guard !name.isEmpty, name != ".", name != "..", !name.contains(where: { "/\\:\0".contains($0) }) else {
+                // By bytes: a letter with an accent after the slash is another Character.
+                guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(where: { "/\\:\0".utf8.contains($0) }), !entry.other else {
                     summary.skipped.append(guest + ": " + String(reflecting: name))
                     continue
                 }

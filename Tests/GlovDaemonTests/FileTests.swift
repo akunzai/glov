@@ -93,6 +93,8 @@ private func pattern(_ count: Int, seed: UInt8) -> Data { Data((0..<count).map {
         f.fake.hostileEntries = [
             ["name": "..\\..\\evil.txt", "isDir": false, "size": 1], ["name": "../evil2.txt", "isDir": false, "size": 1],
             ["name": "..", "isDir": true, "size": 0],
+            // The slash and the accent are one Character.
+            ["name": "../\u{301}evil3.txt", "isDir": false, "size": 1], ["name": "fifo", "isDir": false, "size": 0, "other": true],
         ]
         let dest = f.shared + "/" + directory
         let r = try await f.client.call(Method.copyFromVM, Params.CopyFromVM(vm: "win11", guestPath: "C:\\out", hostPath: dest), as: Results.Copy.self)
@@ -100,7 +102,7 @@ private func pattern(_ count: Int, seed: UInt8) -> Data { Data((0..<count).map {
         #expect(try Data(contentsOf: URL(fileURLWithPath: dest + "/x.txt")) == Data("x".utf8))
         #expect(try Data(contentsOf: URL(fileURLWithPath: dest + "/sub/y.bin")) == big)
         #expect(FileManager.default.fileExists(atPath: dest + "/sub/z.txt"))
-        #expect(r.skipped.count == 6)  // three hostile names in each of the two directories
+        #expect(r.skipped.count == 10)  // five such names in each of the two directories
         #expect(!FileManager.default.fileExists(atPath: f.shared + "/evil.txt") && !FileManager.default.fileExists(atPath: f.home.path + "/evil.txt"))
         // The first read of a missing guest path says so.
         let missing = await f.failure(Method.copyFromVM, ["vm": "win11", "guestPath": "C:\\nope", "hostPath": .string(dest + "/n")])

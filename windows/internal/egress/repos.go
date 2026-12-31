@@ -247,6 +247,10 @@ func githubAPI(path string) RepoTarget {
 		if len(s) < 3 {
 			return unknownTarget("a repository request without owner and name")
 		}
+		// Their answers hold other issues whole, wherever those are.
+		if len(s) >= 6 && lower[3] == "issues" && slices.Contains([]string{"timeline", "sub_issues", "sub_issue", "parent", "dependencies"}, noFormat(lower[5])) {
+			return unknownTarget("GitHub's " + lower[5] + " of an issue reaches issues of other repositories")
+		}
 		return repoTarget(lower[1] + "/" + lower[2])
 	case lower[0] == "repositories":
 		return unknownTarget("a repository named by its number")
@@ -260,6 +264,20 @@ func githubAPI(path string) RepoTarget {
 // make.
 var gitlabFree = [][]string{{}, {"user"}, {"version"}, {"metadata"}, {"personal_access_tokens", "self"}}
 
+// gitlabLeadsOut are the paths below one issue or merge request that answer
+// with those of other projects, or write to one.
+var gitlabLeadsOut = map[string][]string{
+	"issues":         {"links", "related_merge_requests", "closed_by", "move", "clone"},
+	"merge_requests": {"closes_issues", "related_issues", "blocks", "blockees"},
+}
+
+// noFormat is a path segment without the format a server may take after it
+// (links.json).
+func noFormat(segment string) string {
+	name, _, _ := strings.Cut(segment, ".")
+	return name
+}
+
 func gitlabAPI(path string) RepoTarget {
 	// A project's path is one segment with its slashes encoded
 	// (group%2Fproject), so split before decoding.
@@ -269,12 +287,12 @@ func gitlabAPI(path string) RepoTarget {
 	}
 	if len(raw) >= 2 && strings.ToLower(raw[0]) == "projects" {
 		id, ok := unescape(raw[1])
-		var parts []string
+		var parts, rest []string
 		if ok {
 			parts, ok = segments(id)
 		}
 		if ok && len(parts) >= 2 {
-			_, ok = segments("/" + strings.Join(raw[2:], "/"))
+			rest, ok = segments("/" + strings.Join(raw[2:], "/"))
 		} else {
 			ok = false
 		}
@@ -283,6 +301,9 @@ func gitlabAPI(path string) RepoTarget {
 				return unknownTarget("a project named by its number; name it by its path (group%2Fproject)")
 			}
 			return oddPath
+		}
+		if rest = lowerAll(rest); len(rest) >= 3 && slices.Contains(gitlabLeadsOut[rest[0]], noFormat(rest[2])) {
+			return unknownTarget("GitLab's " + noFormat(rest[2]) + " of " + rest[0] + " reaches other projects")
 		}
 		return repoTarget(strings.ToLower(strings.Join(parts, "/")))
 	}
@@ -311,6 +332,11 @@ func gitPath(path string, nested bool) RepoTarget {
 		return oddPath
 	}
 	if len(s) < 2 {
+		// /<group>.atom is the group's activity in every project the token
+		// can read.
+		if nested && len(s) == 1 && strings.Contains(s[0], ".") {
+			return unknownTarget("a path that names no project")
+		}
 		return RepoTarget{Kind: TargetNone}
 	}
 	if !nested {

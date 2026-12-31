@@ -42,6 +42,24 @@ private func sha(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { 
         #expect(s.hashed == 2)
     }
 
+    /// What the tree leaves out, the sync deletes in the guest.
+    @Test(.enabled(if: geteuid() != 0, "root reads everything")) func whatCannotBeReadIsSkippedNotLeftOut() throws {
+        let t = try tree()
+        defer { try? FileManager.default.removeItem(atPath: t.base) }
+        for path in ["ok.txt", "listed/a.txt", "listed/x.log", "closed/b.txt", "file.txt"] { try t.put(path, "x") }
+        #expect(try t.scan().skipped == [])
+        #expect(chmod(t.root + "/listed", 0o444) == 0 && chmod(t.root + "/closed", 0) == 0 && chmod(t.root + "/file.txt", 0) == 0)
+        defer { for d in ["listed", "closed"] { chmod(t.root + "/" + d, 0o755) } }
+        let s = try t.scan(["*.log"], verify: true)
+        #expect(s.skipped.sorted() == ["closed", "file.txt", "listed/a.txt"])
+        #expect(s.files.keys.sorted() == ["ok.txt"])
+        let guest = ["ok.txt", "listed/a.txt", "closed/b.txt", "file.txt", "gone.txt"].map { ($0, SyncPlan.GuestFile(size: 1, hash: sha("x"))) }
+        let plan = try SyncPlan(
+            hostFiles: s.files, hostDirs: s.dirs, guestFiles: Dictionary(uniqueKeysWithValues: guest), guestDirs: ["listed", "closed"],
+            excludes: ShareExcludes(["*.log"]), untouched: s.skipped)
+        #expect(plan.deletes == ["gone.txt"] && plan.rmdirs == [])
+    }
+
     @Test func hashesAreRecomputedOnlyWhenTheStatKeyChanges() throws {
         let t = try tree()
         defer { try? FileManager.default.removeItem(atPath: t.base) }

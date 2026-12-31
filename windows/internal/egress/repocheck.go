@@ -43,8 +43,9 @@ const maxGraphQL = 256 << 10
 
 // checkRepos refuses a signed-in request to a forge's host that reaches a
 // repository outside the VM's. A GraphQL request's body is read whole and
-// returned with what follows it in rest, to go upstream as it came.
-func (p *Proxy) checkRepos(guest net.Conn, req request, plan Plan, check forgeCheck, rest []byte) (body, after []byte, _ *Refusal) {
+// returned as it was checked, with what follows it in rest and the headers
+// that go with it in plan.
+func (p *Proxy) checkRepos(guest net.Conn, req request, plan *Plan, check forgeCheck, rest []byte) (body, after []byte, _ *Refusal) {
 	refuse := func(reason string) ([]byte, []byte, *Refusal) {
 		return nil, nil, &Refusal{Status: 403, Reason: reason,
 			Message: reason + "; allow a repository with glov secret repos " + p.VM + " add <host>/<owner>/<repo>"}
@@ -59,6 +60,9 @@ func (p *Proxy) checkRepos(guest net.Conn, req request, plan Plan, check forgeCh
 	}
 	if plan.Method != "POST" {
 		return refuse("a GraphQL request that is not a POST")
+	}
+	if strings.Contains(plan.RequestLine, "?") {
+		return refuse("a GraphQL request with a query string")
 	}
 	header := func(name string) (string, bool) {
 		i := slices.IndexFunc(plan.Headers, func(h Header) bool { return strings.EqualFold(h.Name, name) })
@@ -117,7 +121,14 @@ func (p *Proxy) checkRepos(guest net.Conn, req request, plan Plan, check forgeCh
 	if why := GraphQLRefusal(request, host, nodes, allowed); why != "" {
 		return refuse(why)
 	}
-	return body, rest, nil
+	// JSON is all that was checked: a server that took the same bytes for a
+	// form would read another query.
+	plan.Headers = slices.DeleteFunc(slices.Clone(plan.Headers), func(h Header) bool {
+		return strings.EqualFold(h.Name, "content-length") || strings.EqualFold(h.Name, "content-type")
+	})
+	plan.Headers = slices.Insert(plan.Headers, len(plan.Headers)-1,
+		Header{"Content-Type", "application/json"}, Header{"Content-Length", strconv.Itoa(len(request.Body))})
+	return request.Body, rest, nil
 }
 
 func (p *Proxy) resolveNodes(host, token string, ids []string) (map[string]string, error) {

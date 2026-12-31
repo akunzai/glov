@@ -60,7 +60,7 @@ import Testing
             #expect(error?.message.contains("glovd is not connected to it") == true, "\(method): \(error?.message ?? "no error")")
         }
         #expect(await f.call(Method.vmStop, ["vm": "w", "force": true]).error == nil)
-        #expect(!f.qemu.process.isRunning)
+        await eventually("QEMU still runs") { !f.qemu.process.isRunning }  // Foundation learns of the exit a moment later
         #expect(try await f.info().state == "stopped")
         await f.cleanup()
     }
@@ -82,7 +82,7 @@ import Testing
         let hung = Task { try await f.runtime.exclusive { _ = try await f.runtime.snapshots() } }
         await eventually("nothing holds the VM") { f.qemu.hangs }
         try await f.runtime.powerOff(force: true)
-        #expect(!f.qemu.process.isRunning)
+        await eventually("QEMU still runs") { !f.qemu.process.isRunning }  // Foundation learns of the exit a moment later
         _ = await hung.result
         await f.cleanup()
     }
@@ -92,7 +92,7 @@ import Testing
         let start = Task { try await f.runtime.exclusive { _ = try await f.runtime.start() } }
         await eventually("not starting") { await f.runtime.unattached() == nil }
         try await f.runtime.powerOff(force: true)
-        #expect(!f.qemu.process.isRunning)
+        await eventually("QEMU still runs") { !f.qemu.process.isRunning }  // Foundation learns of the exit a moment later
         _ = await start.result
         await f.cleanup()
     }

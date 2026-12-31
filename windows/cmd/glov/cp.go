@@ -30,6 +30,7 @@ type fileStat struct {
 type fileEntry struct {
 	Name  string `json:"name"`
 	IsDir bool   `json:"isDir"`
+	Other bool   `json:"other"` // nothing file.read can give
 }
 
 // copied counts what glov cp moved; skipped lists what it left out.
@@ -160,7 +161,7 @@ func getTree(g guestFS, src, dst string, c *copied) error {
 		return fmt.Errorf("%s: %w", src, err)
 	}
 	for _, e := range list.Entries {
-		if e.Name == "" || e.Name == "." || e.Name == ".." || filepath.Base(e.Name) != e.Name {
+		if e.Other || e.Name == "" || e.Name == "." || e.Name == ".." || filepath.Base(e.Name) != e.Name {
 			c.skipped = append(c.skipped, path.Join(src, e.Name))
 			continue
 		}

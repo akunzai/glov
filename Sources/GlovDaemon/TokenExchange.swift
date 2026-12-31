@@ -68,14 +68,14 @@ enum TokenExchange {
             }
             return Data(pairs.joined(separator: "&").utf8)
         case .json:
-            guard let object = try? JSONSerialization.jsonObject(with: body) else { return nil }
+            guard JSONLimits.fits(body), let object = try? JSONSerialization.jsonObject(with: body) else { return nil }
             func walk(_ v: Any) -> Any {
                 if let s = v as? String { return swap(s) ?? s }
                 if let d = v as? [String: Any] { return d.mapValues(walk) }
                 if let a = v as? [Any] { return a.map(walk) }
                 return v
             }
-            return try? JSONSerialization.data(withJSONObject: walk(object), options: [.withoutEscapingSlashes])
+            return JSONLimits.encode(walk(object), options: [.withoutEscapingSlashes])
         }
     }
 
@@ -88,7 +88,7 @@ enum TokenExchange {
                 return parts.count == 2 ? formDecode(parts[1]) : nil
             }
         case .json:
-            guard let object = try? JSONSerialization.jsonObject(with: body) else { return [] }
+            guard JSONLimits.fits(body), let object = try? JSONSerialization.jsonObject(with: body) else { return [] }
             var out: [String] = []
             func walk(_ v: Any) {
                 if let s = v as? String { out.append(s) } else if let d = v as? [String: Any] { d.values.forEach(walk) } else if let a = v as? [Any] { a.forEach(walk) }
@@ -155,7 +155,7 @@ enum TokenExchange {
     /// The tokens of a JSON answer that `answer` keeps, and the answer with placeholders in their place. Nil when the
     /// answer is not a JSON object.
     static func keep(_ body: Data, answer: [String: Endpoint.Kept]) -> (body: Data, kept: [(Endpoint.Kept, String)])? {
-        guard var object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return nil }
+        guard JSONLimits.fits(body), var object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return nil }
         var kept: [(Endpoint.Kept, String)] = []
         for (field, secret) in answer.sorted(by: { $0.key < $1.key }) {
             guard let value = object[field] as? String, !value.isEmpty else { continue }
@@ -164,7 +164,7 @@ enum TokenExchange {
             kept.append((secret, value))
             object[field] = SecretSubstitution.prefix + secret.name
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return nil }
+        guard let data = JSONLimits.encode(object, options: [.withoutEscapingSlashes]) else { return nil }
         return (data, kept)
     }
 

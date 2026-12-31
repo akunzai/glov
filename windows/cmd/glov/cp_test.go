@@ -58,7 +58,7 @@ func (g *memGuest) call(method string, params, result any) error {
 		var entries []map[string]any
 		for name := range g.files {
 			if path.Dir(name) == p.Path {
-				entries = append(entries, map[string]any{"name": path.Base(name), "isDir": false})
+				entries = append(entries, map[string]any{"name": path.Base(name), "isDir": false, "other": strings.HasSuffix(name, ".fifo")})
 			}
 		}
 		for name := range g.dirs {
@@ -215,5 +215,16 @@ func TestACopyCutShortKeepsTheOlderFile(t *testing.T) {
 	}
 	if c, err := fromGuest(g, "/big", dst); err != nil || c.files != 1 || c.bytes != chunk*2 {
 		t.Errorf("fromGuest again = %+v, %v", c, err)
+	}
+}
+
+func TestAFolderCopyLeavesOutWhatIsNoFile(t *testing.T) {
+	g := newMemGuest()
+	g.mkdirAll("/d")
+	g.files["/d/a"], g.files["/d/x.fifo"] = []byte("a"), nil
+	dst := filepath.Join(t.TempDir(), "d")
+	c, err := fromGuest(g, "/d", dst)
+	if err != nil || c.files != 1 || !slices.Equal(c.skipped, []string{"/d/x.fifo"}) {
+		t.Errorf("fromGuest = %+v, %v", c, err)
 	}
 }

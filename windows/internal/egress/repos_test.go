@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // repoFixtures is the shared repository cases (testdata/egress/repos.json),
@@ -50,6 +51,7 @@ func repoFixtures(t *testing.T) (f struct {
 			Variables map[string]any
 			Refusal   *string
 		} `json:"refusedRequests"`
+		TwiceKeyed    struct{ Bodies []string }        `json:"twiceKeyed"`
 		RefusedBodies []struct{ Body, Refusal string } `json:"refusedBodies"`
 		NodeIDs       []struct {
 			Query     string
@@ -180,11 +182,38 @@ func TestSharedGraphQLCases(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.Body, why, c.Refusal)
 		}
 	}
+	// encoding/json/v2 refuses a key given twice.
+	for _, body := range g.TwiceKeyed.Bodies {
+		if _, why := ParseGraphQL([]byte(body)); why == "" {
+			t.Errorf("%s: allowed", body)
+		}
+	}
 	for _, c := range g.NodeIDs {
 		body, _ := json.Marshal(map[string]any{"query": c.Query, "variables": c.Variables})
 		if r, why := ParseGraphQL(body); why != "" || !slices.Equal(r.NodeIDs, c.NodeIDs) {
 			t.Errorf("%s: node IDs %q (%s), want %q", c.Query, r.NodeIDs, why, c.NodeIDs)
 		}
+	}
+}
+
+// One large variable that every field names is read again for each.
+func TestAGraphQLRequestCostsNoMoreThanItsBudget(t *testing.T) {
+	ids := `["` + strings.Repeat(`a","`, 20_000) + `a"]`
+	for _, body := range []string{
+		`{"query":"mutation($v:I){` + strings.Repeat("a(b:$v)", 2000) + `}","variables":{"v":{"ids":` + ids + `}}}`,
+		`{"query":"mutation($v:I){` + strings.Repeat("...F ", 2000) + `} fragment F on M{a(b:{ids:$v})}","variables":{"v":` + ids + `}}`,
+	} {
+		if _, why := ParseGraphQL([]byte(body)); why != gqlTooLarge {
+			t.Errorf("refusal %q", why)
+		}
+	}
+	body := `{"query":"mutation($v:I){a(b:$v)}","variables":{"v":{"ids":` + strings.Repeat("[", 100) + ids + strings.Repeat("]", 100) + `}}}`
+	start := time.Now()
+	if r, why := ParseGraphQL([]byte(body)); why != "" || len(r.NodeIDs) != 1 {
+		t.Errorf("%q, %q", r.NodeIDs, why)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("took %s", took)
 	}
 }
 

@@ -212,12 +212,16 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
 
     init(_ setup: InterceptSetup) { self.setup = setup }
 
-    func handlerAdded(context: ChannelHandlerContext) {
+    func handlerAdded(context: ChannelHandlerContext) { expect(.head, "request", context) }
+
+    /// Refuses the request unless what `phase` reads is there in time.
+    private func expect(_ phase: Phase, _ what: String, _ context: ChannelHandlerContext) {
         let loop = context.eventLoop
         let bound = NIOLoopBound((self, context), eventLoop: loop)
+        headTimeout?.cancel()
         headTimeout = loop.scheduleTask(in: .seconds(Int64(EgressProxy.headTimeout.components.seconds))) {
             let (handler, context) = bound.value
-            if handler.phase == .head { handler.refuse(context, .init(status: 408, message: "no request within \(EgressProxy.headTimeout)", reason: "request timeout")) }
+            if handler.phase == phase { handler.refuse(context, .init(status: 408, message: "no \(what) within \(EgressProxy.headTimeout)", reason: "request timeout")) }
         }
     }
 
@@ -289,16 +293,25 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
     }
 
     /// Reads a GraphQL request's body whole, checks every repository it names (node IDs resolved through the forge
-    /// with the VM's git secret), then sends it on as it came.
+    /// with the VM's git secret), then sends on what was checked, written anew.
     private func readGraphQL(_ context: ChannelHandlerContext, _ plan: SecretSubstitution.Plan, _ check: InterceptSetup.ForgeCheck) {
         func header(_ name: String) -> String? { plan.headers.first { $0.name.lowercased() == name }?.value }
         if header("transfer-encoding") != nil { return refuseRepo(context, "a GraphQL request without a Content-Length") }
-        let length = header("content-length").flatMap { Int($0) } ?? 0
-        guard length >= 0, length <= Self.maxGraphQL else { return refuseRepo(context, "a GraphQL request over \(Self.maxGraphQL >> 10) KiB") }
+        if plan.requestLine.contains("?") { return refuseRepo(context, "a GraphQL request with a query string") }
+        // One length of digits only, so the proxy reads the body the upstream reads.
+        let lengths = plan.headers.filter { $0.name.lowercased() == "content-length" }.map(\.value)
+        guard lengths.count <= 1, lengths.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (0x30...0x39).contains($0) } }) else {
+            return refuseRepo(context, "a GraphQL request without one Content-Length")
+        }
+        let length = lengths.first.map { Int($0) ?? .max } ?? 0
+        guard length <= Self.maxGraphQL else { return refuseRepo(context, "a GraphQL request over \(Self.maxGraphQL >> 10) KiB") }
         var plan = plan
-        plan.headers.removeAll { $0.name.lowercased() == "content-length" }
+        // JSON is all that is checked: a server that took the same bytes for a form would read another query.
+        plan.headers.removeAll { ["content-length", "content-type"].contains($0.name.lowercased()) }
+        plan.headers.insert(("Content-Type", "application/json"), at: plan.headers.count - 1)
         graphQL = (plan, check, length)
         phase = .body
+        expect(.body, "request body", context)
         bodyArrived(context)
     }
 
@@ -333,7 +346,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
             switch result {
             case .failure(let error): self.refuseRepo(context, "\(error)")
             case .success(let reason?): self.refuseRepo(context, reason)
-            case .success(nil): self.fetch(context, plan) { _ in body }
+            case .success(nil): self.fetch(context, plan) { _ in request.body }
             }
         }
     }
@@ -354,6 +367,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
         self.plan = plan
         exchange = Exchange(endpoint: endpoint, length: length, format: TokenExchange.format(header("content-type")))
         phase = .body
+        expect(.body, "request body", context)
         bodyArrived(context)
     }
 
