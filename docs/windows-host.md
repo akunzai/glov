@@ -27,7 +27,8 @@ It has no live snapshots: a snapshot holds the disk of a stopped VM, never its m
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
 If `glovd` ends during a snapshot command, `glov vm harness install` or `glov vm reset`, the next command that uses the VM's disk
 finishes it or takes it back. Only a `glov snapshot delete` that was merging the disk into the snapshot stops the
-others: they name the `glov snapshot delete` to run again, which finishes it. Do not delete files in the VM's folder by hand.
+others, `glov vm start` too: they name the `glov snapshot delete` to run again, which finishes it. If that fails on a
+full drive, free some space first. Do not delete files in the VM's folder by hand.
 
 ## Install
 

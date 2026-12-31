@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,9 @@ type diskVM struct {
 	t   *testing.T
 	d   *Daemon
 	dir string // of the disks
+	// under is what the lowest disk builds on: testBase, or what an older
+	// glov left there without listing it.
+	under string
 	// hit is called before each step of an operation and may fail it.
 	hit func(step string) error
 }
@@ -89,7 +93,7 @@ type diskVM struct {
 func newDiskVM(t *testing.T, stored bool) *diskVM {
 	t.Helper()
 	st := store.Store{Root: t.TempDir()}
-	v := &diskVM{t: t, dir: st.Dir("dev")}
+	v := &diskVM{t: t, dir: st.Dir("dev"), under: testBase}
 	var onDrive *store.Storage
 	if stored {
 		onDrive = &store.Storage{Root: t.TempDir(), Path: `E:\vms`}
@@ -152,14 +156,15 @@ func newDiskVM(t *testing.T, stored bool) *diskVM {
 			if err != nil {
 				return err
 			}
+			if size < f.Size {
+				return errors.New("disks do not shrink")
+			}
 			f.Size = size
 			return writeDisk(disk, f)
 		},
 	}
 	v.d.diskStep = v.step
-	if stored {
-		v.d.Storage = linkStorage{&fakeStorage{root: onDrive.Root}}
-	}
+	v.d.Storage = linkStorage{&fakeStorage{root: filepath.Dir(v.dir)}}
 	if err := os.MkdirAll(v.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +342,33 @@ func (v *diskVM) stopAt(n int, how error) (steps *[]string) {
 	return steps
 }
 
+// save keeps the VM's files for restore.
+func (v *diskVM) save() map[string]string {
+	files := v.tree()
+	vm := filepath.Join(v.d.Store.Dir("dev"), "vm.json")
+	b, err := os.ReadFile(vm)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	files[vm] = string(b)
+	return files
+}
+
+func (v *diskVM) restore(files map[string]string) {
+	v.t.Helper()
+	es, err := os.ReadDir(v.dir)
+	for _, e := range es {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(v.dir, e.Name())))
+	}
+	for path, data := range files {
+		err = errors.Join(err, os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(data), 0o600))
+	}
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	v.hit = nil
+}
+
 type diskOp struct{ op, snapshot string }
 
 func (o diskOp) String() string { return strings.TrimSpace(o.op + " " + o.snapshot) }
@@ -348,12 +380,15 @@ func TestAnInterruptedDiskOperationLosesNothing(t *testing.T) {
 	layouts := map[string]struct {
 		setup []diskOp // after each, the guest writes the operation's name
 		ops   []diskOp
+		older func(*diskVM) // what an older glov then left
 	}{
-		"plain":                {nil, []diskOp{{"create", "new"}, {"freeze", ""}}},
-		"snapshots a, b":       {[]diskOp{{"create", "a"}, {"create", "b"}}, []diskOp{{"create", "new"}, {"revert", "a"}, {"revert", "b"}, {"delete", "b"}}},
-		"a, beside b":          {[]diskOp{{"create", "a"}, {"create", "b"}, {"revert", "a"}}, []diskOp{{"create", "new"}, {"revert", "b"}, {"delete", "b"}}},
-		"template":             {[]diskOp{{"freeze", ""}}, []diskOp{{"create", "new"}, {"freeze", ""}, {"reset", ""}}},
-		"template, snapshot a": {[]diskOp{{"freeze", ""}, {"create", "a"}}, []diskOp{{"create", "new"}, {"revert", "a"}, {"delete", "a"}, {"reset", ""}}},
+		"plain":                {nil, []diskOp{{"create", "new"}, {"freeze", ""}, {"grow", ""}}, nil},
+		"snapshots a, b":       {[]diskOp{{"create", "a"}, {"create", "b"}}, []diskOp{{"create", "new"}, {"revert", "a"}, {"revert", "b"}, {"delete", "b"}, {"grow", ""}}, nil},
+		"a, beside b":          {[]diskOp{{"create", "a"}, {"create", "b"}, {"revert", "a"}}, []diskOp{{"create", "new"}, {"revert", "b"}, {"delete", "b"}}, nil},
+		"template":             {[]diskOp{{"freeze", ""}}, []diskOp{{"create", "new"}, {"freeze", ""}, {"reset", ""}, {"grow", ""}}, nil},
+		"template, snapshot a": {[]diskOp{{"freeze", ""}, {"create", "a"}}, []diskOp{{"create", "new"}, {"revert", "a"}, {"delete", "a"}, {"reset", ""}}, nil},
+		"unlisted template":    {nil, []diskOp{{"create", "new"}, {"grow", ""}}, (*diskVM).oldFreeze},
+		"unlisted snapshot":    {nil, []diskOp{{"create", "new"}, {"freeze", ""}}, (*diskVM).oldCreate},
 	}
 	next := []diskOp{{"start", ""}, {"grow", ""}, {"create", "new"}, {"create", "later"}, {"revert", "a"}, {"revert", "b"},
 		{"delete", "a"}, {"delete", "b"}, {"freeze", ""}, {"reset", ""}}
@@ -361,20 +396,28 @@ func TestAnInterruptedDiskOperationLosesNothing(t *testing.T) {
 	once := []diskOp{{"grow", ""}, {"create", "later"}, {"revert", "a"}}
 	for name, l := range layouts {
 		for _, stored := range []bool{false, true} {
+			if stored && l.older != nil {
+				continue // it always refused those
+			}
 			setup := func(t *testing.T) *diskVM {
 				v := newDiskVM(t, stored)
 				for _, o := range l.setup {
 					v.must(o.op, o.snapshot)
 					v.write("after " + o.String())
 				}
+				if l.older != nil {
+					l.older(v)
+				}
 				return v
 			}
 			for _, op := range l.ops {
 				t.Run(fmt.Sprintf("%s, stored %v, %s", name, stored, op), func(t *testing.T) {
 					t.Parallel()
-					whole := setup(t)
-					steps := whole.stopAt(-1, nil)
-					whole.must(op.op, op.snapshot)
+					v := setup(t)
+					start := v.save()
+					steps := v.stopAt(-1, nil)
+					v.must(op.op, op.snapshot)
+					seen := map[string]bool{}
 					for n, step := range append(slices.Clone(*steps), "end") {
 						hows := []error{errStep, errCrash}
 						switch step {
@@ -384,11 +427,18 @@ func TestAnInterruptedDiskOperationLosesNothing(t *testing.T) {
 							hows = []error{nil}
 						}
 						for _, how := range hows {
+							v.restore(start)
+							left := v.interrupt(op, n, step, how)
+							if state := frozenOrTaken.ReplaceAllString(fmt.Sprint(left.files), ""); seen[state] {
+								continue // what comes next is known
+							} else {
+								seen[state] = true
+							}
 							for _, then := range next {
 								// Then dies at step again, or not at all.
 								for again := -1; again < 0 || how == errCrash && !stored && !slices.Contains(once, then); again++ {
-									v := setup(t)
-									ran := v.interrupted(op, n, step, how, then, again)
+									v.restore(left.files)
+									ran := v.goOn(left, then, again)
 									if t.Failed() {
 										return
 									}
@@ -425,39 +475,72 @@ func (v *diskVM) contents(r store.Record) map[string]string {
 	return m
 }
 
-// interrupted stops op at step n, runs then, which dies at its step again
-// unless that is negative, and checks the disks after each. It returns how
-// many steps then has.
-func (v *diskVM) interrupted(op diskOp, n int, step string, how error, then diskOp, again int) int {
+// below is the disk that r's disk is to build on.
+func (v *diskVM) below(r store.Record) string {
+	if below := v.d.disks(r).below(r.Head); below != testBase {
+		return below
+	}
+	return v.under
+}
+
+// frozenOrTaken are the times in vm.json.
+var frozenOrTaken = regexp.MustCompile(`"(frozen|created)":"[^"]*"`)
+
+// interrupted is what op left when it was stopped.
+type interrupted struct {
+	op    diskOp
+	what  string
+	files map[string]string
+	// want is what the VM's disk is to hold, saved what the snapshots, and
+	// live what the disk held before op.
+	want, live string
+	saved      map[string]string
+}
+
+// interrupt stops op at step n.
+func (v *diskVM) interrupt(op diskOp, n int, step string, how error) interrupted {
 	t := v.t
 	t.Helper()
 	before := v.record()
-	saved := v.contents(before)
 	live, err := holds(v.disk())
 	if err != nil {
 		t.Fatal(err)
 	}
-	what := fmt.Sprintf("%s stopped at step %d, %s (%v)", op, n, step, how)
+	i := interrupted{op: op, what: fmt.Sprintf("%s stopped at step %d, %s (%v)", op, n, step, how), live: live, saved: v.contents(before)}
 	v.stopAt(n, how)
 	died, err := v.crash(op.op, op.snapshot)
 	v.hit = nil
-	if how == errStep && err == nil && v.record().Head == before.Head && step != "remove" {
-		t.Errorf("%s: no error", what)
+	if how == errStep && err == nil && step != "remove" {
+		t.Errorf("%s: no error", i.what)
 	}
 	if how != errStep && how != nil && !died {
-		t.Fatalf("%s: did not die: %v", what, err)
+		t.Fatalf("%s: did not die: %v", i.what, err)
 	}
+	i.want = v.after(op, before, live)
+	if !v.somewhere(i.want) {
+		t.Errorf("%s: %q is gone", i.what, i.want)
+	}
+	i.files = v.save()
+	return i
+}
 
-	// after is what the disk is to hold after o, begun when the record was
-	// was: a revert or reset that was saved gives up what it held, want.
-	after := func(o diskOp, was store.Record, want string) string {
-		now := v.record()
-		if now.Disk == was.Disk {
-			return want
-		}
-		return v.contents(now)[o.snapshot]
+// after is what the disk is to hold after o, begun when the record was was: a
+// revert or reset that was saved gives up what it held, want.
+func (v *diskVM) after(o diskOp, was store.Record, want string) string {
+	now := v.record()
+	if now.Disk == was.Disk {
+		return want
 	}
-	want := after(op, before, live)
+	return v.contents(now)[o.snapshot]
+}
+
+// goOn runs then, which dies at its step again unless that is negative, and
+// once more, and checks the disks after each. It returns how many steps then
+// has.
+func (v *diskVM) goOn(i interrupted, then diskOp, again int) int {
+	t := v.t
+	t.Helper()
+	op, what, want, live, saved := i.op, i.what, i.want, i.live, i.saved
 	// A freeze that got to its merge leaves the template with the disk's
 	// data, though the record may be the one from before.
 	refrozen := op.op == "freeze"
@@ -467,8 +550,6 @@ func (v *diskVM) interrupted(op diskOp, n int, step string, how error, then disk
 			t.Errorf("%s: %q is gone", when, want)
 		}
 	}
-	kept(what)
-
 	if again >= 0 {
 		was := v.record()
 		v.stopAt(again, errCrash)
@@ -476,28 +557,34 @@ func (v *diskVM) interrupted(op diskOp, n int, step string, how error, then disk
 			what += fmt.Sprintf(", then %s died at step %d", then, again)
 		}
 		v.hit = nil
-		want = after(then, was, want)
+		want = v.after(then, was, want)
 		kept(what)
 		refrozen = refrozen || then.op == "freeze"
 	}
 
 	was := v.record()
 	steps := v.stopAt(-1, nil)
-	err = v.run(then.op, then.snapshot)
+	err := v.run(then.op, then.snapshot)
 	v.hit = nil
 	what = fmt.Sprintf("%s, then %s = %v", what, then, err)
+	if err != nil && op.op == "grow" && strings.Contains(err.Error(), "glov vm configure dev --disk-size failed before") {
+		kept(what)
+		v.must("grow", "")
+		err = v.run(then.op, then.snapshot)
+		what = fmt.Sprintf("%s, grow again, %s = %v", what, then, err)
+	}
 	if err != nil {
 		kept(what)
 		_, cmd, named := strings.Cut(err.Error(), "run glov snapshot delete dev ")
 		if named {
-			name, _, _ := strings.Cut(cmd, " ")
+			name, _, _ := strings.Cut(strings.TrimRight(cmd, ")"), " ")
 			if err := v.run("delete", name); err != nil {
 				t.Errorf("%s; delete %s: %v", what, name, err)
 			}
 		}
 		// Only what makes no sense for the VM may be refused otherwise.
 		if !named && !slices.ContainsFunc([]string{"has no snapshot", "already has a snapshot", "has later snapshots", "has snapshots", "has no template", "cannot shrink",
-			"no such snapshot in vm.json: pick another name"}, func(s string) bool { return strings.Contains(err.Error(), s) }) {
+			"no such snapshot in vm.json: pick another name", "no template in vm.json: keep the file"}, func(s string) bool { return strings.Contains(err.Error(), s) }) {
 			t.Error(what)
 		}
 	} else if then.op == "revert" || then.op == "reset" {
@@ -509,7 +596,7 @@ func (v *diskVM) interrupted(op diskOp, n int, step string, how error, then disk
 	if got, err := holds(v.disk()); got != want {
 		t.Errorf("%s: the disk holds %q, %v; want %q", what, got, err, want)
 	}
-	if f, err := readDisk(v.disk()); err != nil || f.Parent != v.d.disks(r).below(r.Head) {
+	if f, err := readDisk(v.disk()); err != nil || f.Parent != v.below(r) {
 		t.Errorf("%s: the disk builds on %s, %v; vm.json has head %q", what, f.Parent, err, r.Head)
 	}
 	for name, got := range v.contents(r) {
@@ -520,10 +607,8 @@ func (v *diskVM) interrupted(op diskOp, n int, step string, how error, then disk
 	if (then.op == "revert" || then.op == "reset") && err == nil && r.Disk != was.Disk+1 {
 		t.Errorf("%s: disk count %d after %d", what, r.Disk, was.Disk)
 	}
-	for _, name := range []string{mergingFile, mergedFile} {
-		if there, _ := exists(filepath.Join(v.dir, name)); there {
-			t.Errorf("%s: left %s", what, name)
-		}
+	if v.leftovers(); t.Failed() {
+		t.Log(what)
 	}
 	return len(*steps)
 }
@@ -624,7 +709,7 @@ func TestDeleteASnapshotWhoseDiskIsGone(t *testing.T) {
 func TestDeleteAVMWithAnInterruptedDiskOperation(t *testing.T) {
 	v := newDiskVM(t, true)
 	v.must("create", "a")
-	v.stopAt(2, errTorn) // the merge
+	v.stopAt(3, errTorn) // the merge
 	if died, err := v.crash("delete", "a"); !died {
 		t.Fatalf("did not die: %v", err)
 	}

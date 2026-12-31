@@ -257,7 +257,11 @@ func (d *Daemon) removeStorage(r store.Record) (left string, err error) {
 	if err := d.Store.Save(r); err != nil {
 		return "", err
 	}
-	for _, f := range d.disks(r).files() {
+	files, err := d.disks(r).files()
+	if err != nil {
+		return "", err
+	}
+	for _, f := range files {
 		err := retryRemove(func() error {
 			if err := os.Remove(f); !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -268,10 +272,9 @@ func (d *Daemon) removeStorage(r store.Record) (left string, err error) {
 			return "", err
 		}
 	}
-	for _, s := range r.Snapshots {
-		os.Remove(filepath.Dir(d.disks(r).snapshot(s.Name))) // folders only when empty
+	for _, f := range files {
+		d.disks(r).removeFolder(filepath.Dir(f))
 	}
-	os.Remove(filepath.Join(dir, SnapshotsDir))
 	held() // it cannot go while held
 	if es, err := os.ReadDir(dir); err != nil || len(es) > 0 {
 		left, _ = d.storagePath(r)

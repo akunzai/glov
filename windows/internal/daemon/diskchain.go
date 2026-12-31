@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/akunzai/glov/windows/internal/store"
 )
@@ -29,20 +30,29 @@ const TemplateFile = "template.vhdx"
 
 // Files an operation on the chain leaves only when it was interrupted.
 const (
-	// mergingFile is the VM's disk while it is merged into its parent, which
-	// may hold half of it until then.
+	// mergingFile is the VM's disk while it is merged into its parent. The
+	// merge changes both: neither is any use without the other until it is
+	// done.
 	mergingFile = "merging.vhdx"
 	// mergedFile is mergingFile once its parent holds all of it.
 	mergedFile = "merged.vhdx"
+	// replacedFile is the VM's disk that a revert or reset gives up, until
+	// the record is saved and the new one is in place.
+	replacedFile = "replaced.vhdx"
 	// droppedFile is the disk, in its folder, of a snapshot being deleted
 	// that DiskFile does not build on.
 	droppedFile = "dropped.vhdx"
 )
 
-// nextFile is the empty disk that r's DiskFile is to be replaced with. Its
-// name says which record it belongs to: once vm.json is that record, the disk
-// takes DiskFile's place, and before, it is dropped.
-func nextFile(r store.Record) string { return fmt.Sprintf("next-%d-%s.vhdx", r.Disk, r.Head) }
+// nextFile is the empty disk that is to be DiskFile once vm.json is r, and
+// that another record has no use for. It has t for a VM with a template.
+func nextFile(r store.Record) string {
+	template := ""
+	if r.Template != nil {
+		template = "t"
+	}
+	return fmt.Sprintf("next-%d%s-%s.vhdx", r.Disk, template, r.Head)
+}
 
 func isNextFile(name string) bool {
 	return strings.HasPrefix(name, "next-") && strings.HasSuffix(name, ".vhdx")
@@ -59,11 +69,12 @@ func changed(format string, args ...any) error {
 // caller holds. Each operation returns the record it saved, r with its
 // Template, Snapshots, Head and Disk changed.
 //
-// An operation builds a new DiskFile aside, saves the record, then puts the
-// disk in place. Whatever step it stops at, the file with the VM's data stays,
-// and ready brings the files in line with vm.json, whichever was saved. Only a
-// merge cannot be taken back: ready finishes one into the template, and
-// drop, run again, one into a snapshot.
+// An operation moves DiskFile away, builds a new one aside, saves the record,
+// then puts the new one in place. Whatever step it stops at, the file with the
+// VM's data stays: while DiskFile is missing, ready puts the new one there if
+// vm.json is its record, else the one that was moved. Only a merge cannot be
+// taken back: ready finishes one into the template, and drop, run again, one
+// into a snapshot.
 type diskChain struct {
 	d *Daemon
 	r store.Record
@@ -80,10 +91,6 @@ func (c diskChain) snapshot(name string) string {
 
 func (c diskChain) dropped(name string) string {
 	return c.path(filepath.Join(SnapshotsDir, name, droppedFile))
-}
-
-func (c diskChain) lists(name string) bool {
-	return slices.ContainsFunc(c.r.Snapshots, func(s store.Snapshot) bool { return strings.EqualFold(s.Name, name) })
 }
 
 // below is the disk that one on snapshot head, or on none, builds on.
@@ -121,34 +128,33 @@ func (d *Daemon) chain(r store.Record) []string {
 }
 
 // files are all the disks that may be there, interrupted operations' too.
-func (c diskChain) files() []string {
-	files := []string{c.path(DiskFile), c.path(TemplateFile), c.path(mergingFile), c.path(mergedFile)}
-	if es, err := os.ReadDir(c.d.diskDir(c.r)); err == nil {
-		for _, e := range es {
-			if isNextFile(e.Name()) {
-				files = append(files, c.path(e.Name()))
-			}
-		}
+func (c diskChain) files() ([]string, error) {
+	f, err := c.look()
+	files := []string{c.path(DiskFile), c.path(TemplateFile), c.path(mergingFile), c.path(mergedFile), c.path(replacedFile)}
+	for _, name := range f.next {
+		files = append(files, c.path(name))
 	}
 	for _, s := range c.r.Snapshots {
 		files = append(files, c.snapshot(s.Name), c.dropped(s.Name))
 	}
-	return files
+	for _, name := range f.unlisted {
+		files = append(files, c.snapshot(name), c.dropped(name))
+	}
+	return files, err
 }
 
 // found is which disk files are there.
 type found struct {
-	disk, template, merging, merged bool
+	disk, template, merging, merged, replaced bool
 	// head is whether the disk of the snapshot DiskFile builds on is.
 	head bool
 	next []string // see nextFile
-	// unlisted are the snapshots with a disk that the record does not list.
+	// unlisted are the snapshot folders that the record does not list.
 	unlisted []string
-	// dropped are the snapshots with a droppedFile.
-	dropped []string
 }
 
-func exists(path string) (bool, error) {
+// there is whether path is.
+func there(path string) (bool, error) {
 	_, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -156,10 +162,17 @@ func exists(path string) (bool, error) {
 	return err == nil, err
 }
 
-func (c diskChain) look() (found, error) {
-	var f found
-	es, err := os.ReadDir(c.d.diskDir(c.r))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+func readDir(dir string) ([]fs.DirEntry, error) {
+	es, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return es, err
+}
+
+func (c diskChain) look() (f found, err error) {
+	es, err := readDir(c.d.diskDir(c.r))
+	if err != nil {
 		return f, err
 	}
 	for _, e := range es {
@@ -172,32 +185,37 @@ func (c diskChain) look() (found, error) {
 			f.merging = true
 		case name == mergedFile:
 			f.merged = true
+		case name == replacedFile:
+			f.replaced = true
 		case isNextFile(name):
 			f.next = append(f.next, name)
 		}
 	}
-	es, err = os.ReadDir(c.path(SnapshotsDir))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// Windows may give the folder of a snapshot another name: without the
+	// dot at its end, or in the case of an earlier one.
+	var listed []fs.FileInfo
+	for _, s := range c.r.Snapshots {
+		if fi, err := os.Stat(filepath.Dir(c.snapshot(s.Name))); err == nil {
+			listed = append(listed, fi)
+		}
+	}
+	if es, err = readDir(c.path(SnapshotsDir)); err != nil {
 		return f, err
 	}
 	for _, e := range es {
-		there, err := exists(c.snapshot(e.Name()))
-		if err != nil {
+		fi, err := os.Stat(filepath.Dir(c.snapshot(e.Name())))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
 			return f, err
 		}
-		if there && !c.lists(e.Name()) {
+		if fi.IsDir() && !slices.ContainsFunc(listed, func(l fs.FileInfo) bool { return os.SameFile(l, fi) }) {
 			f.unlisted = append(f.unlisted, e.Name())
 		}
-		if there, err = exists(c.dropped(e.Name())); err != nil {
-			return f, err
-		} else if there {
-			f.dropped = append(f.dropped, e.Name())
-		}
 	}
-	if c.r.Head == "" {
-		return f, nil
+	if c.r.Head != "" {
+		f.head, err = there(c.snapshot(c.r.Head))
 	}
-	f.head, err = exists(c.snapshot(c.r.Head))
 	return f, err
 }
 
@@ -216,9 +234,16 @@ func (c diskChain) check(path, parent string) error {
 	return nil
 }
 
+// builds reports whether the disk at path is known to build on parent: the
+// file itself says so. Only an unusual state is told by it, since Windows may
+// have left the file so that glov does not read it.
+func (c diskChain) builds(path, parent string) bool {
+	return c.d.Storage != nil && c.d.Storage.CheckDisk(path, parent) == nil
+}
+
 // checkBelow checks the disks below DiskFile, and outside the data directory
-// the other snapshots too. The one named but is left out.
-func (c diskChain) checkBelow(but string) error {
+// the other snapshots too. moved is whether the current one's is DiskFile now.
+func (c diskChain) checkBelow(moved bool) error {
 	if c.r.Template != nil {
 		if err := c.check(c.path(TemplateFile), c.r.BaseDisk); err != nil {
 			return err
@@ -226,14 +251,25 @@ func (c diskChain) checkBelow(but string) error {
 	}
 	current := c.snapshots()
 	for _, s := range c.r.Snapshots {
-		if s.Name == but || c.r.Storage == nil && !slices.Contains(current, s.Name) {
+		if moved && s.Name == c.r.Head || c.r.Storage == nil && !slices.Contains(current, s.Name) {
 			continue
 		}
-		if err := c.check(c.snapshot(s.Name), c.below(s.Parent)); err != nil {
+		disk := c.snapshot(s.Name)
+		if c.halfDropped(s.Name) {
+			disk = c.dropped(s.Name)
+		}
+		if err := c.check(disk, c.below(s.Parent)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// halfDropped is whether the listed snapshot's disk is at droppedFile.
+func (c diskChain) halfDropped(name string) bool {
+	disk, err := there(c.snapshot(name))
+	dropped, _ := there(c.dropped(name))
+	return err == nil && !disk && dropped
 }
 
 func (d *Daemon) atDiskStep(name string) error {
@@ -243,22 +279,31 @@ func (d *Daemon) atDiskStep(name string) error {
 	return d.diskStep(name)
 }
 
+// rename moves a disk. On Windows it fails while another program, such as a
+// virus scanner, has the file open, which may be over in moments.
 func (c diskChain) rename(from, to string) error {
 	if err := c.d.atDiskStep("rename"); err != nil {
 		return err
 	}
-	return os.Rename(from, to)
+	var err error
+	for range 100 {
+		if err = os.Rename(from, to); err == nil || errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return err
 }
 
 // remove deletes path, which may be gone already.
 func (c diskChain) remove(path string) error {
+	if ok, err := there(path); err != nil || !ok {
+		return err
+	}
 	if err := c.d.atDiskStep("remove"); err != nil {
 		return err
 	}
-	if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return os.Remove(path)
 }
 
 func (c diskChain) save(r store.Record) error {
@@ -279,90 +324,83 @@ func (c diskChain) ready(deleting string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range f.dropped {
-		if c.lists(name) {
-			if err := c.rename(c.dropped(name), c.snapshot(name)); err != nil {
-				return fmt.Errorf("put the disk of snapshot %s back: %w", name, err)
-			}
+	head := c.r.Head
+	var current store.Snapshot
+	if head != "" {
+		if current, err = findSnapshot(c.r, head); err != nil {
+			return changed("%w", err)
 		}
 	}
-	head := c.r.Head
-	moved := f.merged && f.disk && head != "" && !f.head // drop put it in DiskFile's place
-	but := ""
-	if moved {
-		but = head
-	}
-	if err := c.checkBelow(but); err != nil {
+	// The merged snapshot took DiskFile's place, which mergedFile tells, or,
+	// after an older glov, what DiskFile builds on.
+	moved := f.disk && head != "" && !f.head && (f.merged || c.builds(c.path(DiskFile), c.below(current.Parent)))
+	if err := c.checkBelow(moved); err != nil {
 		return err
 	}
 	switch {
 	case f.merging && f.disk:
 		return changed("there is a %s beside %s", mergingFile, DiskFile)
-	case head != "" && (moved || f.merging || f.merged && !f.disk):
-		if err := c.checkDropped(f, moved); err != nil {
+	case moved || head != "" && !f.disk && (f.merging || f.merged):
+		if moved {
+			err = c.check(c.path(DiskFile), c.below(current.Parent))
+		} else if f.merging {
+			err = c.check(c.path(mergingFile), c.snapshot(head))
+		}
+		if err != nil || deleting == head {
 			return err
 		}
-		if deleting == head {
-			return nil
-		}
-		return fmt.Errorf("glov snapshot delete was interrupted while it merged the disk into snapshot %s: run glov snapshot delete %s %s to finish it", head, c.r.Name, head)
-	case f.merging || f.merged && !f.disk:
+		return fmt.Errorf("glov snapshot delete was interrupted while it merged the disk into snapshot %s: %s", head, c.dropAgain())
+	case !f.disk && (f.merging || f.merged):
 		return c.finishFreeze(f)
 	}
-
-	// A next disk of this record was saved with it, but by a first freeze,
-	// which the record does not tell from the VM before it.
-	next := nextFile(c.r)
-	if (head != "" || c.r.Template != nil) && slices.Contains(f.next, next) {
-		if err := c.check(c.path(next), c.below(head)); err != nil {
-			return err
-		}
-		if err := c.rename(c.path(next), c.path(DiskFile)); err != nil {
-			return fmt.Errorf("put the VM's new disk in place: %w", err)
-		}
-		f.disk = true
-	}
-	taken := ""
+	disk := c.path(DiskFile)
 	if !f.disk {
-		if taken, err = c.moved(f); err != nil {
+		if disk, err = c.successor(f); err != nil {
 			return err
 		}
 	}
-	if disk := c.path(DiskFile); taken != "" {
-		err = c.check(taken, c.below(head))
-	} else if f.disk {
-		err = c.check(disk, c.below(head))
-	}
-	if err != nil {
-		return err
-	}
-	// Before the disk is back: a first freeze's next disk would pass for one
-	// that is to replace it.
-	var left []string
-	for _, name := range f.next {
-		left = append(left, c.path(name))
-	}
-	if f.merged {
-		left = append(left, c.path(mergedFile))
-	}
-	for _, name := range f.dropped {
-		if !c.lists(name) {
-			left = append(left, c.dropped(name))
+	if disk != "" {
+		if err := c.check(disk, c.below(head)); err != nil {
+			return err
 		}
 	}
-	for _, path := range left {
-		if err := c.remove(path); err != nil {
-			return fmt.Errorf("remove what an interrupted command left: %w", err)
+
+	// Nothing was changed until here.
+	for _, s := range c.r.Snapshots {
+		if c.halfDropped(s.Name) {
+			if err := c.rename(c.dropped(s.Name), c.snapshot(s.Name)); err != nil {
+				slog.Warn("put the disk of a snapshot back", "vm", c.r.Name, "snapshot", s.Name, "err", err)
+			}
 		}
-		c.removeFolder(filepath.Dir(path))
 	}
-	if taken != "" {
-		if err := c.rename(taken, c.path(DiskFile)); err != nil {
-			return fmt.Errorf("put the VM's disk back: %w", err)
+	if !f.disk && disk != "" {
+		if err := c.rename(disk, c.path(DiskFile)); err != nil {
+			return fmt.Errorf("put the VM's disk in place: %w", err)
 		}
-		c.removeFolder(filepath.Dir(taken))
+	}
+	if err := c.clean(); err != nil {
+		slog.Warn("disks that are no longer needed are left", "vm", c.r.Name, "err", err)
 	}
 	return nil
+}
+
+// clean drops what interrupted operations left beside DiskFile. One that
+// moves DiskFile away calls it first: ready would take leftovers for its own.
+func (c diskChain) clean() error {
+	f, err := c.look()
+	if err != nil || !f.disk {
+		return err
+	}
+	for _, name := range append(f.next, mergedFile, replacedFile) {
+		err = errors.Join(err, c.remove(c.path(name)))
+	}
+	for _, name := range f.unlisted {
+		if err := c.remove(c.dropped(name)); err != nil {
+			slog.Warn("remove a deleted snapshot's disk", "vm", c.r.Name, "snapshot", name, "err", err)
+		}
+		c.removeFolder(filepath.Dir(c.dropped(name)))
+	}
+	return err
 }
 
 // removeFolder removes folder, if it is an empty one of a snapshot.
@@ -373,40 +411,45 @@ func (c diskChain) removeFolder(folder string) {
 	}
 }
 
-// moved is where a create or first freeze that did not get to save the record
-// moved DiskFile, or "" if none did.
-func (c diskChain) moved(f found) (string, error) {
-	var names []string
-	for _, s := range f.unlisted {
-		names = append(names, filepath.Join(SnapshotsDir, s, DiskFile))
+// successor is the file to be DiskFile, which is missing: the next one of the
+// record, or where an operation that did not get to save its own moved it. ""
+// means there is none.
+func (c diskChain) successor(f found) (string, error) {
+	if next := nextFile(c.r); slices.Contains(f.next, next) {
+		return c.path(next), nil
 	}
-	// A VM with snapshots is not frozen.
-	if f.template && c.r.Template == nil && len(c.r.Snapshots) == 0 {
-		names = append(names, TemplateFile)
+	if f.replaced {
+		return c.path(replacedFile), nil
 	}
-	switch len(names) {
+	var moved []string
+	if f.template && c.r.Template == nil {
+		moved = append(moved, c.path(TemplateFile))
+	}
+	for _, name := range f.unlisted {
+		if ok, err := there(c.snapshot(name)); err != nil {
+			return "", err
+		} else if ok {
+			moved = append(moved, c.snapshot(name))
+		}
+	}
+	// An older glov may have left one more, which the others build on.
+	all := append(slices.Clone(moved), c.path(TemplateFile))
+	for _, s := range c.r.Snapshots {
+		all = append(all, c.snapshot(s.Name))
+	}
+	moved = slices.DeleteFunc(moved, func(parent string) bool {
+		return slices.ContainsFunc(all, func(disk string) bool { return disk != parent && c.builds(disk, parent) })
+	})
+	switch len(moved) {
 	case 0:
 		return "", nil
 	case 1:
-		return c.path(names[0]), nil
+		return moved[0], nil
 	}
-	return "", changed("there is no %s, and vm.json lists none of %s: one of them holds the VM's data, so keep them all", DiskFile, strings.Join(names, ", "))
-}
-
-// checkDropped checks what is left of the disk that an interrupted drop was
-// merging.
-func (c diskChain) checkDropped(f found, moved bool) error {
-	s, err := findSnapshot(c.r, c.r.Head)
-	if err != nil {
-		return changed("%w", err)
+	for i := range moved {
+		moved[i], _ = filepath.Rel(c.d.diskDir(c.r), moved[i])
 	}
-	if moved {
-		return c.check(c.path(DiskFile), c.below(s.Parent))
-	}
-	if f.merging {
-		return c.check(c.path(mergingFile), c.snapshot(s.Name))
-	}
-	return nil
+	return "", changed("there is no %s, and vm.json lists none of %s: one of them holds the VM's data, so keep them all", DiskFile, strings.Join(moved, ", "))
 }
 
 // finishFreeze finishes an interrupted merge into the template, whose record
@@ -420,12 +463,7 @@ func (c diskChain) finishFreeze(f found) error {
 			return err
 		}
 		if err := c.merge(); err != nil {
-			return fmt.Errorf("finish the interrupted glov vm harness install: merge the disk into the template: %w", err)
-		}
-	}
-	for _, name := range f.next {
-		if err := c.remove(c.path(name)); err != nil {
-			return err
+			return c.freezeFailed(err)
 		}
 	}
 	if err := c.build(c.r); err != nil {
@@ -434,18 +472,56 @@ func (c diskChain) finishFreeze(f found) error {
 	return c.place(c.r)
 }
 
-// merge writes DiskFile into the disk below it, under other names meanwhile.
-func (c diskChain) merge() error {
-	merging := c.path(mergingFile)
-	there, err := exists(merging)
-	if err != nil {
+func (c diskChain) freezeFailed(err error) error {
+	return fmt.Errorf("merge the disk into the template: %w (the VM's data is kept, but it cannot start until this finishes: free space on the drive if it is full, then glov vm start %s finishes it)", err, c.r.Name)
+}
+
+func (c diskChain) dropAgain() string {
+	return fmt.Sprintf("the VM's data is kept, but it cannot start until this finishes: free space on the drive if it is full, then run glov snapshot delete %s %s", c.r.Name, c.r.Head)
+}
+
+// moveDisk moves DiskFile to path.
+func (c diskChain) moveDisk(path string) error {
+	err := c.rename(c.path(DiskFile), path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("VM %s has no %s: glov vm reset, glov snapshot revert, or glov snapshot delete of its current snapshot gives it one", c.r.Name, DiskFile)
+	}
+	return err
+}
+
+// prepare drops leftovers and makes sure that DiskFile is as large as the
+// record says, for the disk it is merged into or that is built on it to fit.
+func (c diskChain) prepare() error {
+	if err := c.clean(); err != nil {
 		return err
 	}
-	if !there {
-		if err := c.rename(c.path(DiskFile), merging); err != nil {
-			return err
-		}
+	if ok, err := there(c.path(DiskFile)); err != nil || !ok {
+		return err // moveDisk says what to do
 	}
+	if err := c.d.ResizeDisk(c.path(DiskFile), diskSize(c.r)); err != nil {
+		return fmt.Errorf("make the disk the %d GiB of vm.json: %w (if a glov vm configure %s --disk-size failed before, run it again)", c.r.DiskGiB, err, c.r.Name)
+	}
+	return nil
+}
+
+// startMerge readies DiskFile for merge into the disk below it, parent, of
+// the same size. Until it returns, nothing has changed.
+func (c diskChain) startMerge(parent string) error {
+	if err := c.prepare(); err != nil {
+		return err
+	}
+	if err := c.d.ResizeDisk(parent, diskSize(c.r)); err != nil {
+		return fmt.Errorf("grow the disk below: %w", err)
+	}
+	return c.moveDisk(c.path(mergingFile))
+}
+
+// merge writes mergingFile into its parent and marks it as done. Run again, it
+// goes on from where glovd died. That may be after the merge but before the
+// mark: Microsoft does not support merging a disk again, but with real disks
+// it succeeds and the parent stays right.
+func (c diskChain) merge() error {
+	merging := c.path(mergingFile)
 	if err := c.d.MergeDisk(merging); err != nil {
 		return err
 	}
@@ -470,65 +546,69 @@ func (c diskChain) build(to store.Record) error {
 
 func diskSize(r store.Record) uint64 { return uint64(r.DiskGiB) << 30 }
 
-// place puts the disk built for the saved record to in DiskFile's place, and
-// drops the one that was merged.
+// place puts the disk built for the saved record to in DiskFile's place.
 func (c diskChain) place(to store.Record) error {
 	if err := c.rename(c.path(nextFile(to)), c.path(DiskFile)); err != nil {
 		return fmt.Errorf("put the VM's new disk in place: %w (the next glov vm start does it)", err)
 	}
-	c.tidy()
+	c.d.disks(to).tidy()
 	return nil
 }
 
-// tidy drops a merged disk. One that stays is dropped by the next ready.
+// tidy drops the disk that was merged or replaced. One that stays is dropped
+// by the next ready.
 func (c diskChain) tidy() {
-	if err := c.remove(c.path(mergedFile)); err != nil {
-		slog.Warn("remove a merged disk", "vm", c.r.Name, "err", err)
+	if err := c.clean(); err != nil {
+		slog.Warn("disks that are no longer needed are left", "vm", c.r.Name, "err", err)
 	}
 }
 
-// commit builds to's disk, saves to and puts the disk in place, or puts the
-// files back as c's record says.
-func (c diskChain) commit(to store.Record) (store.Record, error) {
-	err := c.build(to)
+// commit saves to, for which build made a disk or failed with err, and puts
+// that disk in place, or puts DiskFile back from where it was moved.
+func (c diskChain) commit(to store.Record, moved string, err error) (store.Record, error) {
 	if err == nil {
 		err = c.save(to)
 	}
-	if err != nil {
-		return c.r, c.undo(err)
+	if err == nil {
+		return to, c.place(to)
 	}
-	return to, c.place(to)
-}
-
-// undo puts the files back as c's record says and returns err, why, with what
-// became of that.
-func (c diskChain) undo(err error) error {
-	if undo := c.ready(""); undo != nil {
-		return fmt.Errorf("%w (then, putting the disks back: %w; the next glov vm start tries again)", err, undo)
+	if ok, _ := there(moved); ok {
+		if undo := c.rename(moved, c.path(DiskFile)); undo != nil {
+			return c.r, fmt.Errorf("%w (then, putting the disk back: %w; the next glov vm start tries again)", err, undo)
+		}
 	}
-	return err
+	c.tidy()
+	return c.r, err
 }
 
 // take makes DiskFile the disk of new snapshot s, with an empty one on it.
 func (c diskChain) take(s store.Snapshot) (store.Record, error) {
 	snap := c.snapshot(s.Name)
 	// One that vm.json does not list: DiskFile may build on it.
-	if there, err := exists(snap); err != nil {
+	if ok, err := there(snap); err != nil {
 		return c.r, err
-	} else if there {
+	} else if ok {
 		return c.r, fmt.Errorf("VM %s has a %s but no such snapshot in vm.json: pick another name, and keep the folder, as the VM's disk may build on it", c.r.Name, filepath.Join(SnapshotsDir, s.Name))
-	}
-	if err := os.MkdirAll(filepath.Dir(snap), 0o755); err != nil {
-		return c.r, err
-	}
-	if err := c.rename(c.path(DiskFile), snap); err != nil {
-		os.Remove(filepath.Dir(snap))
-		return c.r, err
 	}
 	to := c.r
 	s.Parent = c.r.Head
 	to.Snapshots, to.Head = append(slices.Clone(c.r.Snapshots), s), s.Name
-	return c.commit(to)
+	return c.keep(to, snap)
+}
+
+// keep makes DiskFile the disk at path, which the record to has below a new
+// one.
+func (c diskChain) keep(to store.Record, path string) (store.Record, error) {
+	if err := c.prepare(); err != nil {
+		return c.r, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return c.r, err
+	}
+	if err := c.moveDisk(path); err != nil {
+		return c.r, err
+	}
+	return c.commit(to, path, c.build(to))
 }
 
 // startOver drops DiskFile for an empty disk on snapshot head, or on the
@@ -540,10 +620,21 @@ func (c diskChain) startOver(head string) (store.Record, error) {
 			return c.r, changed("%w", err)
 		}
 	}
+	if err := c.clean(); err != nil {
+		return c.r, err
+	}
 	to := c.r
 	to.Head = head
 	to.Disk++
-	return c.commit(to)
+	// Before the record is saved: a disk in use cannot be moved.
+	replaced := c.path(replacedFile)
+	err := c.build(to)
+	if err == nil {
+		if err = c.rename(c.path(DiskFile), replaced); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+	}
+	return c.commit(to, replaced, err)
 }
 
 // freeze makes DiskFile the template t, or merges it into the one there is,
@@ -553,25 +644,30 @@ func (c diskChain) freeze(t store.Template) (store.Record, error) {
 	to.Template = &t
 	template := c.path(TemplateFile)
 	if c.r.Template == nil {
-		if there, err := exists(template); err != nil {
+		if ok, err := there(template); err != nil {
 			return c.r, err
-		} else if there {
+		} else if ok {
 			return c.r, fmt.Errorf("VM %s has a %s but no template in vm.json: keep the file, as the VM's disk may build on it, and use a new VM (glov vm create) for the template", c.r.Name, TemplateFile)
 		}
-		if err := c.rename(c.path(DiskFile), template); err != nil {
-			return c.r, err
-		}
-		return c.commit(to)
+		return c.keep(to, template)
 	}
-	// DiskFile may have grown (glov vm configure); the template must be as
-	// large to take it.
-	if err := c.d.ResizeDisk(template, diskSize(c.r)); err != nil {
-		return c.r, fmt.Errorf("grow the template: %w", err)
+	if err := c.startMerge(template); err != nil {
+		return c.r, err
 	}
 	if err := c.merge(); err != nil {
-		return c.r, fmt.Errorf("merge the disk into the template: %w (the disk is kept: the next glov vm start or glov vm harness install finishes this)", err)
+		return c.r, c.freezeFailed(err)
 	}
-	return c.commit(to)
+	err := c.build(to)
+	if err == nil {
+		err = c.save(to)
+	}
+	if err != nil {
+		if undo := c.ready(""); undo != nil {
+			err = fmt.Errorf("%w (then, making the VM's new disk: %w; the next glov vm start tries again)", err, undo)
+		}
+		return c.r, err
+	}
+	return to, c.place(to)
 }
 
 // drop removes snapshot name, which no other one builds on. If DiskFile does,
@@ -584,35 +680,34 @@ func (c diskChain) drop(name string) (store.Record, error) {
 	}
 	to := c.r
 	to.Snapshots = slices.DeleteFunc(slices.Clone(c.r.Snapshots), func(o store.Snapshot) bool { return o.Name == name })
-	if c.r.Head == name {
-		to.Head = s.Parent
-		if err := c.mergeHead(); err != nil {
-			return c.r, err
-		}
-		if err := c.save(to); err != nil {
-			return c.r, fmt.Errorf("%w (%s)", err, c.dropAgain())
-		}
-		c.tidy()
-	} else {
-		// Under its own name, it would look like one an interrupted take
-		// moved there. It may be gone: nothing needs it.
-		err := c.rename(c.snapshot(name), c.dropped(name))
-		if err == nil || errors.Is(err, fs.ErrNotExist) {
-			err = c.save(to)
-		}
-		if err != nil {
-			return c.r, c.undo(err)
-		}
-		if err := c.remove(c.dropped(name)); err != nil {
-			slog.Warn("remove a deleted snapshot's disk", "vm", c.r.Name, "snapshot", name, "err", err)
-		}
+	if c.r.Head != name {
+		return c.dropAside(to, name)
 	}
-	c.removeFolder(filepath.Dir(c.snapshot(name)))
+	to.Head = s.Parent
+	if err := c.mergeHead(); err != nil {
+		return c.r, err
+	}
+	if err := c.save(to); err != nil {
+		return c.r, fmt.Errorf("%w (%s)", err, c.dropAgain())
+	}
+	c.d.disks(to).tidy()
 	return to, nil
 }
 
-func (c diskChain) dropAgain() string {
-	return fmt.Sprintf("the disk is kept: run glov snapshot delete %s %s again to finish", c.r.Name, c.r.Head)
+// dropAside saves to, which lacks snapshot name, and removes its disk, which
+// DiskFile does not build on and which may be gone already.
+func (c diskChain) dropAside(to store.Record, name string) (store.Record, error) {
+	// Under its own name, it would look like one that keep moved there.
+	err := c.rename(c.snapshot(name), c.dropped(name))
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		err = c.save(to)
+	}
+	if err != nil {
+		c.ready("") // which puts it back, or else the next one does
+		return c.r, err
+	}
+	c.d.disks(to).tidy()
+	return to, nil
 }
 
 // mergeHead merges DiskFile into the snapshot it builds on, which becomes
@@ -622,21 +717,23 @@ func (c diskChain) mergeHead() error {
 	if err != nil {
 		return err
 	}
+	if !f.head {
+		return nil // it is DiskFile already
+	}
 	snap := c.snapshot(c.r.Head)
-	if !f.merged {
-		// DiskFile may have grown since (glov vm configure); the snapshot
-		// must be as large to take it.
-		if err := c.d.ResizeDisk(snap, diskSize(c.r)); err != nil {
-			return fmt.Errorf("grow the snapshot: %w", err)
+	if f.disk {
+		if err := c.startMerge(snap); err != nil {
+			return err
 		}
+	}
+	// Without any of them, an older glov had merged and removed DiskFile.
+	if f.disk || f.merging {
 		if err := c.merge(); err != nil {
 			return fmt.Errorf("merge the disk into the snapshot: %w (%s)", err, c.dropAgain())
 		}
 	}
-	if f.head {
-		if err := c.rename(snap, c.path(DiskFile)); err != nil {
-			return fmt.Errorf("%w (%s)", err, c.dropAgain())
-		}
+	if err := c.rename(snap, c.path(DiskFile)); err != nil {
+		return fmt.Errorf("%w (%s)", err, c.dropAgain())
 	}
 	return nil
 }

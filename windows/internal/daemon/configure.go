@@ -67,7 +67,7 @@ func (d *Daemon) configure(caller string, p api.ConfigureParams) (api.VMInfo, er
 	if p.MemoryMiB != 0 {
 		r.MemoryMiB = p.MemoryMiB
 	}
-	if err := d.Store.Save(r); err != nil {
+	if err := d.disks(r).save(r); err != nil {
 		return api.VMInfo{}, err
 	}
 	slog.Info("VM configured", "vm", r.Name, "cpus", r.CPUs, "memoryMiB", r.MemoryMiB, "diskGiB", r.DiskGiB)
