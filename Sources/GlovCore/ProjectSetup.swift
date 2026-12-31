@@ -46,8 +46,26 @@ extension VMConfig.Project {
     }
 
     /// Records `step` as done.
-    public mutating func finish(_ step: ProjectSetupStep) {
-        pending?.removeAll { $0 == step.text }
-        if pending?.isEmpty == true { pending = nil }
+    public mutating func finish(_ step: ProjectSetupStep) { pending?.removeAll { $0 == step.text } }
+
+    /// Whether `step` is still to do. Without a record, as an older glovd leaves it, nothing says it is not.
+    public func awaits(_ step: ProjectSetupStep) -> Bool { pending?.contains(step.text) ?? true }
+
+    /// Ends each pending step that gives something the change from `before` to `after` took away: a secret of the step's
+    /// harness, or for the git remotes a repository, a git secret or a host of one. The next run would give it again
+    /// without asking. `git` are the defined git secrets.
+    public mutating func endSteps(from before: VMConfig.Egress, to after: VMConfig.Egress, profiles: [HarnessProfile], git: [GitSignIn.Entry]) {
+        func gone(_ old: [String]?, _ now: [String]?) -> Set<String> { Set(old ?? []).subtracting(now ?? []) }
+        let secrets = gone(before.secrets, after.secrets)
+        let hosts = Set(gone(before.allow, after.allow).compactMap(EgressPolicy.canonical))
+        let remotes = !gone(before.repos, after.repos).isEmpty
+            || git.contains { secrets.contains($0.name) || !hosts.isDisjoint(with: $0.hosts) }
+        pending?.removeAll { text in
+            switch ProjectSetupStep(text) {
+            case .remotes: remotes
+            case .secrets(let harness): profiles.first { $0.name == harness }?.secrets.contains { secrets.contains($0.name) } == true
+            case nil: false
+            }
+        }
     }
 }

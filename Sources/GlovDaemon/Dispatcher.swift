@@ -269,11 +269,12 @@ public actor Dispatcher {
         case Method.secretRemove:
             let p = try params.decode(Params.Secret.self)
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
+            let deleted = try await secrets.definition(name)
             guard try await secrets.remove(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
             let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
             var saved: [SavedSettings] = []
             for vm in holders {
-                saved.append(try await editEgress(vm, .forget(name: name), linux: true))
+                saved.append(try await editEgress(vm, .forget(name: name), linux: true, deleted: deleted))
             }
             try await guestFollows(saved)
             return .object([:])
@@ -934,13 +935,27 @@ public actor Dispatcher {
     /// Applies `edit` to an isolated VM's egress settings in vm.json through `GlovHome.change`, so no other vm.json writer
     /// (`glov share add` included) loses it, and under the VM's lock so it waits for a snapshot revert. The proxy
     /// re-reads vm.json for every connection, so this applies to the next one; the guest follows with `guestFollows`.
+    /// What the edit takes away ends the project setup step that gives it, in the same write (`VMConfig.Project.endSteps`);
+    /// `deleted` is a secret whose definition is gone already.
     private func editEgress(
-        _ name: String, _ edit: VMConfig.Egress.Edit, linux: Bool = false, requests: Set<GuestSettingChange.Request> = []
+        _ name: String, _ edit: VMConfig.Egress.Edit, linux: Bool = false, requests: Set<GuestSettingChange.Request> = [],
+        deleted: SecretDefinition? = nil
     ) async throws -> SavedSettings {
         try await exclusive(name) {
+            var definitions = [deleted].compactMap(\.self)
+            do { definitions += try await self.secrets.list() } catch {
+                DaemonLog.write("\(name): cannot read the secrets, so a git secret taken away ends no setup step: \(error)")
+            }
+            let git = definitions.compactMap { d in d.forge.map { GitSignIn.Entry(name: d.name, forge: $0, hosts: d.hosts) } }
+            let profiles = await self.harnessProfiles
             let tmpfs = await self.tmpfsDeclared(try self.isolatedConfig(name, linux: linux))
             do {
-                return try self.home.change(name, requests: requests) { $0.egress = try ($0.egress ?? .init()).applying(edit, vm: name, tmpfs: tmpfs) }
+                return try self.home.change(name, requests: requests) {
+                    let before = $0.egress ?? .init()
+                    let after = try before.applying(edit, vm: name, tmpfs: tmpfs)
+                    $0.egress = after
+                    $0.project?.endSteps(from: before, to: after, profiles: profiles, git: git)
+                }
             } catch let refusal as VMConfig.Egress.Refusal {
                 throw RPCError(code: refusal.code == .plainSecrets ? RPCError.plainSecrets : RPCError.failed, message: refusal.message)
             }

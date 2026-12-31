@@ -439,7 +439,7 @@ struct VMCommand: AsyncParsableCommand {
         }
 
         /// The shares glov itself gives a Linux VM, checked: the harnesses' conversation records and the project's.
-        private func initialShares(_ home: GlovHome) throws -> [VMConfig.Share] {
+        func initialShares(_ home: GlovHome) throws -> [VMConfig.Share] {
             var probe = VMConfig(name: name, directory: home.directory(of: name), firmwareCode: "")
             if recordsSessions {
                 let records = HarnessSessions.share(home: home.path, vm: name)
@@ -453,6 +453,20 @@ struct VMCommand: AsyncParsableCommand {
         }
 
         private var recordsSessions: Bool { engine == .vz && isolated && !harness.isEmpty && !noSessions }
+
+        func linuxProvisioner(image: String, guestService: String, shares: [VMConfig.Share]) throws -> LinuxProvisioner {
+            var provisioner = LinuxProvisioner(
+                name: name, image: image, cpus: cpus ?? 2, memory: memory ?? "4G",
+                diskSize: VMConfig.bytes(diskSize ?? "32G") ?? 0, guestServiceBinary: guestService)
+            provisioner.isolated = isolated
+            provisioner.storage = storage
+            provisioner.harnesses = try harnesses()
+            // A new VM has no grants yet, so nothing it holds needs confirming.
+            provisioner.egressOpen = egress == .open
+            provisioner.shares = shares
+            provisioner.project = project
+            return provisioner
+        }
 
         /// Creates the VM; true when it is one to start and wait for (a Linux VM or a Windows install, not a registered disk).
         private func make(_ home: GlovHome) async throws -> Bool {
@@ -469,17 +483,7 @@ struct VMCommand: AsyncParsableCommand {
                 // Provisioning downloads and waits for tools, so it runs off the cooperative pool.
                 let config = try await Blocking.run { [self] in
                     let guestService = try agent ?? GuestServiceDistribution.target(os: "linux").path
-                    var provisioner = LinuxProvisioner(
-                        name: name, image: try image ?? (distro ?? .ubuntu).image(), cpus: cpus ?? 2, memory: memory ?? "4G",
-                        diskSize: VMConfig.bytes(diskSize ?? "32G") ?? 0, guestServiceBinary: guestService)
-                    provisioner.isolated = isolated
-                    provisioner.storage = storage
-                    provisioner.harnesses = try harnesses()
-                    // A new VM has no grants yet, so nothing it holds needs confirming.
-                    provisioner.egressOpen = egress == .open
-                    provisioner.shares = initial
-                    provisioner.project = project
-                    return try provisioner.create(in: home)
+                    return try linuxProvisioner(image: try image ?? (distro ?? .ubuntu).image(), guestService: guestService, shares: initial).create(in: home)
                 }
                 printStorage(config)
                 try addShares(in: home)

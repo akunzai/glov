@@ -38,7 +38,7 @@ struct AgentCommand: AsyncParsableCommand {
     @Flag(help: "Start another session instead of attaching the harness's own.") var new = false
     @Option(help: "On a new VM: git (the default: the project reaches the guest as commits, in a repository on its disk) or live (the folder itself is shared read-write, .git included). A VM keeps its mode.")
     var sync: VMConfig.Project.Sync?
-    @Flag(help: "On a new VM, let it reach the repositories of the project's git remotes without asking (needed without a terminal).")
+    @Flag(help: "Let the VM reach the repositories of the project's git remotes without asking (needed without a terminal). Only while that is not settled: on a new VM, or one whose question nobody answered.")
     var allowRemotes = false
     @Flag(help: "Run the harness in herdr: the VM becomes a herdr-core machine (glov warns what that lets the guest do) and herdr-app shows it in a space of that machine, or this terminal attaches with hc.")
     var herdr = false
@@ -98,7 +98,7 @@ struct AgentCommand: AsyncParsableCommand {
             vm: name, project: project, home: home, terminal: isatty(STDIN_FILENO) == 1,
             ask: { question in
                 FileHandle.standardError.write(Data(question.utf8))
-                return readLine()
+                return ProjectSetup.answer(readLine(strippingNewline: false))
             },
             allowRemotes: allowRemotes, allowPlainSecrets: allowPlainSecrets, say: say, call: { try await client.call($0, $1) })
 
@@ -119,12 +119,12 @@ struct AgentCommand: AsyncParsableCommand {
             if let egress, (config.egress?.open == true) != (egress == .open) {
                 throw Failure("VM \(name) already exists with egress \(config.egress?.open == true ? "open" : "restricted"): change it with glov vm configure \(name) --egress \(egress.rawValue)")
             }
-            try await setup.finish(resuming: true)
+            try await setup.finish(resuming: true, wanted: profile.name)
         } else {
             _ = try HostConfig.maxMiB()  // the install would refuse a bad value once the VM is there
             mode = try chooseSync(project)
             try await create(name, project: project, profile: profile, mode: mode, home: home)
-            try await setup.finish(resuming: false)
+            try await setup.finish(resuming: false, wanted: profile.name)
         }
 
         let info = try await client.call(Method.vmStatus, Params.VM(vm: name), as: Results.VMInfo.self)
@@ -141,12 +141,8 @@ struct AgentCommand: AsyncParsableCommand {
             _ = try await client.call(Method.vmWait, Params.Wait(vm: name, state: "guest-ready", timeout: Self.readyTimeout), as: Results.VMInfo.self)
         }
         if try home.loadConfig(name).harnesses?.contains(profile.name) != true {
-            // A project's VM takes each harness the first time it is asked for. The install may fail or be interrupted
-            // after the harness is added.
-            let secrets = ProjectSetupStep.secrets(harness: profile.name)
-            try setup.expect(secrets)
-            try await HarnessCommand.Add.parse([name, profile.name]).run()
-            try await setup.complete(secrets)
+            // A project's VM takes each harness the first time it is asked for.
+            try await setup.add(profile.name) { try await HarnessCommand.Add.parse([name, profile.name]).run() }
         } else if try await run(client, name, ["test", "-x", "/usr/local/bin/" + profile.command], as: "system").code != 0 {
             try await HarnessCommand.Install.parse([name]).run()
         }

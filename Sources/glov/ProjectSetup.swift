@@ -17,6 +17,9 @@ struct ProjectSetup {
     /// A call to glovd.
     let call: (_ method: String, _ params: JSONValue) async throws -> JSONValue
 
+    /// `line` as an answer: nil without its line end, since the input ended before Enter.
+    static func answer(_ line: String?) -> String? { line?.last?.isNewline == true ? line : nil }
+
     /// The shares of a live project's VM: the project, and the repository of a worktree, whose `.git` names it. Checked
     /// before the VM is created.
     static func shares(project: String, sync: VMConfig.Project.Sync, home: GlovHome) throws -> [VMConfig.Share] {
@@ -30,7 +33,9 @@ struct ProjectSetup {
     }
 
     /// Does every pending step but the secrets of a harness the VM does not have yet, which wait for the run that adds it.
-    func finish(resuming: Bool) async throws {
+    /// A failure ends the run, except for the secrets of a harness other than `wanted`, the one asked for: those are left
+    /// pending with a warning.
+    func finish(resuming: Bool, wanted: String) async throws {
         let config = try home.loadConfig(vm)
         let steps = (config.project?.pending ?? []).compactMap(ProjectSetupStep.init).filter { step in
             if case .secrets(let harness) = step { return config.harnesses?.contains(harness) == true }
@@ -38,7 +43,12 @@ struct ProjectSetup {
         }
         guard !steps.isEmpty else { return }
         if resuming { say("finishing the setup of \(vm): \(steps.map(\.summary).joined(separator: ", "))") }
-        for step in steps { try await complete(step) }
+        for step in steps {
+            do { try await complete(step) } catch {
+                guard case .secrets(let harness) = step, harness != wanted, !(error is CancellationError) else { throw error }
+                say("warning: \(step.summary): \(error); the next run tries again")
+            }
+        }
     }
 
     /// Records `step` as pending. A VM made before projects were recorded keeps no record.
@@ -46,8 +56,18 @@ struct ProjectSetup {
         _ = try home.update(vm) { $0.project?.expect(step) }
     }
 
-    /// Does `step`, and records it as done unless nobody answered its question.
+    /// Adds `harness` with `add` and grants its secrets, pending from before: `add` may fail or be interrupted after the
+    /// harness is there.
+    func add(_ harness: String, _ add: () async throws -> Void) async throws {
+        try expect(.secrets(harness: harness))
+        try await add()
+        try await complete(.secrets(harness: harness))
+    }
+
+    /// Does `step`, and records it as done unless nobody answered its question or the step ended meanwhile
+    /// (`stillPending`).
     func complete(_ step: ProjectSetupStep) async throws {
+        guard try stillPending(step) else { return }
         let done = switch step {
         case .secrets(let harness): try await grantStoredSecrets(try HarnessProfile.named(harness))
         case .remotes: try await allowProjectRepos()
@@ -55,11 +75,20 @@ struct ProjectSetup {
         if done { _ = try home.update(vm) { $0.project?.finish(step) } }
     }
 
-    /// Grants the profile's secrets that the owner has stored, and says which are not.
+    /// Whether `step` is still to do: another run may have done it, or the owner may have taken back what it gives, which
+    /// ends it.
+    private func stillPending(_ step: ProjectSetupStep) throws -> Bool {
+        guard try home.loadConfig(vm).project?.awaits(step) == false else { return true }
+        say("\(step.summary): done or taken back meanwhile, so left as it is")
+        return false
+    }
+
+    /// Grants the profile's secrets that the owner has stored, and says which are not. False when the step ended meanwhile.
     private func grantStoredSecrets(_ profile: HarnessProfile) async throws -> Bool {
         let defined = Set(try await secrets().map(\.name))
         let grant = profile.secrets.map(\.name).filter(defined.contains)
         if !grant.isEmpty {
+            guard try stillPending(.secrets(harness: profile.name)) else { return false }
             var answered = false, allowed = false
             do {
                 try await confirmingPlainSecrets(
@@ -87,7 +116,7 @@ struct ProjectSetup {
     }
 
     /// Lets the VM reach the repositories of the project's remotes, grants the git secrets of their hosts and allows
-    /// those hosts, once the owner confirms (`ProjectRemotes`). False when nobody answered.
+    /// those hosts, once the owner confirms (`ProjectRemotes`). False when nobody answered or the step ended meanwhile.
     private func allowProjectRepos() async throws -> Bool {
         let repos = ProjectAgent.remoteRepos(project: project)
         guard !repos.isEmpty else { return true }
@@ -115,6 +144,7 @@ struct ProjectSetup {
             say("not applied; glov secret repos \(vm) add <repo> and glov secret grant \(vm) <secret> do it by hand")
             return true
         }
+        guard try stillPending(.remotes) else { return false }
         if allowRemotes { for r in repos where !known.contains(r.text) { say("warning: applying new remote \(r.text)") } }
         _ = try await call(Method.secretRepos, Params.SecretRepos(vm: vm, add: repos.map(\.text)))
         if !git.isEmpty {
