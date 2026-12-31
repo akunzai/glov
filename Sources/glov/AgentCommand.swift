@@ -12,7 +12,7 @@ struct AgentCommand: AsyncParsableCommand {
             Also run as glov claude, glov codex or glov agy. The project is the git root of the current directory (the \
             directory itself outside git); its VM is named after it. The first run creates an isolated VM with the harness, \
             grants the secrets of the harness you have stored (glov secret set) and installs the harness; later runs start the VM if it is stopped, and add a harness it does not \
-            have yet (glov vm harness add). The harness runs in a tmux \
+            have yet (glov vm harness add), and finish what an earlier run did not (a question left unanswered, a step that failed). The harness runs in a tmux \
             session as the guest user in the project directory: detach with Ctrl-b d and it keeps running; run the same \
             command again to attach. When the harness exits the session ends; glov claude -c continues its last \
             conversation. --new starts another session. Other arguments go to the harness (after -- if one is --new).
@@ -94,6 +94,13 @@ struct AgentCommand: AsyncParsableCommand {
         let name = ProjectAgent.vmName(project: project)
         let client = daemonClient()
         say("\(project): VM \(name)")
+        let setup = ProjectSetup(
+            vm: name, project: project, home: home, terminal: isatty(STDIN_FILENO) == 1,
+            ask: { question in
+                FileHandle.standardError.write(Data(question.utf8))
+                return readLine()
+            },
+            allowRemotes: allowRemotes, allowPlainSecrets: allowPlainSecrets, say: say, call: { try await client.call($0, $1) })
 
         let mode: VMConfig.Project.Sync
         if home.vmNames().contains(name) {
@@ -112,10 +119,12 @@ struct AgentCommand: AsyncParsableCommand {
             if let egress, (config.egress?.open == true) != (egress == .open) {
                 throw Failure("VM \(name) already exists with egress \(config.egress?.open == true ? "open" : "restricted"): change it with glov vm configure \(name) --egress \(egress.rawValue)")
             }
+            try await setup.finish(resuming: true)
         } else {
             _ = try HostConfig.maxMiB()  // the install would refuse a bad value once the VM is there
             mode = try chooseSync(project)
-            try await create(name, project: project, profile: profile, mode: mode, home: home, client: client)
+            try await create(name, project: project, profile: profile, mode: mode, home: home)
+            try await setup.finish(resuming: false)
         }
 
         let info = try await client.call(Method.vmStatus, Params.VM(vm: name), as: Results.VMInfo.self)
@@ -132,9 +141,12 @@ struct AgentCommand: AsyncParsableCommand {
             _ = try await client.call(Method.vmWait, Params.Wait(vm: name, state: "guest-ready", timeout: Self.readyTimeout), as: Results.VMInfo.self)
         }
         if try home.loadConfig(name).harnesses?.contains(profile.name) != true {
-            // A project's VM takes each harness the first time it is asked for.
+            // A project's VM takes each harness the first time it is asked for. The install may fail or be interrupted
+            // after the harness is added.
+            let secrets = ProjectSetupStep.secrets(harness: profile.name)
+            try setup.expect(secrets)
             try await HarnessCommand.Add.parse([name, profile.name]).run()
-            try await grantStoredSecrets(name, profile: profile, client: client)
+            try await setup.complete(secrets)
         } else if try await run(client, name, ["test", "-x", "/usr/local/bin/" + profile.command], as: "system").code != 0 {
             try await HarnessCommand.Install.parse([name]).run()
         }
@@ -305,78 +317,17 @@ struct AgentCommand: AsyncParsableCommand {
         }
     }
 
-    private func create(_ name: String, project: String, profile: HarnessProfile, mode: VMConfig.Project.Sync, home: GlovHome, client: DaemonClient) async throws {
-        let share = mode == .live ? try ProjectShare.samePath(project, name: ProjectAgent.shareName, home: home) : nil
-        try await VMCommand.Create.parse([name, "--engine", "vz", "--isolated", "--no-start", "--harness", profile.name] + (egress.map { ["--egress", $0.rawValue] } ?? [])).run()
-        _ = try home.update(name) { config in config.project = .init(path: project, sync: mode) }
-        if let share {
-            // Same path in the guest, which `glov share add` refuses (/Users is not a mount root).
-            _ = try home.update(name) { config in config = try config.adding(share) }
-            say("shared \(project) read-write at the same path in \(name)")
-            if let git = ProjectAgent.gitDirectory(project: project) {
-                // A worktree's .git names its repository's; without it git fails in the guest.
-                let repo = try ProjectShare.samePath(git, name: ProjectAgent.gitShareName, home: home)
-                _ = try home.update(name) { config in config = try config.adding(repo) }
-                say("shared its repository \(git) read-write at the same path too (a worktree's git data lives there)")
-            }
-        } else {
-            say("\(name) gets \(project) through git: a repository at the same path on its own disk")
-        }
-        try await grantStoredSecrets(name, profile: profile, client: client)
-        try await allowProjectRepos(name, project: project, home: home, client: client)
-    }
-
-    /// Lets the VM reach the repositories of the project's remotes, grants the git secrets of their hosts and allows
-    /// those hosts, once the owner confirms (`ProjectRemotes`).
-    private func allowProjectRepos(_ name: String, project: String, home: GlovHome, client: DaemonClient) async throws {
-        let repos = ProjectAgent.remoteRepos(project: project)
-        guard !repos.isEmpty else { return }
-        let store = ProjectRemotes(home: home.path)
-        let known = store.confirmed(project)
-        let hosts = Set(repos.map(\.host))
-        let git = try await client.call(Method.secretList, Params.Secret(), as: Results.Secrets.self).secrets.filter { s in
-            guard let f = s.forge.flatMap(Forge.init(rawValue:)) else { return false }
-            return !hosts.isDisjoint(with: GitSignIn.Entry(name: s.name, forge: f, hosts: s.hosts).gitHosts)
-        }
-        let allow = git.flatMap(\.hosts).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let anyNew = repos.contains { !known.contains($0.text) }
-        say("the project's git remotes name\(anyNew ? " (new: not confirmed for this project before; a guest may have added it)" : ""):")
-        for r in repos { say("  \(known.contains(r.text) ? "" : "new: ")\(r.text)") }
-        if !git.isEmpty { say("  git sign-in \(git.map(\.name).joined(separator: ", ")), allowing \(allow.joined(separator: ", "))") }
-        let terminal = isatty(STDIN_FILENO) == 1
-        let apply = ProjectRemotes.apply(anyNew: anyNew, isTerminal: terminal, allowFlag: allowRemotes) {
-            FileHandle.standardError.write(Data("let \(name) reach them? [\(anyNew ? "y/N" : "Y/n")] ".utf8))
-            return readLine()
-        }
-        guard apply else {
-            say(terminal ? "not applied; glov secret repos \(name) add <repo> and glov secret grant \(name) <secret> do it by hand"
-                : "not applied without a terminal; run with --allow-remotes, or glov secret repos \(name) add <repo> by hand")
-            return
-        }
-        if allowRemotes { for r in repos where !known.contains(r.text) { say("warning: applying new remote \(r.text)") } }
-        _ = try await client.call(Method.secretRepos, Params.SecretRepos(vm: name, add: repos.map(\.text)), as: Results.SecretRepos.self)
-        if !git.isEmpty {
-            _ = try await client.call(Method.secretGrant, Params.SecretGrant(vm: name, names: git.map(\.name)), as: Results.SecretGrants.self)
-            _ = try await client.call(Method.egressAllow, Params.Egress(vm: name, hosts: allow), as: Results.Egress.self)
-        }
-        try store.confirm(project, repos)
-        say("\(name) may reach \(repos.map(\.text).joined(separator: ", ")) (glov secret repos \(name) to change)")
-    }
-
-    /// Grants the profile's secrets that the owner has stored, and says which are not.
-    private func grantStoredSecrets(_ name: String, profile: HarnessProfile, client: DaemonClient) async throws {
-        let defined = Set(try await client.call(Method.secretList, Params.Secret(), as: Results.Secrets.self).secrets.map(\.name))
-        let grant = profile.secrets.map(\.name).filter(defined.contains)
-        if !grant.isEmpty {
-            _ = try await confirmingPlainSecrets(allow: allowPlainSecrets) { allow in
-                try await client.call(Method.secretGrant, Params.SecretGrant(vm: name, names: grant, allowPlainSecrets: allow ? true : nil), as: Results.SecretGrants.self)
-            }
-            say("granted \(grant.joined(separator: ", ")) to \(name)")
-        }
-        let missing = profile.secrets.map(\.name).filter { !defined.contains($0) }
-        if !missing.isEmpty {
-            say("not stored yet: \(missing.joined(separator: ", ")); glov secret set <name> --host <host>, then glov secret grant \(name) <name> "
-                + "(or glov secret login \(name) \(profile.name) for a subscription)")
+    private func create(_ name: String, project: String, profile: HarnessProfile, mode: VMConfig.Project.Sync, home: GlovHome) async throws {
+        let shares = try ProjectSetup.shares(project: project, sync: mode, home: home)
+        var create = try VMCommand.Create.parse([name, "--engine", "vz", "--isolated", "--no-start", "--harness", profile.name] + (egress.map { ["--egress", $0.rawValue] } ?? []))
+        create.project = .init(path: project, sync: mode, pending: ProjectSetupStep.initial(harness: profile.name, repository: Self.isRepository(project)))
+        create.projectShares = shares
+        try await create.run()
+        if mode == .git { say("\(name) gets \(project) through git: a repository at the same path on its own disk") }
+        for share in shares {
+            say(share.name == ProjectAgent.shareName
+                ? "shared \(project) read-write at the same path in \(name)"
+                : "shared its repository \(share.hostPath) read-write at the same path too (a worktree's git data lives there)")
         }
     }
 

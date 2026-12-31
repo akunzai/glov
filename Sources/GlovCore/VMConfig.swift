@@ -58,10 +58,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
         /// The project's root on this Mac, which is also the repository's (git) or the share's (live) path in the guest.
         public var path: String
         public var sync: Sync
+        /// The setup steps not done yet (`ProjectSetupStep.text`). Nil when none is, as for a VM made before this was
+        /// recorded.
+        public var pending: [String]?
 
-        public init(path: String, sync: Sync) {
+        public init(path: String, sync: Sync, pending: [ProjectSetupStep] = []) {
             self.path = path
             self.sync = sync
+            self.pending = pending.isEmpty ? nil : pending.map(\.text)
         }
     }
 
