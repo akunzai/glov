@@ -124,6 +124,11 @@ import Testing
         #expect(message?.contains("saved, but box: cannot deliver tmpfs secrets (cred)") == true)
         #expect(message?.contains("VALUE") == false)
         #expect(try f.home.loadConfig("box").egress?.secrets == ["cred"])
+        // The run that granted it saw a failure and left its step pending; a revoke ends the step, reported as failed or not.
+        _ = try f.home.update("box") { $0.project = .init(path: "/p", sync: .git, pending: [.secrets(harness: "t"), .remotes]) }
+        _ = try await f.call(Method.secretRevoke, Params.SecretGrant(vm: "box", names: ["cred"]))
+        #expect(try f.home.loadConfig("box").egress?.secrets == nil)
+        #expect(try f.home.loadConfig("box").project?.pending == ["remotes"])
         await f.cleanup()
     }
 

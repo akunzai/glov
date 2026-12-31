@@ -53,6 +53,13 @@ glov claude -c            # other arguments go to the harness: here, continue it
 - The first run creates the VM with `--isolated --harness <name>`, grants the secrets of the harness that you have
   stored (`glov secret set`), says which are missing, and runs `glov vm harness install`. Later runs start the VM if it
   is stopped. The VM keeps its state between sessions: it is never reverted.
+- vm.json keeps what is left of that setup (`project.pending`): a step that failed or was interrupted, or a question
+  nobody answered (Ctrl-C, the end of the input, no terminal), is done or asked by the next `glov claude`, `codex` or
+  `agy`, which says so in one line. A no counts as an answer, and what is done is never done again, so a grant or share
+  you remove stays away. Removing something a step gives ends that step even while it is left: a harness's secret
+  (revoked or deleted) for that harness's secrets; a repository or a git secret for the git remotes. A
+  failure with the secrets of another harness than the one you run is a warning, and stays for the next run. A VM made
+  before glov kept this counts as set up.
 - The install includes gh, glab and mise. For Docker, run `glov vm harness install <vm> --with docker` once and allow
   the registries you use ([networking.md](networking.md#tools-in-a-harness-vm)).
 - The harness runs as the guest user in a tmux session named after it, in the project directory. Detach with Ctrl-b d
@@ -152,7 +159,7 @@ git or the project's tools on the Mac after a session; for unattended work, use 
 On the Windows edition `glov claude` (`codex`, `agy`, `glov agent <harness>`) reaches the project through git by
 default, so nothing the guest writes lands in the working tree on Windows. A new VM asks for the mode in a terminal
 (`git`, the default, or `live`); `--sync git|live` chooses it without asking. A VM keeps its mode: delete it to change
-the mode. In git mode:
+the mode. A setup left unfinished is finished by the next run, as on the Mac. In git mode:
 
 - The project must be a git repository. The VM's own repository is at the project's `/mnt/<drive>/<path>` on the
   guest's disk. It commits under your `user.name` and `user.email`, unsigned: your signing key stays on Windows. Its

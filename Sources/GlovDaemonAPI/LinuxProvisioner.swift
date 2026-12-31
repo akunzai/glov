@@ -25,6 +25,12 @@ public struct LinuxProvisioner {
     public var harnesses: [HarnessProfile] = []
     /// Keep the disk and snapshots in `<storage>/<name>` instead of the VM directory (`GlovHome.makeStorage`).
     public var storage: String?
+    /// Isolated VMs: egress mode open.
+    public var egressOpen = false
+    /// Shares and the project of a `glov <harness>` VM, which vm.json has from its first write: a VM never exists without
+    /// them. The caller has checked the shares.
+    public var shares: [VMConfig.Share] = []
+    public var project: VMConfig.Project?
     /// Runs a tool and returns its exit status; output never reaches the terminal, so nothing secret can.
     var run: (String, [String]) throws -> (status: Int32, output: String) = LinuxProvisioner.runTool
     /// Finds `glov-image`, which converts a qcow2 image.
@@ -69,7 +75,7 @@ public struct LinuxProvisioner {
                 name: name, directory: dir, engine: .vz, cpus: cpus, memory: memory, disk: disk,
                 firmwareCode: "", firmwareVars: dir + "/efi-vars.fd", tpm: false, sshPort: nil,
                 extraDrives: [.init(path: Self.seedPath(dir), cdrom: true)], macAddress: isolated ? nil : Self.randomMACAddress(),
-                isolated: isolated, egress: isolated ? egress : nil, harnesses: harnesses.isEmpty ? nil : harnesses.map(\.name), storage: data)
+                shares: shares, isolated: isolated, egress: isolated ? egress : nil, harnesses: harnesses.isEmpty ? nil : harnesses.map(\.name), project: project, storage: data)
             try home.create(config)
             return try home.loadConfig(name)
         } catch {
@@ -81,7 +87,7 @@ public struct LinuxProvisioner {
     var egress: VMConfig.Egress {
         var allow: [String] = []
         for host in harnesses.flatMap(\.runtime) where !allow.contains(host) { allow.append(host) }
-        return .init(allow: allow)
+        return .init(allow: allow, open: egressOpen ? true : nil)
     }
 
     /// qcow2 is converted to a sparse raw disk by `glov-image`; a raw image is cloned (APFS copy-on-write). Then grown sparsely.

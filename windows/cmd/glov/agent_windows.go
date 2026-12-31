@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/akunzai/glov/windows/internal/api"
-	"github.com/akunzai/glov/windows/internal/egress"
-	"github.com/akunzai/glov/windows/internal/gitsignin"
 	"github.com/akunzai/glov/windows/internal/harness"
 	"github.com/akunzai/glov/windows/internal/project"
 	"github.com/akunzai/glov/windows/internal/rpc"
@@ -58,7 +56,12 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	var info api.VMInfo
 	// refreshed holds the source secrets whose command ran in this start.
 	refreshed := map[string]bool{}
-	if i := slices.IndexFunc(vms, func(v api.VMInfo) bool { return v.Name == vm }); i < 0 {
+	setup, err := newProjectSetup(c, cmd, vm, root, repo, refreshed)
+	if err != nil {
+		return err
+	}
+	exists := slices.ContainsFunc(vms, func(v api.VMInfo) bool { return v.Name == vm })
+	if !exists {
 		// The install would refuse a bad value once the VM is there.
 		if _, err := harness.HostConfigMiB(os.Getenv(harness.HostConfigMiBKey)); err != nil {
 			return err
@@ -67,7 +70,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 		if err != nil {
 			return err
 		}
-		if info, err = createProjectVM(ctx, c, cmd, vm, root, repo, prof, mode, isGit, refreshed); err != nil {
+		if info, err = createProjectVM(ctx, c, cmd, setup, prof, mode, isGit); err != nil {
 			return err
 		}
 	} else if err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: vm}, &info); err != nil {
@@ -87,6 +90,11 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 			return fmt.Errorf("VM %s already exists: change its egress with glov vm configure %s --egress %s", vm, vm, cmd.egress)
 		}
 	}
+	if exists {
+		if err := setup.resume(ctx, info, prof.Name); err != nil {
+			return err
+		}
+	}
 
 	if info.State != "running" {
 		fmt.Fprintf(os.Stderr, "starting %s\n", vm)
@@ -103,10 +111,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 	ensureShareAgents(ctx, c, vm)
 	if !slices.Contains(info.Harnesses, prof.Name) {
 		// A project's VM takes each harness the first time it is asked for.
-		if err := runHarnessAdd(ctx, c, vm, prof.Name, false); err != nil {
-			return err
-		}
-		if err := grantStoredSecrets(ctx, c, vm, prof, cmd.allowPlain, refreshed); err != nil {
+		if err := setup.add(ctx, prof.Name, func() error { return runHarnessAdd(ctx, c, vm, prof.Name, false) }); err != nil {
 			return err
 		}
 	} else if code, _, err := guestRun(ctx, c, vm, []string{"test", "-x", "/usr/local/bin/" + prof.Command}); err != nil {
@@ -254,75 +259,50 @@ func projectFetch(ctx context.Context, c caller, info api.VMInfo) error {
 	return nil
 }
 
-// createProjectVM creates the project's isolated VM with the harness (and
-// a live project's shares), grants the harness's stored secrets and, once
-// the owner agrees, lets it reach the repositories of the project's
-// remotes.
-func createProjectVM(ctx context.Context, c *rpc.Client, cmd command, vm, root string, repo *project.Repo, prof harness.Profile, mode string, isGit bool, refreshed map[string]bool) (api.VMInfo, error) {
-	p := api.CreateParams{VM: vm, Isolated: true, Harnesses: []string{prof.Name}, Open: cmd.egress == "open",
-		Project: &api.Project{Path: root, Sync: mode}}
-	var info api.VMInfo
-	if err := call(ctx, c, api.MethodVMCreate, p, &info); err != nil {
-		return info, err
+// newProjectSetup is the setup of project root's VM, asked about on the
+// console. refreshed takes the source secrets whose command it ran.
+func newProjectSetup(c caller, cmd command, vm, root string, repo *project.Repo, refreshed map[string]bool) (*projectSetup, error) {
+	dir, err := glovUserDir()
+	if err != nil {
+		return nil, err
 	}
-	if err := addSessionsShare(ctx, c, vm); err != nil {
-		return info, err
-	}
-	if mode == api.SyncLive {
-		if err := addProjectShares(ctx, c, vm, root); err != nil {
-			return info, err
-		}
-	}
-	if err := grantStoredSecrets(ctx, c, vm, prof, cmd.allowPlain, refreshed); err != nil {
-		return info, err
-	}
-	if isGit {
-		if err := allowProjectRepos(ctx, c, vm, root, repo, cmd.agent.allowRemotes); err != nil {
-			return info, err
-		}
-	}
-	err := call(ctx, c, api.MethodVMStatus, api.VMParams{VM: vm}, &info)
-	return info, err
+	return &projectSetup{
+		c: c, vm: vm, root: root, repo: repo, remotes: project.Remotes{Path: filepath.Join(dir, "project-remotes.json")},
+		allowPlain: cmd.allowPlain, allowRemotes: cmd.agent.allowRemotes, terminal: isConsole(os.Stdin), ask: askLine, log: os.Stderr,
+		refresh: func(ctx context.Context, s api.Secret) error {
+			if err := refresh(ctx, c, s); err != nil {
+				return err
+			}
+			refreshed[s.Name] = true
+			return nil
+		},
+	}, nil
 }
 
-// grantStoredSecrets grants the profile's secrets the owner has stored,
-// running the commands of the source ones again first, and says which are
-// not stored.
-func grantStoredSecrets(ctx context.Context, c caller, vm string, prof harness.Profile, allowPlain bool, refreshed map[string]bool) error {
-	secrets, err := secretList(ctx, c)
+// createProjectVM creates the project's isolated VM with the harness and its
+// shares (the conversation records', and a live project's), then does its
+// setup steps.
+func createProjectVM(ctx context.Context, c caller, cmd command, setup *projectSetup, prof harness.Profile, mode string, isGit bool) (api.VMInfo, error) {
+	var info api.VMInfo
+	sessions, err := sessionsShare(setup.vm)
 	if err != nil {
-		return err
+		return info, err
 	}
-	var grant, missing []string
-	for _, s := range prof.Secrets {
-		if slices.ContainsFunc(secrets, func(d api.Secret) bool { return d.Name == s.Name }) {
-			grant = append(grant, s.Name)
-		} else {
-			missing = append(missing, s.Name)
-		}
-	}
-	// A source secret's value is as fresh as its command's last run.
-	for _, s := range commandSourcesIn(secrets, grant) {
-		if err := refresh(ctx, c, s); err != nil {
-			return err
-		}
-		refreshed[s.Name] = true
-	}
-	if len(grant) > 0 {
-		var r api.SecretGrants
-		err := confirmingPlainSecrets(allowPlain, isConsole(os.Stdin), askPlainSecrets, func(allow bool) error {
-			return c.Call(ctx, api.MethodSecretGrant, api.SecretGrantParams{VM: vm, Names: grant, AllowPlainSecrets: allow}, &r)
-		})
+	shares := []share.Share{sessions}
+	if mode == api.SyncLive {
+		live, err := projectShares(setup.root)
 		if err != nil {
-			return err
+			return info, err
 		}
-		fmt.Fprintf(os.Stderr, "granted %s to %s\n", strings.Join(grant, ", "), vm)
+		shares = append(shares, live...)
 	}
-	if len(missing) > 0 {
-		fmt.Fprintf(os.Stderr, "not stored yet: %s; glov secret set <name> --host <host>, then glov secret grant %s <name> (or glov secret login %s %s for a subscription)\n",
-			strings.Join(missing, ", "), vm, vm, prof.Name)
+	p := api.CreateParams{VM: setup.vm, Isolated: true, Harnesses: []string{prof.Name}, Open: cmd.egress == "open",
+		Project: &api.Project{Path: setup.root, Sync: mode}, Shares: shares}
+	if err := setup.create(ctx, p, project.SetupSteps(prof.Name, isGit)); err != nil {
+		return info, err
 	}
-	return nil
+	err = call(ctx, c, api.MethodVMStatus, api.VMParams{VM: setup.vm}, &info)
+	return info, err
 }
 
 // refreshGranted runs again the command of every source secret vm holds
@@ -348,105 +328,18 @@ func refreshGranted(ctx context.Context, c caller, vm string, refreshed map[stri
 	}
 }
 
-// allowProjectRepos lets the VM reach the repositories the project's
-// remotes name, grants the git secrets of their hosts and allows those
-// hosts, once the owner confirms (project.Remotes).
-func allowProjectRepos(ctx context.Context, c caller, vm, root string, repo *project.Repo, allowFlag bool) error {
-	var repos []egress.RepoPattern
-	for _, url := range repo.RemoteURLs() {
-		if p, ok := project.RepoOf(url); ok && !slices.Contains(repos, p) {
-			repos = append(repos, p)
-		}
-	}
-	if len(repos) == 0 {
-		return nil
-	}
-	dir, err := glovUserDir()
-	if err != nil {
-		return err
-	}
-	store := project.Remotes{Path: filepath.Join(dir, "project-remotes.json")}
-	known, err := store.Confirmed(root)
-	if err != nil {
-		return err
-	}
-	secrets, err := secretList(ctx, c)
-	if err != nil {
-		return err
-	}
-	var git, allow, texts []string
-	anyNew := false
-	for _, r := range repos {
-		texts = append(texts, r.String())
-		anyNew = anyNew || !slices.Contains(known, r.String())
-	}
-	for _, s := range secrets {
-		if s.Forge == "" {
-			continue
-		}
-		e := gitsignin.Entry{Name: s.Name, Forge: egress.Forge(s.Forge), Hosts: s.Hosts}
-		if slices.ContainsFunc(e.GitHosts(), func(h string) bool {
-			return slices.ContainsFunc(repos, func(r egress.RepoPattern) bool { return r.Host == h })
-		}) {
-			git = append(git, s.Name)
-			for _, h := range s.Hosts {
-				if !slices.Contains(allow, h) {
-					allow = append(allow, h)
-				}
-			}
-		}
-	}
-	note := ""
-	if anyNew {
-		note = " (new: not confirmed for this project before)"
-	}
-	fmt.Fprintf(os.Stderr, "the project's git remotes name%s:\n", note)
-	for _, t := range texts {
-		mark := ""
-		if !slices.Contains(known, t) {
-			mark = "new: "
-		}
-		fmt.Fprintf(os.Stderr, "  %s%s\n", mark, t)
-	}
-	if len(git) > 0 {
-		fmt.Fprintf(os.Stderr, "  git sign-in %s, allowing %s\n", strings.Join(git, ", "), strings.Join(allow, ", "))
-	}
-	terminal := isConsole(os.Stdin)
-	choice := "Y/n"
-	if anyNew {
-		choice = "y/N"
-	}
-	if !project.ApplyRemotes(anyNew, terminal, allowFlag, func() string { return ask(fmt.Sprintf("let %s reach them? [%s] ", vm, choice)) }) {
-		if terminal {
-			fmt.Fprintf(os.Stderr, "not applied; glov secret repos %s add <repo> and glov secret grant %s <secret> do it by hand\n", vm, vm)
-		} else {
-			fmt.Fprintf(os.Stderr, "not applied without a terminal; run with --allow-remotes, or glov secret repos %s add <repo> by hand\n", vm)
-		}
-		return nil
-	}
-	if err := call(ctx, c, api.MethodSecretRepos, api.SecretReposParams{VM: vm, Add: texts}, nil); err != nil {
-		return err
-	}
-	if len(git) > 0 {
-		if err := call(ctx, c, api.MethodSecretGrant, api.SecretGrantParams{VM: vm, Names: git}, nil); err != nil {
-			return err
-		}
-		if err := call(ctx, c, api.MethodEgressAllow, api.EgressParams{VM: vm, Hosts: allow}, nil); err != nil {
-			return err
-		}
-	}
-	if err := store.Confirm(root, texts); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "%s may reach %s (glov secret repos %s to change)\n", vm, strings.Join(texts, ", "), vm)
-	return nil
-}
-
 // ask prints question on stderr and reads a line.
 func ask(question string) string {
-	fmt.Fprint(os.Stderr, question)
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, _ := askLine(question)
 	return line
+}
+
+// askLine is ask, and whether a whole line was read: Ctrl+C and the end of
+// the input end the read without one.
+func askLine(question string) (string, bool) {
+	fmt.Fprint(os.Stderr, question)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	return line, err == nil
 }
 
 // glovUserDir is %LOCALAPPDATA%\glov, made if missing.
