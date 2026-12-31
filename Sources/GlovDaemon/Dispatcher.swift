@@ -333,12 +333,8 @@ public actor Dispatcher {
         case Method.vmStop:
             let p = try params.decode(Params.Stop.self)
             let name = try resolve(p.vm)
-            return try await exclusive(name) {
-                let vm = await self.runtime(name)
-                _ = try await vm.requireRunning()
-                await vm.stop(timeout: p.force == true ? .zero : .seconds(60))
-                return try JSONValue(encoding: await self.info(name))
-            }
+            try await runtime(name).powerOff(force: p.force == true)
+            return try JSONValue(encoding: await info(name))
         case Method.vmReboot:
             let p = try params.decode(Params.Reboot.self)
             return try JSONValue(encoding: await rebootVM(try resolve(p.vm), timeout: p.timeout ?? Params.Reboot.defaultTimeout, force: p.force == true))
@@ -507,6 +503,7 @@ public actor Dispatcher {
         if await machineIfRunning(name) != nil {
             throw ProvisionError("stop VM \(name) before reconfiguring CPU, memory, disk size, balloon or port forwards")
         }
+        try await runtime(name).requireAttached()
         // The VM is stopped: the markers `GlovHome.change` leaves carry a grown disk to the guest's next session.
         _ = try await Blocking.run { [self] in
             try home.change(name) { config, requests in
@@ -804,6 +801,14 @@ public actor Dispatcher {
                 info.install = await self.install(name).progress(started: started, guestReady: agent?.state == "ready")
             }
             return info
+        }
+        if let config, let pid = await runtime(name).unattached() {
+            let reason = "glovd is not connected to the VM: glov vm start \(name) tries again, glov vm stop --force \(name) ends it"
+            var agent = await unavailableGuestService(config: config, state: config.guestService ? "connecting" : "disabled", reason: reason)
+            agent.problem = reason
+            return .init(
+                name: name, state: WindowsInstall.state(running: true, install: install), pid: pid, agent: agent, engine: config.engine.rawValue,
+                installFailure: install?.failure)
         }
         if let config, let missing = GlovHome.missingStorage(config) {
             var agent = await unavailableGuestService(config: config, state: "stopped", reason: "VM is not running")
@@ -1193,9 +1198,8 @@ public actor Dispatcher {
         }
         try WindowsInstall.requireFinished(config)
         guard config.guestService else { throw RPCError(code: RPCError.failed, message: "VM \(name) has the Guest Service disabled, which sets Windows up for the egress proxy") }
-        // The process too: one this daemon could not attach to has no machine here.
-        let attached = await machineIfRunning(name) != nil
-        if attached || VirtualMachine.liveQEMUPid(pidFile: config.pidFilePath) != nil {
+        let attached = await machineIfRunning(name) != nil, unattached = await runtime(name).unattached() != nil
+        if attached || unattached {
             throw RPCError(code: RPCError.failed, message: "stop VM \(name) first (glov vm stop \(name)): isolation applies when it starts")
         }
         _ = try home.change(name) { config in

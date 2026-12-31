@@ -186,14 +186,22 @@ private let qemuImg = try? VirtualMachine.find("qemu-img")
 }
 
 /// An ad-hoc signed copy of `sleep` named qemu-system-aarch64 (so `liveQEMUPid` accepts it), plus a QMP socket that
-/// greets and answers every command with `{}`.
-private final class FakeQEMU: @unchecked Sendable {
+/// greets and answers every command with `{}`, unless it hangs.
+final class FakeQEMU: @unchecked Sendable {
+    enum Behavior { case answers, neverGreets, answersNothingAfter(command: String) }
     let process = Process()
     var pid: Int32 { process.processIdentifier }
     private let listener: Mutex<Int32?>
     private let exited: AsyncStream<Void>
+    private final class Connection: Sendable {
+        let fd = Mutex<Int32?>(nil)
+        let hangs = Mutex(false)
+    }
+    private let connection = Connection()
+    /// The command it does not answer has arrived.
+    var hangs: Bool { connection.hangs.withLock { $0 } }
 
-    init(dir: String, qmpSocket: String) async throws {
+    init(dir: String, qmpSocket: String, _ behavior: Behavior = .answers) async throws {
         let exe = dir + "/qemu-system-aarch64"
         try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: exe)
         // macOS kills a copied platform binary on launch; an ad-hoc signature makes it an ordinary one.
@@ -203,7 +211,12 @@ private final class FakeQEMU: @unchecked Sendable {
         try await runToExit(sign)
         let (exited, exit) = AsyncStream<Void>.makeStream()
         self.exited = exited
-        process.terminationHandler = { _ in exit.yield(); exit.finish() }
+        // The connection ends with the process, as a real QEMU's does.
+        process.terminationHandler = { [connection] _ in
+            connection.fd.withLock { if let fd = $0 { shutdown(fd, SHUT_RDWR) } }
+            exit.yield()
+            exit.finish()
+        }
         process.executableURL = URL(fileURLWithPath: exe)
         process.arguments = ["60"]
         try process.run()
@@ -223,11 +236,17 @@ private final class FakeQEMU: @unchecked Sendable {
             throw CocoaError(.fileWriteUnknown)
         }
         self.listener = Mutex(listenFD)
-        Thread.detachNewThread { [listenFD] in
+        Thread.detachNewThread { [listenFD, connection] in
             let fd = accept(listenFD, nil, nil)
             guard fd >= 0 else { return }
-            defer { close(fd) }
+            connection.fd.withLock { $0 = fd }
+            defer { connection.fd.withLock { $0 = nil; close(fd) } }
             func send(_ json: String) { _ = UnixSocket.write(fd: fd, Data((json + "\n").utf8)) }
+            if case .neverGreets = behavior {
+                var byte: UInt8 = 0
+                while read(fd, &byte, 1) > 0 {}
+                return
+            }
             send(#"{"QMP":{"version":{"qemu":{"major":11,"minor":1,"micro":2}},"capabilities":["oob"]}}"#)
             var buf = [UInt8](repeating: 0, count: 65536)
             var acc = Data()
@@ -238,7 +257,8 @@ private final class FakeQEMU: @unchecked Sendable {
                 while let nl = acc.firstIndex(of: 10) {
                     let line = Data(acc[acc.startIndex..<nl])
                     acc.removeSubrange(acc.startIndex...nl)
-                    if let msg = try? JSONDecoder().decode(JSONValue.self, from: line), case .int(let id)? = msg["id"] {
+                    if let msg = try? JSONDecoder().decode(JSONValue.self, from: line), case .int(let id)? = msg["id"], !connection.hangs.withLock({ $0 }) {
+                        if case .answersNothingAfter(let command) = behavior, msg["execute"] == .string(command) { connection.hangs.withLock { $0 = true }; continue }
                         send(#"{"return":{},"id":\#(id)}"#)
                     }
                 }

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct QMPEvent: Sendable, Equatable {
     public var name: String
@@ -8,12 +9,14 @@ public struct QMPEvent: Sendable, Equatable {
 public enum QMPError: Error, Equatable, CustomStringConvertible {
     case connectFailed(path: String, errno: Int32)
     case closed
+    case timedOut(Duration)
     case command(class: String, desc: String)
 
     public var description: String {
         switch self {
         case .connectFailed(let p, let e): "cannot connect to \(p): \(String(cString: strerror(e)))"
         case .closed: "QMP connection closed"
+        case .timedOut(let limit): "no answer on QMP within \(limit.components.seconds) s"
         case .command(let c, let d): "QMP \(c): \(d)"
         }
     }
@@ -44,9 +47,48 @@ public actor QMPClient {
 
     private init(handle: UnixSocket.Handle) { self.handle = handle }
 
-    /// Connects, reads the greeting and negotiates capabilities.
-    public static func connect(socketPath: String) async throws -> QMPClient {
+    /// The connection an attempt opened, for whoever gives the attempt up.
+    private final class Attempt: Sendable {
+        private let state = Mutex<(handle: UnixSocket.Handle?, over: Bool)>((nil, false))
+        /// False once the attempt was given up.
+        func opened(_ handle: UnixSocket.Handle) -> Bool { state.withLock { $0.handle = handle; return !$0.over } }
+        /// Keeps the connection from being given up; false once it was.
+        func succeed() -> Bool { state.withLock { $0.handle = nil; return !$0.over } }
+        func giveUp() { state.withLock { $0.over = true; return $0.handle }?.shutdown() }
+    }
+
+    /// Connects, reads the greeting and negotiates capabilities, all within `timeout`: a QEMU that hangs, or whose only
+    /// connection another client holds, accepts one and never answers. Commands after that have no limit.
+    public static func connect(socketPath: String, timeout: Duration = .seconds(10)) async throws -> QMPClient {
+        let (clients, result) = AsyncThrowingStream<QMPClient, any Error>.makeStream()
+        let attempt = Attempt()
+        Task {
+            do {
+                let client = try await negotiate(socketPath: socketPath, attempt)
+                guard attempt.succeed() else {
+                    await client.close()
+                    throw QMPError.closed
+                }
+                result.yield(client)
+                result.finish()
+            } catch { result.finish(throwing: attempt.succeed() ? error : QMPError.timedOut(timeout)) }
+        }
+        let limit = Task {
+            try await Task.sleep(for: timeout)
+            attempt.giveUp()
+            result.finish(throwing: QMPError.timedOut(timeout))
+        }
+        defer { limit.cancel() }
+        for try await client in clients { return client }
+        throw QMPError.closed
+    }
+
+    private static func negotiate(socketPath: String, _ attempt: Attempt) async throws -> QMPClient {
         let handle = UnixSocket.Handle(fd: try await Blocking.run { try UnixSocket.connect(path: socketPath) })
+        guard attempt.opened(handle) else {
+            handle.close()
+            throw QMPError.closed
+        }
         let client = QMPClient(handle: handle)
         let lines = UnixSocket.lines(fd: handle.fd, onEnd: { handle.close() })
         Task { await client.run(lines) }
