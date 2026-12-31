@@ -125,7 +125,7 @@ func waitInStep(ctx context.Context, c caller, vm string) error {
 			told = true
 		}
 		for _, p := range running {
-			if l := strings.Join(p.Locks, ", "); l != "" && l != locks && slices.Contains(waiting, p.Share) {
+			if l := printable(strings.Join(p.Locks, ", ")); l != "" && l != locks && slices.Contains(waiting, p.Share) {
 				fmt.Fprintf(os.Stderr, "%s waits for git: %s; if no git runs there, it was left behind: delete it\n", p.Share, l)
 				locks = l
 			}

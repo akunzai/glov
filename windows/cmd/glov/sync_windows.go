@@ -414,10 +414,10 @@ func describeProgress(p api.SyncProgress) string {
 			if c.Kept != "" {
 				line += fmt.Sprintf("; the other side's is branch %s", c.Kept)
 			}
-			lines = append(lines, line)
+			lines = append(lines, printable(line)) // the guest names the paths
 		}
 		for _, l := range p.Locks {
-			side, path, _ := strings.Cut(l, " ")
+			side, path, _ := strings.Cut(printable(l), " ")
 			lines = append(lines, fmt.Sprintf("  ! waiting for git: the %s holds %s; if no git runs there, it was left behind: delete it", side, path))
 		}
 		return strings.Join(lines, "\n")
@@ -434,6 +434,7 @@ func describeProgress(p api.SyncProgress) string {
 		if path == "" {
 			path = "(between files)"
 		}
+		path = printable(path)
 		line += fmt.Sprintf("; guest %s %s (%d files, %s in %d s)", verb, path, g.Files, mib(g.Bytes), int(g.Seconds))
 	} else if p.Stage == api.StageGuestListing {
 		line += "; guest progress unavailable (between calls)"
