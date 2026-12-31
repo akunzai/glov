@@ -139,15 +139,7 @@ private func daemonExecutable() throws -> String {
 /// Off the cooperative pool, since it waits for launchctl to exit.
 @Sendable private func launchctl(_ arguments: [String]) async throws -> (status: Int32, output: String) {
     try await Blocking.run {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        p.arguments = arguments
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = pipe
-        try p.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        let result = try Subprocess.run("/bin/launchctl", arguments, inheritInput: true, errors: .withOutput)
+        return (result.status, String(decoding: result.output, as: UTF8.self))
     }
 }

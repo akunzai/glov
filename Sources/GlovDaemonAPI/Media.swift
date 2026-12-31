@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GlovCore
 
 public struct MediaError: Error, Equatable, CustomStringConvertible {
     public var description: String
@@ -99,17 +100,12 @@ extension MediaDownloads {
     /// curl ships with macOS; `-C -` continues from the end of `path`. Its progress meter goes to the terminal.
     @available(*, noasync, message: "blocks a cooperative thread; call it through Blocking.run")
     static func curl(_ url: URL, _ path: String) throws {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        p.arguments = ["--fail", "--location", "--retry", "5", "--continue-at", "-", "--progress-bar", "--output", path, url.absoluteString]
-        p.standardInput = FileHandle.nullDevice
-        p.standardOutput = FileHandle.standardError
-        let exited = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in exited.signal() }
-        try p.run()
-        exited.wait()
-        guard p.terminationStatus == 0 else {
-            throw MediaError("download of \(url.absoluteString) failed (curl exit \(p.terminationStatus)); run again to resume")
+        let result = try Subprocess.run(
+            "/usr/bin/curl",
+            ["--fail", "--location", "--retry", "5", "--continue-at", "-", "--progress-bar", "--output", path, url.absoluteString],
+            output: .file(.standardError), errors: .inherit)
+        guard result.status == 0 else {
+            throw MediaError("download of \(url.absoluteString) failed (curl exit \(result.status)); run again to resume")
         }
     }
 }

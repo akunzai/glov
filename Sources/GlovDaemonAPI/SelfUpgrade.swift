@@ -440,21 +440,11 @@ public enum SelfUpgrade {
         try archive.data.write(to: URL(fileURLWithPath: archivePath), options: .atomic)
         try fm.createDirectory(atPath: stageDir, withIntermediateDirectories: true)
 
-        let tar = Process()
-        tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-xzf", archivePath, "-C", stageDir, "--strip-components", "1"]
-        tar.standardInput = FileHandle.nullDevice
-        let tarErr = Pipe()
-        tar.standardOutput = FileHandle.nullDevice
-        tar.standardError = tarErr
-        let tarExited = DispatchSemaphore(value: 0)
-        tar.terminationHandler = { _ in tarExited.signal() }
-        try tar.run()
-        let errData = tarErr.fileHandleForReading.readDataToEndOfFile()
-        tarExited.wait()
-        guard tar.terminationStatus == 0 else {
-            let detail = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw SelfUpgradeError("tar failed (\(tar.terminationStatus)): \(detail)")
+        let tar = try Subprocess.run(
+            "/usr/bin/tar", ["-xzf", archivePath, "-C", stageDir, "--strip-components", "1"], output: .discard)
+        guard tar.status == 0 else {
+            let detail = String(decoding: tar.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw SelfUpgradeError("tar failed (\(tar.status)): \(detail)")
         }
 
         for exe in ["glov", "glovd", "glov-image"] {

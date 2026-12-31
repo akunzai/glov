@@ -24,7 +24,8 @@ final class FakeMac: @unchecked Sendable {
     var failsToStart: Set<String> = [], lost: Set<String> = []
     var failsToStop: Set<String> = []
     var failsToCopy = false
-    var answerTimeout: Duration = .milliseconds(200)
+    /// Instead of what `install` picks.
+    var answerTimeout: Duration?
 
     init() throws { home = GlovHome(path: try shortTempDir()) }
 
@@ -133,8 +134,10 @@ final class FakeMac: @unchecked Sendable {
                 try self.copy(build)
                 if self.failsToCopy { throw ProvisionError("disk full") }
             })
-        install.answerTimeout = answerTimeout
-        install.patience = .milliseconds(1500)
+        // Short only where the install waits it out: a busy machine may take seconds for an answer that comes.
+        let waitsItOut = [build, running].contains { $0.map { broken.contains($0) || crashing.contains($0) || slow[$0, default: 0] >= 60_000 } ?? false }
+        install.answerTimeout = answerTimeout ?? (waitsItOut ? .seconds(2) : .seconds(30))
+        install.patience = waitsItOut ? .seconds(4) : .seconds(60)
         install.betweenSteps = betweenSteps
         install.retryDelay = .milliseconds(1)
         return await install.run(options, ask: answer.map { answer in { _ in answer } })
@@ -256,7 +259,8 @@ final class FakeMac: @unchecked Sendable {
         let mac = try FakeMac()
         defer { mac.cleanup() }
         try mac.runs("old", vms: [("lin", "vz")])
-        mac.slow = ["new": 500]
+        mac.slow = ["new": 3_000]
+        mac.answerTimeout = .seconds(2)
         #expect(await mac.install("new").verdict == .ready)
         #expect(mac.running == "new" && mac.state("lin") == "running")
         #expect(mac.log.contains("does not answer yet"), "\(mac.log)")
@@ -332,10 +336,11 @@ final class FakeMac: @unchecked Sendable {
         for kill in 0..<kills.value.count {
             let again = FakeMac(leftBy: left + "/\(kill)")
             again.broken = ["worse"]
-            again.answerTimeout = .milliseconds(20)
+            again.answerTimeout = .milliseconds(200)
             #expect(await again.install("worse").verdict == .failed)
             #expect(again.files == (installedBefore ? "old old old" : "- - -"), "killed at step \(kill)")
             #expect(again.plist == (installedBefore ? "plist of old" : nil), "killed at step \(kill)")
+            again.answerTimeout = nil
             #expect(await again.install("good").verdict == .ready)
             #expect(again.files == "good good good", "killed at step \(kill)")
         }

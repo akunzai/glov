@@ -5,22 +5,14 @@ import GlovCore
 enum HerdrTool {
     /// Runs `path` with `arguments`, its output; throws with its stderr when it fails.
     static func run(_ path: String, _ arguments: [String]) throws -> Data {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = arguments
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let errors = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
+        let result = try Subprocess.run(path, arguments, inheritInput: true)
+        guard result.status == 0 else {
             let name = (path as NSString).lastPathComponent
-            let detail = String(decoding: errors.isEmpty ? data : errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let said = result.errors.isEmpty ? result.output : result.errors
+            let detail = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw Failure(description: "\(name) \(arguments.prefix(2).joined(separator: " ")) failed: \(detail)")
         }
-        return data
+        return result.output
     }
 
     /// Removes VM `vm` from herdr-core's machines when it was added for it (`HerdrView.isVM`); the line to print, if any.
