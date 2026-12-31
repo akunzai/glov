@@ -66,12 +66,14 @@ main() {
   offer_windows_tools
 
   # Before the new glov takes its place: this asks before it interrupts running VMs, refuses to without a terminal, and
-  # then nothing has changed. It also fails when the new glovd runs but a VM did not come back, which a new copy of
-  # glovd tells apart; the old glov must not stay beside that one.
-  local daemon="${GLOV_HOME:-$HOME/Library/Application Support/glov}/bin/glovd" incomplete="" before
+  # then nothing has changed. Exit code 3 means the new glovd runs but a VM did not come back: the old glov must not
+  # stay beside that one.
+  local daemon="${GLOV_HOME:-$HOME/Library/Application Support/glov}/bin/glovd" incomplete="" before status=0
   before="$(modified "$daemon")"
-  if ! "$stage/$name/glov" host install ${yes:+"$yes"} < "$tty"; then
-    [ "$(modified "$daemon")" != "$before" ] || die "glov host install did not go through: glov $version is not installed"
+  "$stage/$name/glov" host install ${yes:+"$yes"} < "$tty" || status=$?
+  if [ "$status" -ne 0 ]; then
+    # Releases before exit code 3 exit 1 for that too; there a new copy of glovd tells it apart.
+    [ "$status" -eq 3 ] || [ "$(modified "$daemon")" != "$before" ] || die "glov host install did not go through: glov $version is not installed"
     incomplete=1
   fi
 
