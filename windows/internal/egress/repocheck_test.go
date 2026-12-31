@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,8 +112,10 @@ func TestGraphQLIsHeldToTheRepositoriesItNamesAndItsNodeIDsResolveTo(t *testing.
 	head, body := u.heads[0], u.bodies[0]
 	u.mu.Unlock()
 	_, sentBody, _ := strings.Cut(create, "\r\n\r\n")
-	if !strings.Contains(head, "Authorization: bearer tok-REAL") || body != sentBody {
-		t.Errorf("the body goes on as it came: %q %q", head, body)
+	var sent, seen any
+	if json.Unmarshal([]byte(sentBody), &sent) != nil || json.Unmarshal([]byte(body), &seen) != nil || !reflect.DeepEqual(sent, seen) ||
+		!strings.Contains(head, "Authorization: bearer tok-REAL") || strings.Count(head, "Content-Length: "+strconv.Itoa(len(body))+"\r\n") != 1 {
+		t.Errorf("not what was checked went on: %q %q", head, body)
 	}
 	for _, c := range []struct{ request, want string }{
 		{graphQL(t, "mutation($input: CreatePullRequestInput!) { createPullRequest(input: $input) { pullRequest { url } } }",

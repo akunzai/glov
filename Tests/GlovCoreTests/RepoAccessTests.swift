@@ -65,6 +65,57 @@ import Testing
         #expect(RepoAccess.refusal(.unknown("why"), method: "GET", host: "github.com", allowed: allowed) == "why")
     }
 
+    /// What was checked is what goes on: every value the forge may read, and nothing else.
+    @Test func aGraphQLRequestIsWrittenAnew() throws {
+        let body = #"{"operationName":"Q","extensions":{"x":1},"variables":{"n":9007199254740993,"f":1.5,"b":true,"z":null,"s":"é\"\\","l":[{"a":[]}]},"query":"query Q { viewer { login } }"}"#
+        let sent = try JSONSerialization.jsonObject(with: GraphQLRepos.parse(Data(body.utf8)).get().body) as! NSDictionary
+        #expect(sent == [
+            "operationName": "Q", "query": "query Q { viewer { login } }",
+            "variables": ["n": 9_007_199_254_740_993, "f": 1.5, "b": true, "z": NSNull(), "s": "é\"\\", "l": [["a": [Any]()]]] as [String: Any],
+        ])
+    }
+
+    /// glovd reads requests on threads with 512 KiB of stack, as this one.
+    @Test func deepRequestsAreRefusedOnASmallStack() {
+        let deep = 2000
+        let list = String(repeating: "[", count: deep) + String(repeating: "]", count: deep)
+        let nested = 400
+        let variables = String(repeating: "[", count: nested) + "\"PR_app\"" + String(repeating: "]", count: nested)
+        let bodies = [
+            #"{"query":"\#(String(repeating: "{a", count: deep) + String(repeating: "}", count: deep))"}"#,
+            #"{"query":"{ viewer(x: \#(list)) { login } }"}"#,
+            #"{"query":"{ viewer { login } }","variables":{"x":\#(list)}}"#,
+            #"{"query":"mutation($i: X) { addReaction(input: {subjectId: $i}) { clientMutationId } }","variables":{"i":\#(variables)}}"#,
+        ]
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            for body in bodies {
+                if case .success(let r) = GraphQLRepos.parse(Data(body.utf8)) { _ = GraphQLRepos.refusal(r, host: "github.com", nodes: [:]) { _ in false } }
+            }
+            done.signal()
+        }
+        thread.stackSize = 512 << 10
+        thread.start()
+        done.wait()
+    }
+
+    /// One large variable that every field names is read again for each.
+    @Test func aGraphQLRequestCostsNoMoreThanItsBudget() throws {
+        let ids = #"[""# + String(repeating: #"a",""#, count: 20_000) + #"a"]"#
+        func body(_ query: String, _ v: String) -> Data { Data(#"{"query":"\#(query)","variables":{"v":\#(v)}}"#.utf8) }
+        let start = ContinuousClock.now
+        for data in [
+            body("mutation($v:I){" + String(repeating: "a(b:$v)", count: 2000) + "}", #"{"ids":\#(ids)}"#),
+            body("mutation($v:I){" + String(repeating: "...F ", count: 2000) + "} fragment F on M{a(b:{ids:$v})}", ids),
+        ] {
+            guard case .failure(let r) = GraphQLRepos.parse(data) else { Issue.record("allowed"); continue }
+            #expect(r.reason == "a GraphQL query nested too deep or too large")
+        }
+        let nested = body("mutation($v:I){a(b:$v)}", #"{"ids":"# + String(repeating: "[", count: 100) + ids + String(repeating: "]", count: 100) + "}")
+        #expect(try GraphQLRepos.parse(nested).get().nodeIDs == ["a"])
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
     @Test func graphQLRequestsReachOnlyAllowedRepositories() throws {
         let g = fixture["graphQL"] as! [String: Any]
         let host = g["host"] as! String, allowed = g["allowed"] as! [String]
@@ -94,6 +145,11 @@ import Testing
             } else {
                 Issue.record("allowed: \(c["body"]!)")
             }
+        }
+        for body in (g["twiceKeyed"] as! [String: Any])["bodies"] as! [String] {
+            guard case .success(let request) = GraphQLRepos.parse(Data(body.utf8)) else { continue }
+            let sent = try JSONSerialization.jsonObject(with: request.body) as! [String: Any]
+            #expect(refusal(["query": sent["query"]!]) != nil || !String(decoding: request.body, as: UTF8.self).contains("evil"), "\(body)")
         }
         for c in cases("nodeIDs", in: g) {
             #expect(try GraphQLRepos.parse(body(c)).get().nodeIDs == Set(c["nodeIDs"] as! [String]), "\(c["query"]!)")

@@ -28,6 +28,8 @@ import Testing
         let object = try JSONSerialization.jsonObject(with: try #require(TokenExchange.substitute(json, .json, values: ["box.codex.refresh": "r1"]))) as? [String: Any]
         #expect(object?["refresh_token"] as? String == "r1" && object?["n"] as? Int == 1)
         #expect(TokenExchange.substitute(Data("{".utf8), .json, values: [:]) == nil)
+        // Read as minus infinity, which JSONSerialization cannot write.
+        #expect(TokenExchange.substitute(Data("{\"a\":-1e400}".utf8), .json, values: [:]) == nil)
         #expect(TokenExchange.format("application/json; charset=utf-8") == .json)
         #expect(TokenExchange.format("application/x-www-form-urlencoded") == .form)
         #expect(TokenExchange.format("text/plain") == nil)

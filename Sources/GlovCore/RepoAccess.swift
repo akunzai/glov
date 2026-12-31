@@ -101,12 +101,13 @@ public enum RepoAccess {
     /// The decoded segments of `path`, or nil when one could name a different path once decoded or normalized
     /// upstream: `.` or `..`, an empty segment inside the path, a decoded `/`.
     static func segments(_ path: String) -> [String]? {
-        var raw = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        // By bytes: a slash with an accent after it is another Character.
+        var raw = path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { String(Substring($0)) }
         if raw.first == "" { raw.removeFirst() }
         if raw.last == "" { raw.removeLast() }
         var out: [String] = []
         for r in raw {
-            guard let d = r.removingPercentEncoding, !d.isEmpty, d != ".", d != "..", !d.contains("/"), !d.contains("\\") else { return nil }
+            guard let d = r.removingPercentEncoding, !d.isEmpty, d != ".", d != "..", !d.utf8.contains(UInt8(ascii: "/")), !d.utf8.contains(UInt8(ascii: "\\")) else { return nil }
             out.append(d)
         }
         return out
@@ -126,6 +127,10 @@ public enum RepoAccess {
         case "graphql" where s.count == 1: return .graphQL
         case "repos":
             guard s.count >= 3 else { return .unknown("a repository request without owner and name") }
+            // Their answers hold other issues whole, wherever those are.
+            if s.count >= 6, lower[3] == "issues", ["timeline", "sub_issues", "sub_issue", "parent", "dependencies"].contains(noFormat(lower[5])) {
+                return .unknown("GitHub's \(lower[5]) of an issue reaches issues of other repositories")
+            }
             return .repo("\(lower[1])/\(lower[2])")
         case "repositories": return .unknown("a repository named by its number")
         case "search": return .unknown("search reaches every repository the token can read")
@@ -136,16 +141,28 @@ public enum RepoAccess {
     /// GitLab API reads of no project a signed-in request may make.
     static let gitlabFree: Set<[String]> = [[], ["user"], ["version"], ["metadata"], ["personal_access_tokens", "self"]]
 
+    /// The paths below one issue or merge request that answer with those of other projects, or write to one.
+    static let gitlabLeadsOut: [String: Set<String>] = [
+        "issues": ["links", "related_merge_requests", "closed_by", "move", "clone"],
+        "merge_requests": ["closes_issues", "related_issues", "blocks", "blockees"],
+    ]
+
+    /// A path segment without the format a server may take after it (`links.json`).
+    private static func noFormat(_ segment: String) -> String { String(segment.prefix { $0 != "." }) }
+
     private static func gitlabAPI(_ path: String) -> RepoTarget {
         // A project's path is one segment with its slashes encoded (`group%2Fproject`), so split before decoding.
         var raw = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         if raw.first == "" { raw.removeFirst() }
         if raw.count >= 2, raw[0].lowercased() == "projects" {
             guard let id = raw[1].removingPercentEncoding, let parts = segments(id), parts.count >= 2,
-                  segments("/" + raw.dropFirst(2).joined(separator: "/")) != nil
+                  let rest = segments("/" + raw.dropFirst(2).joined(separator: "/"))
             else {
                 if raw[1].allSatisfy(\.isNumber) { return .unknown("a project named by its number; name it by its path (group%2Fproject)") }
                 return oddPath
+            }
+            if rest.count >= 3, let leadsOut = gitlabLeadsOut[rest[0].lowercased()], leadsOut.contains(noFormat(rest[2].lowercased())) {
+                return .unknown("GitLab's \(noFormat(rest[2].lowercased())) of \(rest[0].lowercased()) reaches other projects")
             }
             return .repo(parts.joined(separator: "/").lowercased())
         }
@@ -160,7 +177,10 @@ public enum RepoAccess {
     /// endpoint, subgroups included. One segment names no repository.
     private static func gitPath(_ path: String, nested: Bool) -> RepoTarget {
         guard var s = segments(path) else { return oddPath }
-        guard s.count >= 2 else { return .none }
+        guard s.count >= 2 else {
+            // `/<group>.atom` is the group's activity in every project the token can read.
+            return nested && s.first?.contains(".") == true ? .unknown("a path that names no project") : .none
+        }
         if !nested {
             return .repo(trimGit("\(s[0])/\(s[1])").lowercased())
         }
@@ -198,6 +218,8 @@ public enum GraphQLRepos {
         let operations: [Operation]
         let fragments: [String: [Selection]]
         public let nodeIDs: Set<String>
+        /// The request to send on: just what was read and checked, written anew.
+        public let body: Data
     }
 
     /// A refusal's reason.
@@ -215,30 +237,81 @@ public enum GraphQLRepos {
                                          "repositories", "repository", "search", "network", "dependencyGraphManifests",
                                          // issues and pull requests that may sit in other repositories
                                          "subIssues", "trackedIssues", "trackedInIssues", "blockedBy", "blocking", "closingIssuesReferences",
-                                         "closedByPullRequestsReferences", "subject", "fromRepository", "commitRepository", "referencedSubjects"]
+                                         "closedByPullRequestsReferences", "subject", "fromRepository", "commitRepository", "referencedSubjects",
+                                         "subIssue", "relatesTo", "duplicateOf", "blockedIssue",
+                                         "blockingIssue",
+                                         // what a user or an organization holds, should a field to one be missing below
+                                         "repositoriesContributedTo", "starredRepositories", "topRepositories",
+                                         "watching", "gist", "gists", "repositoryDiscussions", "pinnedItems",
+                                         "pinnableItems"]
     /// Fields inside a repository that lead to a person or a project, read by the person rules.
     static let toPeople: Set<String> = ["owner", "author", "editor", "actor", "user", "assignees", "participants", "mentionableUsers",
                                         "assignableUsers", "collaborators", "stargazers", "watchers", "requestedReviewer", "mergedBy",
                                         "enqueuedBy", "organization", "viewer", "committer", "reactors", "suggestedReviewers", "latestReviews",
                                         "reviewRequests", "headRepositoryOwner", "lastEditedBy",
+                                        "answerChosenBy", "assignedActors", "assignee", "blockedUser",
+                                        "bypassedUsers", "claimant", "creator", "deletedBy",
+                                        "deletedCommentAuthor", "disabler", "dismisser", "enabledBy",
+                                        "enabler", "enqueuer", "enterprise", "enterpriseOwners", "invitee",
+                                        "inviter", "inviterActor", "maintainer", "members", "mentions",
+                                        "onBehalfOf", "parentTeam", "pinnedBy", "pusher",
+                                        "relevantOrganizations", "relevantTeams", "resolvedBy", "reviewer",
+                                        "reviewers", "signer", "suggestedActors", "team", "teams",
+                                        "uploadedBy", "users",
                                         // a project holds items of any repository: only its own fields are read
-                                        "project", "projectV2", "projectsV2", "projects"]
-    static let projects: Set<String> = ["project", "projectV2", "projectsV2", "projects"]
+                                        "project", "projectV2", "projectsV2", "projects", "recentProjects",
+                                        // a project item's values: linked pull requests may sit in other repositories
+                                        "fieldValues", "fieldValueByName"]
+    static let projects: Set<String> = ["project", "projectV2", "projectsV2", "projects", "recentProjects"]
+    /// These hold events, whose `commit` may be another repository's.
+    static let timelines: Set<String> = ["timelineItems", "timeline"]
     /// Connection plumbing a person's leaf fields may sit under.
     static let plumbing: Set<String> = ["nodes", "edges", "node", "pageInfo"]
     /// Fields inside a repository that lead to another one gh reads the identity of: a fork's upstream, a pull
-    /// request's head and base. (`Issue.parent`, a sub-issue's parent, is read the same way: its ID and URL only.)
-    static let peers: Set<String> = ["parent", "source", "templateRepository", "headRepository", "baseRepository"]
+    /// request's head and base, an issue's linked branches. (`Issue.parent`, a sub-issue's parent, is read the same way:
+    /// its ID and URL only.)
+    static let peers: Set<String> = ["parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches"]
     /// Fields of another repository's identity that may be opened under `peers`, and the leaves read there.
-    static let peerFields: Set<String> = ["owner", "defaultBranchRef", "parent", "source"]
-    /// Leaves of an issue or pull request (`Issue.parent` is read here too) that hold its content.
-    static let peerContent: Set<String> = ["title", "body", "bodyText", "bodyHTML", "text"]
+    static let peerFields: Set<String> = ["owner", "defaultBranchRef", "ref", "parent", "source"]
+    /// Leaves of an issue, pull request (`Issue.parent` is read here too) or commit that hold its content.
+    static let peerContent: Set<String> = ["title", "body", "bodyText", "bodyHTML", "text",
+                                           "message", "messageBody", "messageBodyHTML", "messageHeadline", "messageHeadlineHTML"]
+    /// Mutation arguments ending in `Url` that GitHub only stores; any other must name an allowed repository.
+    static let storedURLs: Set<String> = ["detailsUrl", "environmentUrl", "homepageUrl", "imageUrl", "logUrl", "websiteUrl"]
+    /// The most levels a query's selections and values may nest, fragments opened. The checks recurse on them, on a
+    /// thread with a small stack.
+    static let maxDepth = 64
+    /// The most selections a query may hold, fragments opened: a few that each spread the next one twice would
+    /// otherwise double the work with every level.
+    static let maxSelections = 20_000
+    /// The most values the top-level fields' arguments may hold, variables put in: a large one that every field names
+    /// would be read again for each.
+    static let maxWork = 200_000
+    /// The longest name a query may hold: each is compared and hashed wherever a fragment brings it in.
+    static let maxName = 256
 
+    /// Reads a request, or refuses one the server might read differently. Send on `Request.body`, never the original:
+    /// a JSON object with a key twice, for one, has no meaning two readers agree on.
     public static func parse(_ body: Data) -> Result<Request, Refusal> {
-        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let query = json["query"] as? String else {
+        guard JSONLimits.fits(body), let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let query = json["query"] as? String else {
             return .failure(Refusal("a GraphQL request that is not one JSON object with a query"))
         }
+        // Some servers also read variables written as a string of JSON, which the checks below would not see.
+        for (key, valid) in [("variables", json["variables"] is [String: Any]), ("operationName", json["operationName"] is String)] {
+            guard valid || json[key] == nil || json[key] is NSNull else { return .failure(Refusal("a GraphQL request with malformed \(key)")) }
+        }
         let variables = json["variables"] as? [String: Any] ?? [:]
+        // A name in GraphQL is ASCII, and Swift takes some other letters for equal to it (the Kelvin sign and K).
+        guard variables.keys.allSatisfy({ $0.utf8.allSatisfy { $0 < 0x80 } }) else { return .failure(Refusal("a GraphQL request with malformed variables")) }
+        var sent: [String: Any] = ["query": query]
+        for key in ["variables", "operationName"] { sent[key] = json[key] }
+        guard let rebuilt = JSONLimits.encode(sent) else {
+            return .failure(Refusal("a GraphQL request that is not one JSON object with a query"))
+        }
+        // Readers disagree on where a block string ends when more quotes follow it, so one could hide the rest of the query.
+        guard query.utf8.firstRange(of: Array(#"""""#.utf8)) == nil else {
+            return .failure(Refusal(#"a GraphQL query with a block string ("""): pass the text in a variable"#))
+        }
         guard let tokens = Token.scan(query), var parser = Optional(Parser(tokens: tokens)), let document = parser.document() else {
             return .failure(Refusal("a GraphQL query that does not parse"))
         }
@@ -247,6 +320,9 @@ public enum GraphQLRepos {
             operations = operations.filter { $0.name == name }
             guard !operations.isEmpty else { return .failure(Refusal("no GraphQL operation named \(name)")) }
         }
+        // The server runs one, and refuses a request that leaves open which.
+        guard operations.count <= 1 else { return .failure(Refusal("a GraphQL request with several operations and no operationName")) }
+        if let refusal = tooLarge(operations.map(\.selections), document.fragments) { return .failure(refusal) }
         // A variable the JSON leaves out takes its definition's default, as the server does, else null: an absent
         // argument names no repository, which the checks read as nothing allowed.
         for i in operations.indices {
@@ -255,8 +331,13 @@ public enum GraphQLRepos {
             operations[i].variables = values
         }
         var ids = Set<String>()
+        var left = maxWork
         for op in operations {
             for field in fields(op.selections, document.fragments) {
+                for v in field.arguments.values {
+                    spend(v, op.variables, &left)
+                    guard left >= 0 else { return .failure(Refusal("a GraphQL query nested too deep or too large")) }
+                }
                 let args: [String: Any] = field.arguments.compactMapValues { resolve($0, op.variables) }
                 if op.kind == .mutation {
                     for (key, v) in args { collectIDs(key, v, into: &ids) }
@@ -265,7 +346,9 @@ public enum GraphQLRepos {
                 }
             }
         }
-        return .success(Request(operations: operations, fragments: document.fragments, nodeIDs: ids))
+        // GitHub's are ASCII, and Swift takes some other letters for equal to it.
+        guard ids.allSatisfy({ $0.utf8.allSatisfy { $0 < 0x80 } }) else { return .failure(Refusal("a GraphQL request with a malformed node ID")) }
+        return .success(Request(operations: operations, fragments: document.fragments, nodeIDs: ids, body: rebuilt))
     }
 
     /// Why the request is refused, or nil when it reaches only `allowed` repositories. `nodes` maps each of its
@@ -296,6 +379,7 @@ public enum GraphQLRepos {
                         guard allowed(name) else { return "repository \(host)/\(name) is not allowed" }
                         named = true
                     }
+                    if let key = foreignURL(args, host: host, allowed: allowed) { return "GraphQL argument \(key) names no allowed repository" }
                     guard named else { return "GraphQL mutation \(field.name) names no allowed repository" }
                     if let r = walk(field.selections, .repo, request.fragments) { return r }
                 case .query:
@@ -323,7 +407,7 @@ public enum GraphQLRepos {
                             case .success(let repo): if repo == nil { people = true }
                             }
                         }
-                        if let r = walk(field.selections, people ? .person : .repo, request.fragments) { return r }
+                        if let r = walk(field.selections, people ? .person : .event, request.fragments) { return r }
                         continue
                     }
                     return "GraphQL field \(field.name) is not one the proxy checks"
@@ -335,15 +419,22 @@ public enum GraphQLRepos {
 
     /// `peer`: a repository reached from an allowed one (a fork's parent, a pull request's head): its identity only
     /// (`name`, `owner { login }`, `defaultBranchRef { name }`), so gh can tell a fork from its upstream.
-    enum Scope { case repo, person, peer }
+    /// `event`: a repository's too, where a `commit` may be another repository's (`ReferencedEvent`) and is read as a peer.
+    enum Scope { case repo, person, peer, event }
 
     /// The first refusal under `selections` read in `scope`.
     private static func walk(_ selections: [Selection], _ scope: Scope, _ fragments: [String: [Selection]], depth: Int = 0) -> String? {
-        guard depth < 64 else { return "a GraphQL query nested too deep" }
+        guard depth <= maxDepth else { return "a GraphQL query nested too deep" }
         for field in fields(selections, fragments) {
+            // It filters what a person or an organization has by a repository, which nothing has checked.
+            guard field.arguments["repositoryId"] == nil else {
+                return "GraphQL argument repositoryId of \(field.name) names a repository the proxy does not check there"
+            }
             switch scope {
-            case .repo:
-                if peers.contains(field.name) {
+            case .repo, .event:
+                if timelines.contains(field.name) || scope == .event && plumbing.contains(field.name) {
+                    if let r = walk(field.selections, .event, fragments, depth: depth + 1) { return r }
+                } else if peers.contains(field.name) || scope == .event && field.name == "commit" {
                     if let r = walk(field.selections, .peer, fragments, depth: depth + 1) { return r }
                 } else if elsewhere.contains(field.name) {
                     return "GraphQL field \(field.name) leads outside the allowed repository"
@@ -366,6 +457,46 @@ public enum GraphQLRepos {
             }
         }
         return nil
+    }
+
+    /// Why `roots` hold too much to check with their fragments opened, or nil. Each fragment is measured once.
+    static func tooLarge(_ roots: [[Selection]], _ fragments: [String: [Selection]]) -> Refusal? {
+        var measured: [String: (count: Int, depth: Int)] = [:]
+        /// Nil past a limit.
+        func measure(_ selections: [Selection], _ level: Int) -> (count: Int, depth: Int)? {
+            guard level <= maxDepth else { return nil }
+            var count = 0, depth = 0
+            for s in selections {
+                var inner = (count: 0, depth: 0)
+                switch s {
+                case .field(let f):
+                    guard let m = measure(f.selections, level + 1) else { return nil }
+                    inner = m
+                case .inline(let i):
+                    guard let m = measure(i, level + 1) else { return nil }
+                    inner = m
+                case .spread(let name):
+                    if let known = measured[name] {
+                        inner = known
+                    } else if let fragment = fragments[name] {
+                        // A fragment that spreads itself runs into the depth limit; the server refuses it too.
+                        guard let m = measure(fragment, level + 1) else { return nil }
+                        measured[name] = m
+                        inner = m
+                    }
+                }
+                count += 1 + inner.count
+                depth = max(depth, 1 + inner.depth)
+                guard count <= maxSelections, level + depth <= maxDepth else { return nil }
+            }
+            return (count, depth)
+        }
+        var total = 0
+        for root in roots {
+            guard let m = measure(root, 0) else { return Refusal("a GraphQL query nested too deep or too large") }
+            total += m.count
+        }
+        return total <= maxSelections ? nil : Refusal("a GraphQL query nested too deep or too large")
     }
 
     /// The fields of `selections`, inline fragments and fragment spreads opened. A spread of an unknown fragment, or
@@ -404,22 +535,75 @@ public enum GraphQLRepos {
         return []
     }
 
+    /// Calls `visit` for each string in `v`, once, with the key it is under: its own object's, through lists.
+    private static func leaves(_ key: String, _ v: Any?, _ visit: (String, String) -> Void) {
+        if let s = v as? String {
+            visit(key, s)
+        } else if let dict = v as? [String: Any] {
+            for (k, inner) in dict.sorted(by: { $0.key < $1.key }) { leaves(k, inner, visit) }
+        } else if let array = v as? [Any] {
+            for inner in array { leaves(key, inner, visit) }
+        }
+    }
+
+    /// Takes what reading `v` costs from `left`, and stops below zero.
+    private static func spend(_ v: Value, _ variables: [String: Any], _ left: inout Int) {
+        left -= 1
+        switch v {
+        case .string(let s): left -= s.utf8.count / 16
+        case .variable(let n): spend(json: variables[n], &left)
+        case .list(let items): for item in items where left >= 0 { spend(item, variables, &left) }
+        case .object(let fields):
+            for (k, item) in fields where left >= 0 {
+                left -= k.utf8.count / 16
+                spend(item, variables, &left)
+            }
+        case .other: break
+        }
+    }
+
+    private static func spend(json v: Any?, _ left: inout Int) {
+        left -= 1
+        if let s = v as? String {
+            left -= s.utf8.count / 16
+        } else if let dict = v as? [String: Any] {
+            for (k, inner) in dict {
+                left -= k.utf8.count / 16
+                guard left >= 0 else { return }
+                spend(json: inner, &left)
+            }
+        } else if let array = v as? [Any] {
+            for inner in array {
+                guard left >= 0 else { return }
+                spend(json: inner, &left)
+            }
+        }
+    }
+
     private static func collectIDs(_ key: String, _ v: Any?, into ids: inout Set<String>) {
-        if isID(key) { ids.formUnion(strings(v)) }
-        if let dict = v as? [String: Any] { for (k, inner) in dict { collectIDs(k, inner, into: &ids) } }
-        if let array = v as? [Any] { for inner in array { collectIDs(key, inner, into: &ids) } }
+        leaves(key, v) { k, s in if isID(k) { ids.insert(s) } }
     }
 
     /// `owner/name` strings a mutation passes as `*NameWithOwner` or `*nameWithOwner`, at any depth.
     private static func nameWithOwner(_ args: [String: Any]) -> [String] {
         var out: [String] = []
-        func visit(_ key: String, _ v: Any?) {
-            if key.lowercased().hasSuffix("namewithowner") { out += strings(v).map { $0.lowercased() } }
-            if let dict = v as? [String: Any] { for (k, inner) in dict { visit(k, inner) } }
-            if let array = v as? [Any] { for inner in array { visit(key, inner) } }
-        }
-        for (k, v) in args { visit(k, v) }
+        leaves("", args) { k, s in if k.lowercased().hasSuffix("namewithowner") { out.append(s.lowercased()) } }
         return out
+    }
+
+    /// The first `*Url` argument, at any depth, that GitHub may look up (`subIssueUrl`) and is not in an allowed repository.
+    private static func foreignURL(_ args: [String: Any], host: String, allowed: (String) -> Bool) -> String? {
+        func inside(_ url: String) -> Bool {
+            guard url.utf8.allSatisfy({ (0x21...0x7E).contains($0) }), url.hasPrefix("https://\(host)/"), !url.contains("%"), !url.contains("\\"),
+                  let s = RepoAccess.segments(String(url.dropFirst("https://\(host)".count).prefix { $0 != "?" && $0 != "#" })), s.count >= 2
+            else { return false }
+            return allowed("\(s[0])/\(s[1])".lowercased())
+        }
+        var bad: String?
+        leaves("", args) { k, u in
+            if bad == nil, k.lowercased().hasSuffix("url"), !storedURLs.contains(k), !inside(u) { bad = k }
+        }
+        return bad
     }
 
     enum Value: Equatable {
@@ -456,6 +640,8 @@ public enum GraphQLRepos {
     struct Parser {
         let tokens: [Token]
         var i = 0
+        /// How many selection sets, lists and objects are open.
+        var depth = 0
 
         init(tokens: [Token]) { self.tokens = tokens }
 
@@ -509,8 +695,7 @@ public enum GraphQLRepos {
                 guard type() else { return nil }
                 if peek() == .punct("=") {
                     i += 1
-                    guard let v = value() else { return nil }
-                    defaults[name] = v
+                    guard let v = value(), defaults.updateValue(v, forKey: name) == nil else { return nil }
                 }
                 guard directives() else { return nil }
             }
@@ -535,7 +720,9 @@ public enum GraphQLRepos {
         }
 
         mutating func selectionSet() -> [Selection]? {
-            guard peek() == .punct("{") else { return nil }
+            guard peek() == .punct("{"), depth < maxDepth else { return nil }
+            depth += 1
+            defer { depth -= 1 }
             i += 1
             var out: [Selection] = []
             while let t = peek(), t != .punct("}") {
@@ -585,8 +772,7 @@ public enum GraphQLRepos {
             while let t = peek(), t != .punct(")") {
                 guard case .name(let key) = t, i + 1 < tokens.count, tokens[i + 1] == .punct(":") else { return nil }
                 i += 2
-                guard let v = value() else { return nil }
-                args[key] = v
+                guard let v = value(), args.updateValue(v, forKey: key) == nil else { return nil }
             }
             guard peek() == .punct(")") else { return nil }
             i += 1
@@ -594,7 +780,9 @@ public enum GraphQLRepos {
         }
 
         mutating func value() -> Value? {
-            guard let t = peek() else { return nil }
+            guard let t = peek(), depth < maxDepth else { return nil }
+            depth += 1
+            defer { depth -= 1 }
             switch t {
             case .string(let s): i += 1; return .string(s)
             case .punct("$"):
@@ -614,8 +802,7 @@ public enum GraphQLRepos {
                 while let t = peek(), t != .punct("}") {
                     guard case .name(let key) = t, i + 1 < tokens.count, tokens[i + 1] == .punct(":") else { return nil }
                     i += 2
-                    guard let v = value() else { return nil }
-                    fields[key] = v
+                    guard let v = value(), fields.updateValue(v, forKey: key) == nil else { return nil }
                 }
                 guard peek() == .punct("}") else { return nil }
                 i += 1
@@ -639,31 +826,20 @@ public enum GraphQLRepos {
     enum Token: Equatable {
         case name(String), string(String), number, punct(Character)
 
-        /// GraphQL's lexical tokens, without comments and commas; nil for a query that does not lex. It reads Unicode scalars,
+        /// GraphQL's lexical tokens of `text`, which has no block strings, without comments and commas; nil for a query that does not lex. It reads Unicode scalars,
         /// not `Character`s: CR LF is one `Character`, equal to neither "\n" nor "\r", so a comment would run past it.
         static func scan(_ text: String) -> [Token]? {
             var tokens: [Token] = []
             let chars = Array(text.unicodeScalars)
             func string(_ scalars: ArraySlice<Unicode.Scalar>) -> String { String(String.UnicodeScalarView(scalars)) }
-            func isLetter(_ c: Unicode.Scalar) -> Bool { c.properties.isAlphabetic }
-            func isNumber(_ c: Unicode.Scalar) -> Bool { c.properties.numericType != nil }
+            func isLetter(_ c: Unicode.Scalar) -> Bool { c.isASCII && c.properties.isAlphabetic }
+            func isNumber(_ c: Unicode.Scalar) -> Bool { c.isASCII && c.properties.numericType != nil }
             var i = 0
             while i < chars.count {
                 let c = chars[i]
                 if c == "#" { while i < chars.count, chars[i] != "\n", chars[i] != "\r" { i += 1 }; continue }
                 if c.properties.isWhitespace || c == "," || c == "\u{FEFF}" { i += 1; continue }
                 if c == "\"" {
-                    if i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
-                        var j = i + 3, s = ""
-                        while j + 2 < chars.count, !(chars[j] == "\"" && chars[j + 1] == "\"" && chars[j + 2] == "\"") {
-                            if chars[j] == "\\", j + 3 < chars.count, chars[j + 1] == "\"", chars[j + 2] == "\"", chars[j + 3] == "\"" { s += "\"\"\""; j += 4; continue }
-                            s.unicodeScalars.append(chars[j]); j += 1
-                        }
-                        guard j + 2 < chars.count else { return nil }
-                        tokens.append(.string(s.trimmingCharacters(in: .whitespacesAndNewlines)))
-                        i = j + 3
-                        continue
-                    }
                     var j = i + 1, s = ""
                     while j < chars.count, chars[j] != "\"" {
                         if chars[j] == "\n" || chars[j] == "\r" { return nil }
@@ -695,6 +871,7 @@ public enum GraphQLRepos {
                 if isLetter(c) || c == "_" {
                     var j = i
                     while j < chars.count, isLetter(chars[j]) || isNumber(chars[j]) || chars[j] == "_" { j += 1 }
+                    guard j - i <= maxName else { return nil }
                     tokens.append(.name(string(chars[i..<j])))
                     i = j
                     continue
