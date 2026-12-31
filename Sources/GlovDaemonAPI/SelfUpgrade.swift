@@ -353,8 +353,14 @@ public enum SelfUpgrade {
     public static func replaceBundle(
         in installDir: String, with archive: Archive, retry: String, installGlovd: GlovdInstaller?
     ) async throws -> GlovdInstall? {
-        let workspace = try await Blocking.run { try stage(archive, beside: installDir) }
-        defer { try? FileManager.default.removeItem(atPath: workspace) }
+        let (workspace, lock) = try await Blocking.run {
+            removeAbandoned(beside: installDir)
+            return try stage(archive, beside: installDir)
+        }
+        defer {
+            try? FileManager.default.removeItem(atPath: workspace)
+            close(lock)
+        }
         let bundle = workspace + "/stage"
         let install: GlovdInstall?
         do { install = try await installGlovd?(bundle) } catch {
@@ -370,9 +376,31 @@ public enum SelfUpgrade {
         return install
     }
 
+    private static let workspacePrefix = ".glov-upgrade-"
+
+    /// Removes the directories of upgrades that were killed. One in use has its `lock` locked; releases before the lock
+    /// leave none, and theirs count as abandoned after a day.
+    private static func removeAbandoned(beside installDir: String) {
+        let fm = FileManager.default
+        let parent = (installDir as NSString).deletingLastPathComponent
+        for name in (try? fm.contentsOfDirectory(atPath: parent)) ?? [] where name.hasPrefix(workspacePrefix) {
+            let path = parent + "/" + name
+            if fm.fileExists(atPath: path + "/lock") {
+                let fd = open(path + "/lock", O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { continue }
+                try? fm.removeItem(atPath: path)
+                close(fd)
+            } else if rmdir(path) == 0 {
+                continue  // emptied, but in a folder that could not be written to then
+            } else if let modified = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date, modified.timeIntervalSinceNow < -86400 {
+                try? fm.removeItem(atPath: path)
+            }
+        }
+    }
+
     /// Returns a new directory beside `installDir`, so that putting it in place is a rename, with the checked release in
-    /// `stage`.
-    private static func stage(_ archive: Archive, beside installDir: String) throws -> String {
+    /// `stage`, and the descriptor that keeps it locked.
+    private static func stage(_ archive: Archive, beside installDir: String) throws -> (workspace: String, lock: Int32) {
         try verifySHA256(archiveData: archive.data, archiveName: archive.name, sha256Text: archive.sha256Text)
 
         let fm = FileManager.default
@@ -380,16 +408,21 @@ public enum SelfUpgrade {
         guard fm.fileExists(atPath: installDir) else {
             throw SelfUpgradeError("install directory does not exist: \(installDir)")
         }
-        var template = Array((parent + "/.glov-upgrade-XXXXXX").utf8CString)
+        var template = Array((parent + "/\(workspacePrefix)XXXXXX").utf8CString)
         guard let rawWorkspace = mkdtemp(&template) else {
             throw SelfUpgradeError("cannot create staging directory under \(parent)")
         }
         let workspace = String(cString: rawWorkspace)
-        do { try unpack(archive, in: workspace) } catch {
+        let lock = open(workspace + "/lock", O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC, 0o600)
+        do {
+            guard lock >= 0 else { throw SelfUpgradeError("cannot lock \(workspace): \(String(cString: strerror(errno)))") }
+            try unpack(archive, in: workspace)
+        } catch {
             try? fm.removeItem(atPath: workspace)
+            if lock >= 0 { close(lock) }
             throw error
         }
-        return workspace
+        return (workspace, lock)
     }
 
     private static func unpack(_ archive: Archive, in workspace: String) throws {

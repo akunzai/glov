@@ -231,7 +231,7 @@ private struct UpgradeFixture {
 
     func upgrade(_ archive: SelfUpgrade.Archive? = nil, install: SelfUpgrade.GlovdInstaller?) async throws -> SelfUpgrade.GlovdInstall? {
         try await SelfUpgrade.replaceBundle(
-            in: installDir, with: archive ?? self.archive, retry: "glov host upgrade --version v0.4.0", installGlovd: install)
+            in: installDir, with: archive ?? self.archive, retry: "glov host upgrade --version v0.4.0 --no-install", installGlovd: install)
     }
 }
 
@@ -278,6 +278,26 @@ private struct UpgradeFixture {
         }
     }
 
+    @Test func whatAKilledUpgradeLeftIsRemovedAndARunningOneIsNot() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let fm = FileManager.default
+        for name in ["killed", "older1", "recent"] {
+            try fm.createDirectory(atPath: f.root + "/opt/.glov-upgrade-\(name)/stage", withIntermediateDirectories: true)
+        }
+        try Data().write(to: URL(fileURLWithPath: f.root + "/opt/.glov-upgrade-killed/lock"))
+        // Releases before the lock leave no way to tell but the age.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: f.root + "/opt/.glov-upgrade-older1")
+        _ = try await f.upgrade { _ in
+            let mine = f.beside.filter { $0 != "glov" && $0 != ".glov-upgrade-recent" }
+            #expect(mine.count == 1)
+            _ = try await f.upgrade(install: nil)
+            #expect(f.beside.contains(mine[0]), "another upgrade took it away")
+            return .init(verdict: .ready, output: "")
+        }
+        #expect(f.beside.sorted() == [".glov-upgrade-recent", "glov"])
+    }
+
     @Test func aGlovdThatWasNotInstalledKeepsTheOldBundle() async throws {
         let f = try await UpgradeFixture()
         defer { f.cleanup() }
@@ -295,15 +315,16 @@ private struct UpgradeFixture {
                 return .init(verdict: .ready, output: "")
             }
         }
-        #expect(message.contains("glovd is upgraded") && message.contains("glov host upgrade --version v0.4.0"), "\(message)")
+        #expect(message.contains("glovd is upgraded") && message.contains("glov host upgrade --version v0.4.0 --no-install"), "\(message)")
         #expect(f.linked == "old")
 
         chmod(f.root + "/opt", 0o755)
         // The old glov is still the one that runs, so it does not take itself for up to date.
         let release = SelfUpgrade.ReleaseInfo(tagName: "v0.4.0", htmlURL: "", assets: [])
         #expect(SelfUpgrade.buildCheckResult(currentVersion: "0.3.0+v0.3.0", release: release, pinned: true).updateAvailable)
-        _ = try await f.upgrade { _ in .init(verdict: .ready, output: "") }
-        #expect(f.linked == "new")
+        _ = try await f.upgrade(install: nil)
+        // With the directory the first run could not remove.
+        #expect(f.linked == "new" && f.beside == ["glov"], "\(f.beside)")
     }
 
     /// A release before exit code 3 exits 1 both when it installed nothing and when a VM did not come back.

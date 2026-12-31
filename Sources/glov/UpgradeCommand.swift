@@ -145,7 +145,7 @@ struct UpgradeCommand: AsyncParsableCommand {
         let sha256Text = String(decoding: checksumData, as: UTF8.self)
         let archiveData = try await fetcher.download(url: assetURL, timeout: 180)
 
-        let retry = "glov host upgrade --version \(result.latestTag)" + (force ? " --force" : "")
+        let retry = "glov host upgrade --version \(result.latestTag) --no-install" + (force ? " --force" : "")
         let install = try await SelfUpgrade.replaceBundle(
             in: targetDir, with: .init(data: archiveData, name: archiveName, sha256Text: sha256Text), retry: retry,
             installGlovd: noInstall ? nil : { try await installGlovd(from: $0) })
@@ -158,7 +158,7 @@ struct UpgradeCommand: AsyncParsableCommand {
         } else {
             print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back: see above." : ""))
             if noInstall {
-                print("Skipped 'glov host install'; run it manually to reload glovd.")
+                print("Skipped 'glov host install'; run it if glovd is not of this release yet.")
             }
         }
         try install?.verdict.exit()
