@@ -357,6 +357,24 @@
     {
       "forge": "github",
       "host": "api.github.com",
+      "path": "/repos/o/r/compare/main...feat/x",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/compare/main...evil:main",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/compare/feat/x...evil%3Amain",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
       "path": "/repos/o/r/issues/1/timeline",
       "target": "unknown"
     },
@@ -597,6 +615,14 @@
       },
       {
         "query": "mutation { addSubIssue(input: {issueId: \"PR_app\", subIssueUrl: \"https://github.com/Owner/App/issues/2\"}) { issue { id } } }",
+        "variables": {}
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { parent { id databaseId name owner { login } sshUrl hasIssuesEnabled description hasWikiEnabled viewerPermission defaultBranchRef { name } isPrivate } pullRequest(number: 1) { headRepository { id name nameWithOwner } } issue(number: 1) { parent { id number url state } } } }",
+        "variables": {}
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { pullRequest(number: 1) { headRef { name } baseRef { compare(headRef: \"me:topic\") { aheadBy behindBy status } } } ref(qualifiedName: \"main\") { target { ... on Commit { message } } } } }",
         "variables": {}
       },
       {
@@ -955,6 +981,51 @@
           "r": "R_other"
         },
         "refusal": "GraphQL argument repositoryId of packages names a repository the proxy does not check there"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on ReferencedEvent { commit { oid tarballUrl } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field tarballUrl reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on ReferencedEvent { commit { url: zipballUrl } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field zipballUrl reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { parent { tempCloneToken } } }",
+        "variables": {},
+        "refusal": "GraphQL field tempCloneToken reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { parent { id titleHTML } } } }",
+        "variables": {},
+        "refusal": "GraphQL field titleHTML reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { pullRequest(number: 1) { headRepository { aFieldAddedLater } } } }",
+        "variables": {},
+        "refusal": "GraphQL field aFieldAddedLater reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { defaultBranchRef { compare(headRef: \"evil:main\") { headTarget { ... on Commit { file(path: \"x\") { object { id } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field headTarget reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { defaultBranchRef { compare(headRef: \"evil:main\") { commits(first: 1) { nodes { message } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field commits reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { pullRequest(number: 1) { headRef { target { ... on Commit { message } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field target reads more of another repository than its name"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { pullRequest(number: 1) { timelineItems(first: 9) { nodes { ... on HeadRefForcePushedEvent { ref { target { ... on Commit { message } } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field target reads more of another repository than its name"
       },
       {
         "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on ReferencedEvent { commit { message } } } } } } }",

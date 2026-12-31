@@ -251,6 +251,11 @@ func githubAPI(path string) RepoTarget {
 		if len(s) >= 6 && lower[3] == "issues" && slices.Contains([]string{"timeline", "sub_issues", "sub_issue", "parent", "dependencies"}, noFormat(lower[5])) {
 			return unknownTarget("GitHub's " + lower[5] + " of an issue reaches issues of other repositories")
 		}
+		// compare/main...owner:branch reads a fork's branch; no branch has a
+		// colon in its name.
+		if len(s) >= 5 && lower[3] == "compare" && strings.Contains(strings.Join(s[4:], "/"), ":") {
+			return unknownTarget("GitHub's compare with owner:branch reaches another repository")
+		}
 		return repoTarget(lower[1] + "/" + lower[2])
 	case lower[0] == "repositories":
 		return unknownTarget("a repository named by its number")

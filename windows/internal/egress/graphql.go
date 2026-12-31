@@ -162,15 +162,23 @@ var (
 	// gqlPeers are fields inside a repository that lead to another one gh
 	// reads the identity of: a fork's upstream, a pull request's head and
 	// base, an issue's linked branches. (Issue.parent, a sub-issue's parent,
-	// is read the same way: its ID and URL only.)
-	gqlPeers = gqlSet("parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches")
+	// is read the same way.) headRef is a branch of the fork a pull request
+	// comes from, and compare takes "owner:branch" of any fork.
+	gqlPeers = gqlSet("parent", "source", "templateRepository", "headRepository", "baseRepository", "linkedBranches",
+		"headRef", "compare")
 	// gqlPeerFields are fields of another repository's identity that may be
 	// opened under gqlPeers.
 	gqlPeerFields = gqlSet("owner", "defaultBranchRef", "ref", "parent", "source")
-	// gqlPeerContent are leaves of an issue, pull request (Issue.parent is
-	// read here too) or commit that hold its content.
-	gqlPeerContent = gqlSet("title", "body", "bodyText", "bodyHTML", "text",
-		"message", "messageBody", "messageBodyHTML", "messageHeadline", "messageHeadlineHTML")
+	// gqlPeerLeaves are the only fields without a selection set read of
+	// another repository, its commits, issues and pull requests: what
+	// identifies them, and what gh reads of a fork's upstream. A list of
+	// what to refuse would miss fields that hold content or a token
+	// (titleHTML, tarballUrl, tempCloneToken) and every one GitHub adds.
+	gqlPeerLeaves = gqlSet("__typename", "id", "databaseId", "name", "nameWithOwner", "login", "url", "resourcePath",
+		"sshUrl", "number", "state", "stateReason", "oid", "abbreviatedOid", "prefix", "description",
+		"isPrivate", "isFork", "isArchived", "visibility", "hasIssuesEnabled", "hasWikiEnabled", "viewerPermission", "totalCount",
+		"cursor", "hasNextPage", "hasPreviousPage", "startCursor", "endCursor",
+		"aheadBy", "behindBy", "status") // of compare, for gh pr update-branch
 	// gqlStoredURLs are mutation arguments ending in Url that GitHub only
 	// stores; any other must name an allowed repository.
 	gqlStoredURLs = gqlSet("detailsUrl", "environmentUrl", "homepageUrl", "imageUrl", "logUrl", "websiteUrl")
@@ -420,8 +428,9 @@ const (
 	// login }, defaultBranchRef { name }), so gh can tell a fork from its
 	// upstream.
 	scopePeer
-	// scopeEvent is a repository's too, where a commit may be another
-	// repository's (ReferencedEvent) and is read as a peer.
+	// scopeEvent is a repository's too, where a commit or ref may be
+	// another repository's (ReferencedEvent, HeadRefForcePushedEvent) and is
+	// read as a peer.
 	scopeEvent
 )
 
@@ -445,7 +454,7 @@ func gqlWalk(selections []gqlSelection, scope gqlScope, fragments map[string][]g
 			switch {
 			case gqlTimelines[f.name]:
 				next = scopeEvent
-			case scope == scopeEvent && f.name == "commit":
+			case scope == scopeEvent && (f.name == "commit" || f.name == "ref"):
 				next = scopePeer
 			case gqlPeers[f.name]:
 				next = scopePeer
@@ -455,7 +464,7 @@ func gqlWalk(selections []gqlSelection, scope gqlScope, fragments map[string][]g
 				next = scopePerson
 			}
 		case scopePeer:
-			if !(len(f.selections) == 0 && !gqlPeerContent[f.name] || gqlPlumbing[f.name] || gqlPeerFields[f.name]) {
+			if !(len(f.selections) == 0 && gqlPeerLeaves[f.name] || gqlPlumbing[f.name] || gqlPeerFields[f.name]) {
 				return "GraphQL field " + f.name + " reads more of another repository than its name"
 			}
 			if f.name == "owner" {
