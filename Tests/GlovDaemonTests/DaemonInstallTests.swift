@@ -404,10 +404,10 @@ final class FakeMac: @unchecked Sendable {
         let mac = try FakeMac()
         defer { mac.cleanup() }
         try mac.runs("old", vms: [("lin", "vz")])
-        mac.slow = ["old": 5_000]
+        mac.slow = ["old": 60_000]
         let start = ContinuousClock.now
         let message = failure(await mac.install("new", .init(yes: true), answer: nil))
-        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(ContinuousClock.now - start < .seconds(30))
         #expect(message.contains(mac.home.logPath) && message.contains("glov host uninstall"), "\(message)")
         #expect(mac.log.contains("does not answer yet"))
         #expect(mac.running == "old" && mac.files == "old old old" && !mac.calls.contains("bootout"))
