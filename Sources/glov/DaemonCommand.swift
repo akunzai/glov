@@ -26,47 +26,23 @@ struct DaemonCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let home = GlovHome.resolve()
-                let reload = DaemonReload.cli(home)
-                // No daemon answering (a first install): nothing to interrupt or restart.
-                let impact = try? await reload.impact()
-                var outcomes: [DaemonReload.Outcome] = []
-                if let impact {
-                    try confirm(impact, verb: "installing", yes: yes)
-                    outcomes += await reload.stop(impact.linuxVMs)
-                }
-                try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let daemon = try await Blocking.run {
+                let install = DaemonInstall(home: home, reload: .cli(home), launchctl: launchctl) {
                     let source = try daemonExecutable()
                     let assets = (source as NSString).deletingLastPathComponent
+                    try FileManager.default.createDirectory(atPath: home.path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                     try GuestServiceDistribution.install(from: assets, to: home.path + "/bin")
                     try DiskImageTool.install(from: assets, to: home.path + "/bin")
-                    return try LaunchAgent.installExecutable(from: source, home: home)
+                    _ = try LaunchAgent.installExecutable(from: source, home: home)
                 }
-                try FileManager.default.createDirectory(
-                    atPath: (LaunchAgent.plistPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-                try LaunchAgent.plist(
-                    executable: daemon, home: home, installed: FileManager.default.contents(atPath: LaunchAgent.plistPath)
-                ).write(to: URL(fileURLWithPath: LaunchAgent.plistPath))
-                _ = try await launchctl(["bootout", "gui/\(getuid())/\(LaunchAgent.label)"])  // reload cleanly if already loaded
-                // bootout returns before launchd has let go of the service, and a bootstrap in that window fails with
-                // "Bootstrap failed: 5: Input/output error"; retry for a few seconds.
-                var result = try await launchctl(["bootstrap", "gui/\(getuid())", LaunchAgent.plistPath])
-                for _ in 0..<20 where result.status != 0 {
-                    try await Task.sleep(for: .milliseconds(250))
-                    result = try await launchctl(["bootstrap", "gui/\(getuid())", LaunchAgent.plistPath])
+                let outcomes = try await install.run(.init(noRestart: noRestart, noGuestUpdate: noGuestUpdate)) {
+                    try confirm($0, verb: "installing", yes: yes)
                 }
-                guard result.status == 0 else { throw LaunchctlError(output: result.output) }
-                // Return once the daemon answers, so a command run right after this one finds it.
-                let client = DaemonClient(socketPath: home.socketPath)
-                for _ in 0..<50 where (try? await client.call(Method.vmList)) == nil { try await Task.sleep(for: .milliseconds(100)) }
-                print("installed \(LaunchAgent.plistPath); glovd runs \(daemon) for \(home.path)")
-                if let impact, !noRestart { outcomes += await reload.restart(impact) }
-                if impact != nil, !noGuestUpdate { outcomes += await reload.updateGuestServices() }
-                if impact != nil { print(DaemonReload.summary(outcomes)) }
+                print("installed \(LaunchAgent.plistPath); glovd runs \(LaunchAgent.installedExecutable(home: home)) for \(home.path)")
+                if let outcomes { print(DaemonReload.summary(outcomes)) }
                 if let note = WindowsProvisioner.missingHostToolsNote(WindowsProvisioner.missingHostTools()) {
                     FileHandle.standardError.write(Data((note + "\n").utf8))
                 }
-                if outcomes.contains(where: \.failed) { throw ExitCode.failure }
+                if outcomes?.contains(where: \.failed) == true { throw ExitCode.failure }
             }
         }
     }
@@ -128,7 +104,7 @@ private func daemonExecutable() throws -> String {
 }
 
 /// Off the cooperative pool, since it waits for launchctl to exit.
-private func launchctl(_ arguments: [String]) async throws -> (status: Int32, output: String) {
+@Sendable private func launchctl(_ arguments: [String]) async throws -> (status: Int32, output: String) {
     try await Blocking.run {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
