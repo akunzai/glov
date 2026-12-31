@@ -285,12 +285,25 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	theirs, pending := "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
 
 	// A land that stopped at a conflict, now finished: only the push back
-	// is left.
+	// is left. Aborted, it starts anew, even if the owner committed since.
 	if sha, err := r.git("rev-parse", "--verify", "-q", pending); err == nil {
 		base, _ := r.git("rev-parse", "--verify", "-q", r.landBase(branch))
 		tip, _ := r.git("rev-parse", "HEAD")
 		if _, err := r.git("merge-base", "--is-ancestor", base, tip); err == nil && base != "" && tip != base {
-			return r.pushBack(branch, sha)
+			some, missing, err := r.landed(base, sha, r.landLimit(branch, sha))
+			if err != nil {
+				return err
+			}
+			if len(missing) == 0 {
+				return r.pushBack(branch, sha)
+			}
+			if some {
+				r.say("%s/%s has %s that %s lacks:\n%s", remote, branch, count(len(missing), "commit"), branch, r.describe(missing))
+				if err := confirm(fmt.Sprintf("give the guest your %s without %s? [y/N] ", branch, them(len(missing))), sha); err != nil {
+					return err
+				}
+				return r.pushBack(branch, sha)
+			}
 		}
 		r.git("update-ref", "-d", pending)
 		r.git("update-ref", "-d", r.landBase(branch))
@@ -303,10 +316,7 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if err != nil {
 		return fmt.Errorf("the guest has no branch %s", branch)
 	}
-	limit, _ := r.git("rev-parse", "--verify", "-q", r.landedRef(branch))
-	if _, err := r.git("merge-base", "--is-ancestor", cmp.Or(limit, "-"), sha); limit != "" && err != nil {
-		limit = "" // the guest's branch went another way since
-	}
+	limit := r.landLimit(branch, sha)
 	exclude := "^" + branch
 	if limit != "" {
 		exclude = "^" + limit
@@ -329,8 +339,7 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if status, _ := r.git("status", "--porcelain", "--untracked-files=no"); status != "" {
 		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
 	}
-	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--shortstat", "--format=%h %s (%an)"}, picks...)...)
-	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, indent(strings.ReplaceAll(log, "\n\n", "\n")))
+	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, r.describe(picks))
 	r.say("review them first: git log -p %s..%s", branch, sha)
 	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch), sha); err != nil {
 		return err
@@ -394,6 +403,69 @@ func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
 	return picks, nil
 }
 
+// landLimit is the commit of the guest's branch at sha up to which it was
+// landed before (landedRef), or "".
+func (r *Repo) landLimit(branch, sha string) string {
+	limit, err := r.git("rev-parse", "--verify", "-q", r.landedRef(branch))
+	if err != nil {
+		return ""
+	}
+	if _, err := r.git("merge-base", "--is-ancestor", limit, sha); err != nil {
+		return "" // the guest's branch went another way since
+	}
+	return limit
+}
+
+// landed compares the guest's commits up to sha with those made since base:
+// some reports whether any was landed, missing are the ones that were not.
+// A commit is landed when its content is there, or, as resolving a conflict
+// changes that, one with its author and author date, which cherry-pick keeps.
+func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err error) {
+	const author = "--format=%an%x09%ae%x09%at"
+	out, err := r.git("log", author, base+"..HEAD")
+	if err != nil {
+		return false, nil, err
+	}
+	made := map[string]int{}
+	for line := range strings.Lines(out) {
+		made[strings.TrimSpace(line)]++
+	}
+	args := []string{"cherry", "HEAD", sha}
+	if limit != "" {
+		args = append(args, limit)
+	}
+	if out, err = r.git(args...); err != nil {
+		return false, nil, err
+	}
+	// Those there by content first, so that they do not count for another
+	// commit of the same second.
+	lines := strings.Fields(out)
+	for _, sign := range []string{"-", "+"} {
+		for i := 0; i+1 < len(lines); i += 2 {
+			if lines[i] != sign {
+				continue
+			}
+			key, err := r.git("log", "-1", author, lines[i+1])
+			if err != nil {
+				return false, nil, err
+			}
+			if made[key] > 0 {
+				made[key]--
+				some = true
+			} else if sign == "+" {
+				missing = append(missing, lines[i+1])
+			}
+		}
+	}
+	return some, missing, nil
+}
+
+// describe is a line per commit, with what it changes.
+func (r *Repo) describe(commits []string) string {
+	log, _ := r.git(append([]string{"log", "--no-walk=unsorted", "--shortstat", "--format=%h %s (%an)"}, commits...)...)
+	return indent(strings.ReplaceAll(log, "\n\n", "\n"))
+}
+
 // pickInProgress reports a cherry-pick stopped at a conflict.
 func (r *Repo) pickInProgress() bool {
 	_, err := r.git("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
@@ -419,7 +491,7 @@ func (r *Repo) pushBack(branch, sha string) error {
 
 // Unlanded is what glov vm delete would lose: a line per guest branch fetched
 // with commits that, by content, the local branch of its name (else HEAD)
-// lacks.
+// lacks, or that cannot be compared.
 func (r *Repo) Unlanded() ([]string, error) {
 	remote := Remote(r.VM)
 	refs, err := r.git("for-each-ref", "--format=%(refname:short)", "refs/remotes/"+remote+"/")
@@ -435,7 +507,9 @@ func (r *Repo) Unlanded() ([]string, error) {
 		if _, err := r.git("rev-parse", "--verify", "-q", "refs/heads/"+base); err != nil {
 			base = "HEAD"
 		}
-		if picks, _ := r.unlanded(base, ref, ""); len(picks) > 0 {
+		if picks, err := r.unlanded(base, ref, ""); err != nil {
+			lines = append(lines, fmt.Sprintf("%s: could not be compared with %s", ref, base)) // HEAD has no commit yet, say
+		} else if len(picks) > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %s %s lacks", ref, count(len(picks), "commit"), base))
 		}
 	}
@@ -451,6 +525,13 @@ func (r *Repo) Forget() {
 			r.git("update-ref", "-d", ref)
 		}
 	}
+}
+
+func them(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 // count is n things, in the plural unless one.

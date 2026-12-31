@@ -379,6 +379,56 @@ func TestAConflictStopsAndTheNextLandOnlyGivesTheBranchBack(t *testing.T) {
 	}
 }
 
+// conflicted is a land of three guest commits, the second of which stopped.
+func conflicted(t *testing.T) *pair {
+	p := newPair(t)
+	p.push()
+	p.commit(p.guest, "b.txt", "b\n")
+	p.commit(p.guest, "a.txt", "guest\n")
+	p.commit(p.guest, "c.txt", "c\n")
+	p.commit(p.Dir, "a.txt", "host\n")
+	p.refused(p.Land("", agree), "the cherry-pick stopped")
+	return p
+}
+
+// Work of the owner's own on the branch does not finish an aborted land.
+func TestAnAbortedLandAsksAgainAfterACommitOfTheOwners(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.in(p.Dir, "cherry-pick", "--abort")
+	p.write(p.Dir, "own.txt", "own\n")
+	p.in(p.Dir, "add", "own.txt")
+	p.in(p.Dir, "commit", "-q", "-m", "own")
+	before, asked := p.in(p.guest, "rev-parse", "main"), ""
+	p.refused(p.Land("", func(q, _ string) error { asked = q; return errors.New("not landed") }), "not landed")
+	if !strings.Contains(asked, "make them again on main") {
+		t.Errorf("asked %q", asked)
+	}
+	if got := p.in(p.guest, "rev-parse", "main"); got != before || p.landRefs() != "" {
+		t.Errorf("the guest's main moved: %v, land state %q", got != before, p.landRefs())
+	}
+}
+
+func TestASkippedCommitIsNamedBeforeTheGuestLosesIt(t *testing.T) {
+	t.Parallel()
+	p := conflicted(t)
+	p.in(p.Dir, "cherry-pick", "--skip")
+	before, asked := p.in(p.guest, "rev-parse", "main"), ""
+	p.log = nil
+	p.refused(p.Land("", func(q, _ string) error { asked = q; return errors.New("not landed") }), "not landed")
+	p.said("1 commit that main lacks")
+	p.said(" a.txt (agent)")
+	if !strings.Contains(asked, "without") || p.in(p.guest, "rev-parse", "main") != before {
+		t.Errorf("asked %q", asked)
+	}
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.in(p.guest, "log", "--format=%s", "-2"); got != "c.txt\nb.txt" || p.read(p.guest, "a.txt") != "host\n" || p.landRefs() != "" {
+		t.Errorf("the guest has %q, land state %q", got, p.landRefs())
+	}
+}
+
 func TestAGuestThatCommittedMeanwhileKeepsItsBranch(t *testing.T) {
 	t.Parallel()
 	p := newPair(t)
@@ -430,6 +480,22 @@ func TestUnlandedAreTheGuestsCommitsNoLocalBranchHas(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlanded("glov-t/side: 1 commit HEAD lacks")
+}
+
+func TestCommitsThatCannotBeComparedAreNotCalledLanded(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.in(p.Dir, "checkout", "-q", "--orphan", "empty")
+	p.in(p.Dir, "branch", "-q", "-D", "main")
+	if got, err := p.Unlanded(); err != nil || len(got) != 1 || !strings.Contains(got[0], "glov-t/main: could not be compared") {
+		t.Errorf("Unlanded = %q, %v", got, err)
+	}
+	p.Dir += "/moved"
+	if got, err := p.Unlanded(); err == nil {
+		t.Errorf("Unlanded of a folder that is gone = %q", got)
+	}
 }
 
 func TestForgetRemovesTheRemoteAndTheLandState(t *testing.T) {

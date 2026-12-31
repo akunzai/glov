@@ -54,7 +54,11 @@ func projectRemoteCheck(ctx context.Context, c caller, vm string, yes, force boo
 	repo := newRepo(info.Project.Path, info.Name)
 	lines, err := repo.Unlanded()
 	if err != nil {
-		return nil, nil
+		fmt.Fprintf(os.Stderr, "warning: cannot tell which guest commits are on no local branch of %s, gone with the VM: %v\n", repo.Dir, err)
+		if !yes && !confirm("delete the VM anyway? [y/N] ") {
+			return nil, errors.New("not deleted")
+		}
+		return repo, nil
 	}
 	if len(lines) > 0 {
 		fmt.Fprintf(os.Stderr, "%s has guest commits that are on no local branch, gone with the VM:\n%s\n", repo.Dir, "  "+strings.Join(lines, "\n  "))

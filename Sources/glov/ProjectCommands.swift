@@ -38,7 +38,8 @@ extension VMCommand {
                 fetched), so the agent can push it and open a pull request with your signatures intact. The agent must not \
                 amend or rebase landed commits; new ones need another land. A commit that does not apply stops the \
                 cherry-pick for you: resolve it and git cherry-pick --continue (or --abort), then run glov vm land again, \
-                which only gives the branch back. A guest that committed meanwhile keeps its branch; the next land takes \
+                which only gives the branch back, asks before the guest loses a commit you skipped, or starts anew after \
+                an abort. A guest that committed meanwhile keeps its branch; the next land takes \
                 only what it added. Merge commits from the guest are landed by hand.
                 """)
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -121,7 +122,16 @@ enum ProjectVM {
             try await fetchStopped(name, yes: yes)
         }
         let repo = ProjectRepo(dir: project.path, vm: name, home: home)
-        let lines = await repo.unlanded()
+        let lines: [String]
+        do { lines = try await repo.unlanded() } catch {
+            say("warning: cannot tell which guest commits are on no local branch of \(repo.dir), gone with the VM: \(error)")
+            if !yes {
+                guard isatty(STDIN_FILENO) == 1 else { throw ValidationError("not deleted (--yes deletes the VM anyway)") }
+                FileHandle.standardError.write(Data("delete the VM anyway? [y/N] ".utf8))
+                guard VMDeletion.isYes(readLine()) else { throw ValidationError("not deleted") }
+            }
+            return repo
+        }
         guard !lines.isEmpty else { return repo }
         say("\(repo.dir) has guest commits that are on no local branch, gone with the VM:\n" + lines.map { "  " + $0 }.joined(separator: "\n"))
         if !yes {

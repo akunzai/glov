@@ -230,6 +230,49 @@ import Testing
         #expect(try await landRefs(f).isEmpty)
     }
 
+    /// A land of three guest commits, the second of which stopped at a conflict.
+    func conflicted() async throws -> Fixture {
+        let f = try await Fixture()
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        try await f.commit(f.guest, "b.txt", "b\n")
+        try await f.commit(f.guest, "a.txt", "guest\n")
+        try await f.commit(f.guest, "c.txt", "c\n")
+        try await f.commit(f.mac, "a.txt", "mac\n")
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        return f
+    }
+
+    /// Work of the owner's own on the branch does not finish an aborted land.
+    @Test func anAbortedLandAsksAgainAfterACommitOfTheOwners() async throws {
+        let f = try await conflicted()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await Fixture.git(["-C", f.mac, "cherry-pick", "--abort"])
+        try Data("own\n".utf8).write(to: URL(fileURLWithPath: f.mac + "/own.txt"))
+        try await Fixture.git(["-C", f.mac, "add", "own.txt"])
+        try await Fixture.git(["-C", f.mac, "-c", "user.name=Me", "-c", "user.email=me@example.com", "commit", "-q", "-m", "own"])
+        let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
+        var asked = ""
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked = q; return false } }
+        #expect(asked.contains("make them again on main"))
+        #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
+        #expect(try await landRefs(f).isEmpty)
+    }
+
+    @Test func aSkippedCommitIsNamedBeforeTheGuestLosesIt() async throws {
+        let f = try await conflicted()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await Fixture.git(["-C", f.mac, "cherry-pick", "--skip"])
+        let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
+        var asked = ""
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked = q; return false } }
+        #expect(asked.contains("without") && f.log.text.contains("1 commit that main lacks"))
+        #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(try await Fixture.git(["-C", f.guest, "log", "--format=%s", "-2"]).split(separator: "\n") == ["c.txt", "b.txt"])
+        #expect(try String(contentsOfFile: f.guest + "/a.txt", encoding: .utf8) == "mac\n")
+        #expect(try await landRefs(f).isEmpty)
+    }
+
     @Test func aGuestThatCommittedMeanwhileKeepsItsBranchAndTheNextLandTakesOnlyTheNewCommit() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }
@@ -315,15 +358,28 @@ import Testing
     @Test func deleteListsTheGuestsCommitsNoLocalBranchHas() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }
-        #expect(await f.repo.unlanded().isEmpty)  // nothing fetched yet
+        #expect(try await f.repo.unlanded().isEmpty)  // nothing fetched yet
         try await guestCommits(f, ["b.txt", "c.txt"])
         try await Fixture.git(["-C", f.guest, "checkout", "-q", "-b", "side"])
         try await f.commit(f.guest, "d.txt", "d\n")
         _ = await f.repo.fetch(branch: nil)
-        #expect(await f.repo.unlanded() == ["glov-t/main: 2 commits main lacks", "glov-t/side: 3 commits HEAD lacks"])
+        #expect(try await f.repo.unlanded() == ["glov-t/main: 2 commits main lacks", "glov-t/side: 3 commits HEAD lacks"])
         try await Fixture.git(["-C", f.guest, "checkout", "-q", "main"])
         try await f.repo.land(branch: nil) { _, _ in true }
-        #expect(await f.repo.unlanded() == ["glov-t/side: 1 commit HEAD lacks"])
+        #expect(try await f.repo.unlanded() == ["glov-t/side: 1 commit HEAD lacks"])
+    }
+
+    @Test func commitsThatCannotBeComparedAreNotCalledLanded() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        _ = await f.repo.fetch(branch: nil)
+        try await Fixture.git(["-C", f.mac, "checkout", "-q", "--orphan", "empty"])
+        try await Fixture.git(["-C", f.mac, "branch", "-q", "-D", "main"])
+        let lines = try await f.repo.unlanded()
+        #expect(lines.count == 1 && lines[0].contains("glov-t/main: could not be compared"), "\(lines)")
+        try FileManager.default.removeItem(atPath: f.mac)
+        await #expect(throws: (any Error).self) { try await f.repo.unlanded() }
     }
 
     @Test func forgettingTheVMRemovesItsRemoteLandStateAndSSHHost() async throws {
