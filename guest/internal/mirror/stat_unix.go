@@ -3,7 +3,9 @@
 package mirror
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +25,7 @@ type dirEntry struct {
 	size  int64
 	mtime int64 // Unix nanoseconds
 	key   string
+	err   error // why the entry could not be looked at; nothing else is known of it but its name
 }
 
 func keyOf(st *unix.Stat_t) string {
@@ -56,9 +59,12 @@ func listDir(r *os.Root, rel string) ([]dirEntry, error) {
 	for _, de := range des {
 		var st unix.Stat_t
 		if err := unix.Fstatat(int(f.Fd()), de.Name(), &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			continue // removed while listing
+			if !errors.Is(err, fs.ErrNotExist) { // else removed while listing
+				out = append(out, dirEntry{name: de.Name(), err: err})
+			}
+			continue
 		}
-		out = append(out, dirEntry{de.Name(), kindOf(uint32(st.Mode)), st.Size, unix.TimespecToNsec(st.Mtim), keyOf(&st)})
+		out = append(out, dirEntry{name: de.Name(), kind: kindOf(uint32(st.Mode)), size: st.Size, mtime: unix.TimespecToNsec(st.Mtim), key: keyOf(&st)})
 	}
 	return out, nil
 }
@@ -85,7 +91,7 @@ func entryAt(r *os.Root, rel string) (dirEntry, error) {
 	if err := unix.Fstatat(int(f.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return dirEntry{}, &os.PathError{Op: "lstat", Path: rel, Err: err}
 	}
-	return dirEntry{name, kindOf(uint32(st.Mode)), st.Size, unix.TimespecToNsec(st.Mtim), keyOf(&st)}, nil
+	return dirEntry{name: name, kind: kindOf(uint32(st.Mode)), size: st.Size, mtime: unix.TimespecToNsec(st.Mtim), key: keyOf(&st)}, nil
 }
 
 const openRegular = unix.O_RDONLY | unix.O_NONBLOCK

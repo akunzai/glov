@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 )
 
@@ -27,14 +28,21 @@ func NewConnMax(rwc io.ReadWriteCloser, maxSent int) *Conn { return &Conn{rwc: r
 // Close closes the underlying stream, which unblocks a pending read or write.
 func (c *Conn) Close() error { return c.rwc.Close() }
 
+// ErrUnsendable reports a message that no connection could carry: it does not
+// encode as JSON (text that is not UTF-8) or is over the frame limit. The
+// connection is unharmed.
+var ErrUnsendable = errors.New("proto: message cannot be sent")
+
 func (c *Conn) send(v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrUnsendable, err)
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	if err := writeFrame(c.rwc, body, c.max); err != nil {
+	if err := writeFrame(c.rwc, body, c.max); errors.Is(err, ErrFrameTooLarge) {
+		return fmt.Errorf("%w: %d bytes: %w", ErrUnsendable, len(body), err)
+	} else if err != nil {
 		return fmt.Errorf("sending a %d-byte frame: %w", len(body), err)
 	}
 	return nil
@@ -62,6 +70,9 @@ func (c *Conn) respond(id jsontext.Value, result any, perr *Error) error {
 	err := c.send(response{"2.0", id, result, perr})
 	if errors.Is(err, ErrFrameTooLarge) {
 		err = c.send(response{"2.0", id, nil, Errorf(CodeOS, "response larger than %d MiB", (c.max+1)>>20)})
+	} else if errors.Is(err, ErrUnsendable) {
+		slog.Error("reply not encoded", "id", string(id), "err", err)
+		err = c.send(response{"2.0", id, nil, Errorf(CodeOS, "the response cannot be sent as JSON")})
 	}
 	return err
 }

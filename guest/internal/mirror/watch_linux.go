@@ -3,6 +3,7 @@ package mirror
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -25,6 +26,10 @@ var (
 // maxChanged bounds the paths of one sync.changed; more make it an overflow.
 const maxChanged = 1000
 
+// maxChangedBytes bounds them too: a frame holds 1 MiB, and JSON may take six
+// bytes for one.
+const maxChangedBytes = 128 << 10
+
 const watchMask = unix.IN_CREATE | unix.IN_DELETE | unix.IN_MODIFY | unix.IN_CLOSE_WRITE | unix.IN_ATTRIB |
 	unix.IN_MOVED_FROM | unix.IN_MOVED_TO | unix.IN_DELETE_SELF | unix.IN_MOVE_SELF |
 	unix.IN_ONLYDIR | unix.IN_DONT_FOLLOW | unix.IN_EXCL_UNLINK
@@ -34,16 +39,25 @@ type WatchParams struct {
 	ID      string `json:"id"`
 	Root    string `json:"root"`
 	Exclude []Rule `json:"exclude"`
+	// MustExist answers RootMissing, watching nothing, instead of creating a
+	// missing root: a host that has synced before must not find a new, empty
+	// one and take its files for deleted.
+	MustExist bool `json:"mustExist,omitzero"`
+}
+
+type WatchResult struct {
+	RootMissing bool `json:"rootMissing,omitzero"`
 }
 
 // Changed is the sync.changed notification: paths below a watched root that
 // changed in the guest. Overflow means the changes were not all seen (too
 // many, or the kernel's queue overflowed): the host lists the whole root.
-// Error says why the watch is incomplete or ended.
+// Error says why the watch is incomplete or, with Ended, over.
 type Changed struct {
 	ID       string   `json:"id"`
 	Paths    []string `json:"paths,omitempty"`
 	Overflow bool     `json:"overflow,omitzero"`
+	Ended    bool     `json:"ended,omitzero"`
 	Error    string   `json:"error,omitempty"`
 }
 
@@ -57,10 +71,12 @@ type watcher struct {
 	fd, stop int
 	dirs     map[int32]string // watch descriptor to directory, relative to root
 	wds      map[string]int32
+	rootWD   int32           // the root's
 	pending  map[string]bool // path to whether it is a directory
 	overflow bool
 	errText  string
-	done     chan struct{}
+	over     bool          // the root went away
+	stopping chan struct{} // closed by Unwatch
 
 	mu     sync.Mutex // guards closed, so that stop is never written once closed
 	closed bool
@@ -69,44 +85,50 @@ type watcher struct {
 // Watch starts watching a share's guest tree, replacing an earlier watch of
 // the same id: every change after the answer is reported in sync.changed.
 // The root is created if missing, refusing one that is or lies below a link.
-func (m *Manager) Watch(p WatchParams) (struct{}, error) {
+func (m *Manager) Watch(p WatchParams) (WatchResult, error) {
 	if err := errors.Join(checkID(p.ID), checkRoot(p.Root)); err != nil {
-		return struct{}{}, err
+		return WatchResult{}, err
 	}
 	rules, err := CompileRules(p.Exclude)
 	if err != nil {
-		return struct{}{}, err
+		return WatchResult{}, err
 	}
 	m.Unwatch(StatusParams{ID: p.ID})
-	r, err := openShareRoot(p.Root, true)
+	r, err := openShareRoot(p.Root, !p.MustExist)
+	if p.MustExist && errors.Is(err, fs.ErrNotExist) {
+		return WatchResult{RootMissing: true}, nil
+	}
 	if err != nil {
-		return struct{}{}, proto.FromOS(err)
+		return WatchResult{}, proto.FromOS(err)
 	}
 	r.Close()
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
-		return struct{}{}, proto.FromOS(os.NewSyscallError("inotify_init1", err))
+		return WatchResult{}, proto.FromOS(os.NewSyscallError("inotify_init1", err))
 	}
 	stop, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
 		unix.Close(fd)
-		return struct{}{}, proto.FromOS(os.NewSyscallError("eventfd", err))
+		return WatchResult{}, proto.FromOS(os.NewSyscallError("eventfd", err))
 	}
 	w := &watcher{id: p.ID, root: p.Root, rules: rules, m: m, fd: fd, stop: stop,
-		dirs: map[int32]string{}, wds: map[string]int32{}, pending: map[string]bool{}, done: make(chan struct{})}
+		dirs: map[int32]string{}, wds: map[string]int32{}, pending: map[string]bool{}, stopping: make(chan struct{})}
 	if err := w.addTree("", false); err != nil {
 		w.close()
-		return struct{}{}, proto.FromOS(err)
+		return WatchResult{}, proto.FromOS(err)
 	}
+	w.rootWD = w.wds[""]
 	m.mu.Lock()
 	m.watches[p.ID] = w
 	m.mu.Unlock()
 	slog.Info("sync watching", "id", p.ID, "directories", len(w.dirs))
 	go w.run()
-	return struct{}{}, nil
+	return WatchResult{}, nil
 }
 
-// Unwatch stops watching a share; one not watched is no failure.
+// Unwatch stops watching a share; one not watched is no failure. It does not
+// wait for the watch to end: it is served on the request loop, while the watch
+// may be waiting for a call to finish or for a connection.
 func (m *Manager) Unwatch(p StatusParams) (struct{}, error) {
 	if err := checkID(p.ID); err != nil {
 		return struct{}{}, err
@@ -116,12 +138,12 @@ func (m *Manager) Unwatch(p StatusParams) (struct{}, error) {
 	delete(m.watches, p.ID)
 	m.mu.Unlock()
 	if w != nil {
+		close(w.stopping)
 		w.mu.Lock()
 		if !w.closed {
 			unix.Write(w.stop, []byte{1, 0, 0, 0, 0, 0, 0, 0})
 		}
 		w.mu.Unlock()
-		<-w.done
 	}
 	return struct{}{}, nil
 }
@@ -212,7 +234,6 @@ func (w *watcher) forget(rel string) {
 }
 
 func (w *watcher) run() {
-	defer close(w.done)
 	defer w.ended()
 	defer w.close()
 	buf := make([]byte, 64<<10)
@@ -279,6 +300,7 @@ func (w *watcher) events(buf []byte) (rootGone bool) {
 		buf = buf[end:]
 		if ev.Mask&unix.IN_Q_OVERFLOW != 0 {
 			w.overflow = true
+			w.rewatch()
 			continue
 		}
 		dir, ok := w.dirs[ev.Wd]
@@ -294,7 +316,7 @@ func (w *watcher) events(buf []byte) (rootGone bool) {
 		}
 		if ev.Mask&(unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
 			if dir == "" {
-				w.overflow, w.errText = true, "the share's guest folder was deleted or moved: watch it again"
+				w.overflow, w.over, w.errText = true, true, "the share's guest folder was deleted or moved: watch it again"
 				return true
 			}
 			continue // its parent reports it
@@ -320,17 +342,40 @@ func (w *watcher) events(buf []byte) (rootGone bool) {
 	return false
 }
 
+// rewatch watches the tree anew after events were lost: directories made or
+// moved meanwhile have no watch, or one under their old name.
+func (w *watcher) rewatch() {
+	old := w.dirs
+	w.dirs, w.wds = map[int32]string{}, map[string]int32{}
+	if err := w.addTree("", false); err != nil && !errors.Is(err, fs.ErrNotExist) && w.errText == "" {
+		w.errText = err.Error()
+	}
+	w.dirs[w.rootWD] = "" // even if gone: its own event, still to come, ends the watch
+	for wd := range old {
+		if _, ok := w.dirs[wd]; !ok {
+			unix.InotifyRmWatch(w.fd, uint32(wd))
+		}
+	}
+}
+
 // flush reports what is pending, leaving out the files that are as the
 // share's records say: the Guest Service's own sync.apply writes and
 // deletes. Directories are always reported: they have no records, and a
 // directory moved or deleted takes its files along unreported.
 func (w *watcher) flush() {
-	paths := w.echoless()
+	paths, ok := w.echoless()
+	if !ok {
+		return
+	}
 	clear(w.pending)
+	size := 0
+	for _, p := range paths {
+		size += len(p)
+	}
 	if !w.overflow && len(paths) == 0 {
 		return
 	}
-	c := Changed{ID: w.id, Error: w.errText, Overflow: w.overflow || len(paths) > maxChanged}
+	c := Changed{ID: w.id, Error: w.errText, Ended: w.over, Overflow: w.overflow || len(paths) > maxChanged || size > maxChangedBytes}
 	if !c.Overflow {
 		c.Paths = paths
 	}
@@ -338,9 +383,15 @@ func (w *watcher) flush() {
 	w.m.notify("sync.changed", c)
 }
 
-func (w *watcher) echoless() []string {
+// echoless is false when the watch was stopped while a running call held the
+// share.
+func (w *watcher) echoless() ([]string, bool) {
 	s := w.m.session(w.id)
-	s.busy <- struct{}{} // briefly: a running call holds it, then this
+	select {
+	case s.busy <- struct{}{}: // briefly: a running call holds it, then this
+	case <-w.stopping:
+		return nil, false
+	}
 	defer s.unlock()
 	paths := make([]string, 0, len(w.pending))
 	for path, isDir := range w.pending {
@@ -354,10 +405,10 @@ func (w *watcher) echoless() []string {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	return paths
+	return paths, true
 }
 
 func (w *watcher) fail(text string) {
 	slog.Error("sync watch ended", "id", w.id, "err", text)
-	w.m.notify("sync.changed", Changed{ID: w.id, Overflow: true, Error: "the guest stopped watching: " + text})
+	w.m.notify("sync.changed", Changed{ID: w.id, Overflow: true, Ended: true, Error: "the guest stopped watching: " + text})
 }

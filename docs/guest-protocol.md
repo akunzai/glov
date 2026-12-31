@@ -74,9 +74,9 @@ change.
 | `time.sync` | `{unixMillis}` | `{}` |
 | `display.set` (Windows only) | `{width, height}` (each 320-8192) | `{width, height}` (the mode it switched to) |
 | `secrets.sync` (Linux only) | `{owner?, secrets: [{name, data}]}` | `{names: [string]}` (the files there now, sorted) |
-| `sync.manifest` | `{id, root, subdir?, exclude?: [{pattern, negate?, dirOnly?}], verify?: bool, offset?, paths?: [string], owner?}` | `{entries: [{path, dir?, size, mtime?, hash, modified?, error?}], total, hashed, fresh, missing?: [string], owner?}` |
+| `sync.manifest` | `{id, root, subdir?, exclude?: [{pattern, negate?, dirOnly?}], verify?: bool, offset?, paths?: [string], links?: bool, owner?}` | `{entries: [{path, dir?, other?, size, mtime?, hash, modified?, error?}], total, hashed, fresh, missing?: [string], rootMissing?: bool, owner?}` |
 | `sync.apply` | `{id, root, ops: [op], commit?: bool, owner?}` | `{failures: [{path, message, locked, denied, conflict?}], owner?}` |
-| `sync.watch` (Linux only) | `{id, root, exclude?}` | `{}` (changes after it arrive as `sync.changed`) |
+| `sync.watch` (Linux only) | `{id, root, exclude?, mustExist?: bool}` | `{rootMissing?: bool}` (changes after it arrive as `sync.changed`) |
 | `sync.unwatch` (Linux only) | `{id}` | `{}` |
 | `sync.read` (Linux only) | `{id, root, path, offset}` | `{data, size, key, eof?}` (data ≤ 524288 bytes) |
 
@@ -176,14 +176,20 @@ setting `id` to the share name and `root` to its guest path, `/mnt/<drive>/<path
   LastWriteTime and ChangeTime (`SetFileInformationByHandle` with `FileBasicInfo`), and the size and file id stay the
   same, so the recorded hash is reused and the edit goes unseen. `verify: true` hashes every file and is the guarantee.
 - `sync.manifest` walks `root/subdir` (default: all of `root`) and returns its files and directories, with paths
-  relative to `root`. A missing `root` or `subdir` is an empty listing. `exclude` rules are RE2 regular expressions
+  relative to `root`. A missing `root` or `subdir` is an empty listing;
+  `rootMissing: true` tells a missing `root` from an empty one. A `root` or `subdir` that cannot be read fails the call. `exclude` rules are RE2 regular expressions
   matched against the whole relative path; for each entry the last matching rule wins (`negate` re-includes, `dirOnly`
   rules match directories only). An excluded entry is neither returned nor descended into, and nor are symbolic links,
   junctions and other reparse points: the Guest Service never touches them. The host compiles the share's gitignore patterns
   into these rules.
   - `hash` is hex SHA-256: the recorded one when the file's stat key is unchanged, else (and for every file with
     `verify: true`) the Guest Service hashes the file. `hashed` counts the files it hashed. A directory has `dir: true` and no
-    hash; a file it could not read has an empty `hash` and `error`. A file's `mtime` is its last write time in Unix nanoseconds.
+    hash; a file it could not read has an empty `hash` and `error`. A directory it could not list has `error` too: what
+    it holds is not known, and its files keep their records. A file's `mtime` is its last write time in Unix nanoseconds.
+  - `links: true` returns links, reparse points and special files as well, as `other: true`, so that the host can tell a
+    folder replaced by a link from a deleted one. With `paths`, one below a link is `other` too. A `subdir` that is a
+    link, or cannot be listed, is then an entry itself.
+  - Names that are not valid UTF-8, which JSON cannot carry, are left out, as are those with `:` or `\`.
   - `recorded: true` reads no file: one with an unchanged stat key has its recorded hash, any other an empty one. An
     older Guest Service ignores it and hashes.
   - `modified: true` marks a file whose content differs from what the manifest recorded, or that has no record although
@@ -259,16 +265,24 @@ guest side and reads files from it. `id`, `root` and `exclude` mean what they do
   reached through a link, and answers once they are in place: every guest change after the answer is reported. A
   second `sync.watch` of the same `id` replaces the first. Watches end with the Guest Service: after `guest.ready`
   the host watches again and lists the whole root.
-- `sync.changed {id, paths?, overflow?, error?}` (a notification) reports paths below `root` that changed, sorted,
+- With `mustExist: true` a missing `root` is not created: the answer is `rootMissing: true`, and nothing is watched. The
+  host asks so once it has synced: a new, empty `root` would look as if every file had been deleted.
+- `sync.changed {id, paths?, overflow?, ended?, error?}` (a notification) reports paths below `root` that changed, sorted,
   about 150 ms after the last change and at least every second while changes keep coming. Directories are always
   reported (a moved or deleted directory takes its files along unreported, so the host lists below it); a file is
   left out when its stat key and existence match the share's records, which is what the Guest Service's own
   `sync.apply` leaves behind. `sync.apply`'s temporary files, excluded paths, names the host cannot hold (`:` or `\`)
   and anything below a link are never reported. A directory made or moved in is watched and its contents reported.
-  `overflow: true` means changes were not all seen (more than 1,000 at once, the kernel's queue overflowed, or the
+  `overflow: true` means changes were not all seen (more than 1,000 or 128 KiB of paths at once, the kernel's queue overflowed, or the
   watch limit `fs.inotify.max_user_watches` was reached): the host lists the whole root. `error` says why the watch
   is incomplete or ended; when `root` itself is deleted or moved, the watch ends with an overflow and an error.
-- `sync.unwatch {id}` stops it; a share not watched is no failure.
+  `ended: true` means the watch is over, and the host starts it again. After the kernel's queue overflowed, the Guest
+  Service watches the whole tree anew before it reports.
+- `sync.unwatch {id}` stops it, without waiting for it to end; a share not watched is no failure.
+- **What is not known is not deleted.** The host takes a path missing on one side for deleted there, so a side never leaves
+  out what it could not look at. A path that cannot be read, and everything below such a directory, waits and is tried
+  again. A link, and everything below it, is out of the sync, and the other side keeps its copy. When the guest's `root` is
+  gone, the host forgets what was in step and sends its files again.
 - `sync.read {id, root, path, offset}` (Windows guests answer it too, for [Peer VMs](#peer-vms)) returns `{data, size, key, eof?}`: at most 512 KiB of a regular file below
   `root`, reached as a walk reaches it (never through a link; a FIFO or device is refused without blocking). `key` is
   the file's stat key when the chunk was read; the host reads the file again from offset 0 when it changes between
@@ -316,7 +330,7 @@ guest's kernel mounts it with FUSE, and the Guest Service passes the kernel's me
 | `guest.ready` | same object as the `guest.info` result; sent when the Guest Service starts and each time it reopens the port |
 | `exec.output` | `{pid, stream: "stdout"\|"stderr", data}`; each chunk ≤ 65536 raw bytes, in order per stream |
 | `exec.exit` | `{pid, code}`; always the last notification for that `pid`, after all of its output |
-| `sync.changed` | `{id, paths?, overflow?, error?}`; a live share's guest changes, see "Live shares" |
+| `sync.changed` | `{id, paths?, overflow?, ended?, error?}`; a live share's guest changes, see "Live shares" |
 
 ## Heartbeat
 

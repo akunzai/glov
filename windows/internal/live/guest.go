@@ -48,6 +48,7 @@ func (g *Guest) Name() string { return "guest" }
 type entry struct {
 	Path  string `json:"path"`
 	Dir   bool   `json:"dir"`
+	Other bool   `json:"other"`
 	Mtime int64  `json:"mtime"`
 	Hash  string `json:"hash"`
 	Error string `json:"error"`
@@ -55,25 +56,31 @@ type entry struct {
 
 func (e entry) state() State {
 	switch {
+	case e.Error != "": // a directory too: what it holds is not known
+		return State{Other: true, Held: true}
+	case e.Other:
+		return State{Other: true}
 	case e.Dir:
 		return State{Dir: true}
-	case e.Error != "":
-		return State{Other: true}
 	}
 	return State{Hash: e.Hash, Mtime: e.Mtime}
 }
 
 type manifestPage struct {
-	Entries []entry `json:"entries"`
-	Total   int     `json:"total"`
+	Entries     []entry `json:"entries"`
+	Total       int     `json:"total"`
+	RootMissing bool    `json:"rootMissing"`
 }
 
 func (g *Guest) List(scope string) (Snapshot, error) {
 	out := Snapshot{}
 	for received := 0; ; {
 		var page manifestPage
-		if err := g.call("sync.manifest", map[string]any{"subdir": scope, "exclude": g.rules, "offset": received}, &page); err != nil {
+		if err := g.call("sync.manifest", map[string]any{"subdir": scope, "exclude": g.rules, "links": true, "offset": received}, &page); err != nil {
 			return nil, err
+		}
+		if page.RootMissing {
+			return nil, ErrRootMissing
 		}
 		for _, e := range page.Entries {
 			out[e.Path] = e.state()
@@ -89,8 +96,11 @@ func (g *Guest) Stat(paths []string) (Snapshot, error) {
 	out := Snapshot{}
 	for chunk := range slices.Chunk(paths, statPaths) {
 		var page manifestPage
-		if err := g.call("sync.manifest", map[string]any{"paths": chunk, "exclude": g.rules}, &page); err != nil {
+		if err := g.call("sync.manifest", map[string]any{"paths": chunk, "exclude": g.rules, "links": true}, &page); err != nil {
 			return nil, err
+		}
+		if page.RootMissing {
+			return nil, ErrRootMissing
 		}
 		for _, e := range page.Entries {
 			out[e.Path] = e.state()

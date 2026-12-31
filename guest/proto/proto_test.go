@@ -100,6 +100,7 @@ func newServer() *proto.Server {
 	s.Handle("fail", func(struct{}) (struct{}, error) {
 		return struct{}{}, proto.Errorf(proto.CodeNoUser, "nobody")
 	})
+	s.Handle("not utf8", func(struct{}) (string, error) { return "caf\xe9", nil })
 	s.Handle("missing", func(struct{}) (struct{}, error) {
 		return struct{}{}, errors.New("boom")
 	})
@@ -116,6 +117,7 @@ func TestDispatch(t *testing.T) {
 		{"unknown method", `{"jsonrpc":"2.0","id":1,"method":"fail2"}`, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found: fail2"}}`},
 		{"protocol error", `{"jsonrpc":"2.0","id":1,"method":"fail"}`, `{"jsonrpc":"2.0","id":1,"error":{"code":4,"message":"nobody"}}`},
 		{"plain error is os error", `{"jsonrpc":"2.0","id":1,"method":"missing"}`, `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"boom"}}`},
+		{"not JSON", `{"jsonrpc":"2.0","id":1,"method":"not utf8"}`, `{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"the response cannot be sent as JSON"}}`},
 		{"bad params", `{"jsonrpc":"2.0","id":1,"method":"add","params":{"A":"x"}}`, `-32602`},
 		{"parse error", `{nope`, `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`},
 		{"not an object", `[1]`, `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"invalid request"}}`},

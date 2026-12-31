@@ -67,12 +67,15 @@ func (g *fakeGlovd) restart(away bool) {
 }
 
 // notify sends the agent method for the share.
-func (g *fakeGlovd) notify(method string) {
+func (g *fakeGlovd) notify(method string) { g.send(method, api.ShareChanged{}) }
+
+func (g *fakeGlovd) send(method string, p api.ShareChanged) {
+	p.VM, p.Name = "dev", "sessions"
 	g.mu.Lock()
 	conns := g.conns
 	g.mu.Unlock()
 	for _, c := range conns {
-		c.Notify(method, api.ShareChanged{VM: "dev", Name: "sessions"})
+		c.Notify(method, p)
 	}
 }
 
@@ -758,6 +761,24 @@ func TestKeeperSyncsWhatTheHostWatcherReports(t *testing.T) {
 		r.after(time.Second)
 		if r.log.count("full=false toGuest=1") != 1 {
 			t.Errorf("log %s", r.log.b.String())
+		}
+		r.stop()
+	})
+}
+
+func TestAGuestWatchThatEndedIsStartedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGlovd()
+		r := keep(t, g)
+		r.after(10 * time.Second)
+		for i, p := range []api.ShareChanged{{Overflow: true, Error: "the watch limit is reached"}, {Overflow: true, Ended: true, Error: "the folder was moved"}} {
+			g.send(api.NotifyShareChanged, p)
+			r.after(10 * time.Second)
+			g.set(func() {
+				if g.watches != 1+i {
+					t.Errorf("after %+v: watched %d times, want %d", p, g.watches, 1+i)
+				}
+			})
 		}
 		r.stop()
 	})

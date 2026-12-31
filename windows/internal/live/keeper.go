@@ -225,6 +225,12 @@ func (k *Keeper) session(ctx context.Context) (began bool, _ *end) {
 	// rewatch holds the news that the Guest Service lost its watch, which may
 	// come before there is one.
 	rewatch := make(chan struct{}, 1)
+	again := func() {
+		select {
+		case rewatch <- struct{}{}:
+		default:
+		}
+	}
 	notify := func(method string, params jsontext.Value) {
 		var p api.ShareChanged
 		if json.Unmarshal(params, &p) != nil || p.Name != name {
@@ -235,16 +241,15 @@ func (k *Keeper) session(ctx context.Context) (began bool, _ *end) {
 			if p.Error != "" {
 				log.Warn("guest watch", "err", p.Error)
 			}
-			if p.Overflow {
+			if p.Ended {
+				again()
+			} else if p.Overflow {
 				agent.Full()
 			} else {
 				agent.Changed(p.Paths)
 			}
 		case api.NotifyShareRewatch:
-			select {
-			case rewatch <- struct{}{}:
-			default:
-			}
+			again()
 		case api.NotifyShareReconcile:
 			agent.Full()
 		}
@@ -358,20 +363,37 @@ func (k *Keeper) keep(ctx context.Context, c *rpc.Client, begun api.ShareSyncBeg
 		err := call(ctx, c, api.MethodVMWait, api.WaitParams{VM: vm, State: api.WaitGuestReady, Timeout: guestReadyTimeout}, &info)
 		return connection(info), err
 	}
-	watchGuest := func() error { return guestCall("sync.watch", map[string]any{"exclude": guest.rules}, nil) }
+	// watchGuest watches the guest's root, or is ErrRootMissing unless it may
+	// create it. An older Guest Service always creates it.
+	watchGuest := func(create bool) error {
+		var res struct {
+			RootMissing bool `json:"rootMissing"`
+		}
+		err := guestCall("sync.watch", map[string]any{"exclude": guest.rules, "mustExist": !create}, &res)
+		if err == nil && res.RootMissing {
+			return ErrRootMissing
+		}
+		return err
+	}
+	// watch is watchGuest once the Guest Service is there. A missing root is
+	// left to the next full round, which finds it so too.
 	watch := func() error {
 		if _, err := ready(); err != nil {
 			return err
 		}
-		return watchGuest()
+		if err := watchGuest(false); !errors.Is(err, ErrRootMissing) {
+			return err
+		}
+		return nil
 	}
 	for {
 		conn, err := ready()
 		if err != nil {
 			return err
 		}
-		if err = watchGuest(); err == nil {
-			break
+		err = watchGuest(len(base) == 0)
+		if err == nil || errors.Is(err, ErrRootMissing) {
+			break // the first round is full
 		}
 		// Only a Guest Service that went away is worth another try: one that
 		// cannot watch the tree says so again.
@@ -413,6 +435,7 @@ func (k *Keeper) keep(ctx context.Context, c *rpc.Client, begun api.ShareSyncBeg
 	agent.Save = func() error {
 		return Save(stateFile, sh.HostPath, sh.GuestPath, begun.Disk, agent.Engine.Base, host.Keys)
 	}
+	agent.Reroot = func() error { return watchGuest(true) }
 	agent.Conflict = func(cf Conflict) {
 		log.Warn("conflict", "path", cf.Path, "kept", cf.Winner, "why", cf.Why, "branch", cf.Kept)
 		call(ctx, c, api.MethodShareLiveConflict, api.ShareLiveConflictParams{VM: vm, Name: name, Path: cf.Path, Winner: cf.Winner, Why: cf.Why, Kept: cf.Kept}, nil)

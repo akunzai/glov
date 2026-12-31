@@ -248,12 +248,15 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
 
 - Symbolic links and junctions in the folder are not copied either way and are not followed; neither are the
   `--exclude` paths, on either side: the host refuses a guest change at or below one, and the agent's log lists it.
+  Replacing a folder or file by a link takes it out of the sync, and the other side keeps its copy.
   On the host a pattern matches names in any case, as Windows finds them (`secret/` also keeps out `SECRET`).
 - A guest file whose name a Windows folder cannot hold as itself is not copied to the host: a name ending in a dot or
   a space, a device name such as `NUL`, `CON` or `COM1` (with any extension), or one holding `\ : * ? " < > |` or a
   control character. The agent's log lists them.
 - With `core.autocrlf=true` on Windows, the checkout has CRLF line endings and git in the guest shows those files as
   modified. Pin `eol=lf` in `.gitattributes`, or check the repository out with `core.autocrlf=false`.
+- A file or folder that cannot be read on one side stays on the other, and the agent tries it again. If the guest's copy
+  of the share is moved away or deleted whole, the agent sends the folder to the guest again.
 - The agent runs as you: it stops when you sign out of Windows or the VM stops, and the next `glov vm start` or
   `glov share sync` starts it again, copying what changed meanwhile. It waits out a glovd restart, such as an
   upgrade. Its log is in `%LOCALAPPDATA%\glov\vms\<vm>\sync\`.

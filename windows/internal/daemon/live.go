@@ -77,6 +77,7 @@ func (d *Daemon) guestNotify(vm, method string, params jsontext.Value) {
 		ID       string   `json:"id"`
 		Paths    []string `json:"paths"`
 		Overflow bool     `json:"overflow"`
+		Ended    bool     `json:"ended"`
 		Error    string   `json:"error"`
 	}
 	if json.Unmarshal(params, &c) != nil {
@@ -89,7 +90,7 @@ func (d *Daemon) guestNotify(vm, method string, params jsontext.Value) {
 	if c.Error != "" {
 		slog.Warn("live share watch", "vm", vm, "share", c.ID, "err", c.Error)
 	}
-	go st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Error: c.Error})
+	go st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Ended: c.Ended, Error: c.Error})
 }
 
 // liveReady tells the agents of vm's live shares that the Guest Service
