@@ -90,11 +90,16 @@ public enum VMDeletion {
     public static func isRunning(_ name: String, in home: GlovHome) async throws -> Bool {
         do {
             let info = try await DaemonClient(socketPath: home.socketPath).call(Method.vmStatus, Params.VM(vm: name), as: Results.VMInfo.self)
-            // A QEMU VM runs while it has a pid, whatever its install state says; a VZ VM has none and reports "running".
-            return info.state == "running" || info.pid != nil
+            return runs(info)
         } catch is DaemonClientError {
             return VirtualMachine.liveQEMUPid(pidFile: home.directory(of: name) + "/qemu.pid") != nil
         }
+    }
+
+    /// A QEMU VM runs while it has a pid, whatever its install state says; a VZ VM has none and reports "running". A VM
+    /// that is "installing" without one is restarting at the end of its Windows install, its QEMU process up or about to be.
+    static func runs(_ info: Results.VMInfo) -> Bool {
+        ["running", "installing"].contains(info.state) || info.pid != nil
     }
 
     /// "y" or "yes", any case.

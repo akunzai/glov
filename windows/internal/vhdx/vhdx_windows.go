@@ -79,7 +79,8 @@ func Differencing(child, parent string, size uint64) error {
 	return nil
 }
 
-// Resize grows the disk at path to size bytes; virtdisk refuses to shrink it.
+// Resize makes the disk at path size bytes large. virtdisk shrinks a disk only
+// by what its partitions do not take, and otherwise refuses.
 // The disk must not be attached to a running VM.
 func Resize(path string, size uint64) error {
 	h, err := vhd.OpenVirtualDiskWithParameters(path, vhd.VirtualDiskAccessNone, vhd.OpenVirtualDiskFlagNone, &vhd.OpenVirtualDiskParameters{Version: 2})

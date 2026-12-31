@@ -125,7 +125,7 @@ func ParseGraphQL(body []byte) (GraphQLRequest, string) {
 	ids := map[string]bool{}
 	for _, op := range operations {
 		for _, f := range gqlFields(op.selections, d.fragments, nil) {
-			args := gqlArgs(f, variables)
+			args := gqlArgs(f, op.variables)
 			if op.kind == gqlMutation {
 				for k, v := range args {
 					gqlCollectIDs(k, v, ids)

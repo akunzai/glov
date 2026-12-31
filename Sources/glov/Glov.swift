@@ -179,7 +179,7 @@ struct VMCommand: AsyncParsableCommand {
                     let r = try await client.call(Method.vmSSH, Params.SSH(vm: vm, port: sshPort), as: Results.SSH.self)
                     let note = switch (r.applied, r.restartRequired) {
                     case (true, false): "OpenSSH configured in guest"
-                    case (true, true): "OpenSSH configured in guest (restart VM to apply port forward: glov vm reboot \(r.vm))"
+                    case (true, true): "OpenSSH configured in guest (restart VM to apply port forward: glov vm stop \(r.vm) && glov vm start \(r.vm))"
                     case (false, false): "OpenSSH will be installed on next Guest Service session"
                     case (false, true): "restart VM to apply port forward and install OpenSSH (glov vm stop \(r.vm) && glov vm start \(r.vm))"
                     }

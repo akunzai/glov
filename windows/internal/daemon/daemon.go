@@ -59,6 +59,9 @@ type Daemon struct {
 	// MergeDisk writes a differencing disk into its parent (a template or
 	// a snapshot).
 	MergeDisk func(child string) error
+	// diskStep, if set, is called before a disk is renamed or removed and
+	// before the record of a changed disk chain is saved: tests stop there.
+	diskStep func(step string) error
 	// VMs runs VMs.
 	VMs Runner
 	// GuestBinary is the Guest Service glovd installs, for a VM's OS

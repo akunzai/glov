@@ -181,6 +181,11 @@ import Testing
             "a", in: home, force: true, isRunning: { _ in true }, stop: { _ in stopped = true },
             confirm: { _ in true })
         #expect(deleted == .deleted && stopped && !FileManager.default.fileExists(atPath: home.directory(of: "a")))
+        // Between the end of an isolated Windows install and its restart, vm.status has no pid to tell.
+        for (state, pid, runs) in [("running", nil, true), ("installing", 7, true), ("installing", nil, true), ("install-failed", 7, true),
+                                   ("install-failed", nil, false), ("stopped", nil, false)] as [(String, Int32?, Bool)] {
+            #expect(VMDeletion.runs(.init(name: "win11", state: state, pid: pid)) == runs, "\(state) \(pid as Any)")
+        }
         #expect(VMDeletion.isYes("Y ") && VMDeletion.isYes("yes") && !VMDeletion.isYes("") && !VMDeletion.isYes(nil) && !VMDeletion.isYes("no"))
     }
 

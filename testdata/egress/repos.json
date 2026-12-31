@@ -662,6 +662,13 @@
           "R_app",
           "U_me"
         ]
+      },
+      {
+        "query": "query($id: ID = \"PR_app\") { node(id: $id) { id } }",
+        "variables": {},
+        "nodeIDs": [
+          "PR_app"
+        ]
       }
     ]
   }

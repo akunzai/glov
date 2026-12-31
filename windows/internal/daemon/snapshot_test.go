@@ -24,7 +24,7 @@ func TestSnapshots(t *testing.T) {
 		d.MergeDisk = func(child string) error {
 			r, _ := d.Store.Load(testOwner, "dev")
 			b, _ := os.ReadFile(child)
-			return os.WriteFile(d.snapshotDisk(r, r.Head), b, 0o600)
+			return os.WriteFile(d.disks(r).snapshot(r.Head), b, 0o600)
 		}
 	})
 	me := testOwner
@@ -66,7 +66,7 @@ func TestSnapshots(t *testing.T) {
 	if l := list(); len(l.Snapshots) != 0 || l.Describe() != "no snapshots" {
 		t.Errorf("new VM's snapshots = %+v", l)
 	}
-	for _, bad := range []string{"", ".hidden", "a/b", "a b", strings.Repeat("x", 65)} {
+	for _, bad := range []string{"", ".hidden", "a/b", "a b", "a.", strings.Repeat("x", 65)} {
 		if err := call(api.MethodSnapshotCreate, api.SnapshotParams{VM: "dev", Name: bad}, nil); !isInvalid(err) {
 			t.Errorf("create %q err = %v", bad, err)
 		}
@@ -77,7 +77,7 @@ func TestSnapshots(t *testing.T) {
 	if err := call(api.MethodSnapshotCreate, api.SnapshotParams{VM: "dev", Name: "before"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if read(snapDisk("before")) != "one" || read(disk) != "" || !slices.Equal(made, []string{"disk.vhdx<snapshots/before/disk.vhdx"}) {
+	if read(snapDisk("before")) != "one" || read(disk) != "" || !slices.Equal(made, []string{"next-0-before.vhdx<snapshots/before/disk.vhdx"}) {
 		t.Errorf("create: snapshot %q, disk %q, made %v", read(snapDisk("before")), read(disk), made)
 	}
 	if err := call(api.MethodSnapshotCreate, api.SnapshotParams{VM: "dev", Name: "before"}, nil); !isInvalid(err) {
@@ -118,7 +118,7 @@ func TestSnapshots(t *testing.T) {
 		t.Fatalf("revert = %+v, %v", vm, err)
 	}
 	r, _ := f.st.Load(me, "dev")
-	if read(disk) != "" || !slices.Equal(made, []string{"disk.vhdx<snapshots/before/disk.vhdx"}) || r.Head != "before" || r.Disk != 1 ||
+	if read(disk) != "" || !slices.Equal(made, []string{"next-1-before.vhdx<snapshots/before/disk.vhdx"}) || r.Head != "before" || r.Disk != 1 ||
 		!slices.Equal(r.Egress.Allow, []string{"a.example"}) {
 		t.Errorf("after revert: disk %q, made %v, head %q, disk count %d, allow %v", read(disk), made, r.Head, r.Disk, r.Egress.Allow)
 	}
