@@ -22,7 +22,13 @@ type HostWatcher struct {
 	h, stop windows.Handle
 	// ov is on the heap, which does not move: the system writes to it
 	// while the call is pending.
-	ov      windows.Overlapped
+	ov windows.Overlapped
+	// buf is what the system writes changes into. It must be aligned to 4
+	// bytes, which a []byte need not be: given an odd address,
+	// ReadDirectoryChangesW says it succeeded and watches nothing, and the
+	// wait for the call to end never returns.
+	// https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw
+	buf     [16 << 10]uint32
 	once    sync.Once
 	stopped chan struct{}
 }
@@ -62,8 +68,7 @@ func (w *HostWatcher) run(changed func([]string), overflow func()) {
 		return
 	}
 	defer windows.CloseHandle(done)
-	// Kept alive across the asynchronous call: the system writes into it.
-	buf := make([]byte, 64<<10)
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&w.buf)), unsafe.Sizeof(w.buf))
 	// A watch that failed is tried again, later each time: without one, the
 	// host's changes would wait for the next full comparison for good.
 	const longest = 5 * time.Minute
