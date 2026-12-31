@@ -56,7 +56,10 @@ glov claude -c            # other arguments go to the harness: here, continue it
 - vm.json keeps what is left of that setup (`project.pending`): a step that failed or was interrupted, or a question
   nobody answered (Ctrl-C, the end of the input, no terminal), is done or asked by the next `glov claude`, `codex` or
   `agy`, which says so in one line. A no counts as an answer, and what is done is never done again, so a grant or share
-  you remove stays away. A VM made before glov kept this counts as set up.
+  you remove stays away. Removing something a step gives ends that step even while it is left: a harness's secret
+  (revoked or deleted) for that harness's secrets; a repository, a git secret or a host of one for the git remotes. A
+  failure with the secrets of another harness than the one you run is a warning, and stays for the next run. A VM made
+  before glov kept this counts as set up.
 - The install includes gh, glab and mise. For Docker, run `glov vm harness install <vm> --with docker` once and allow
   the registries you use ([networking.md](networking.md#tools-in-a-harness-vm)).
 - The harness runs as the guest user in a tmux session named after it, in the project directory. Detach with Ctrl-b d
