@@ -63,21 +63,26 @@ func (r Remotes) load() (map[string][]string, error) {
 
 // ApplyRemotes says whether to let the VM reach the remotes: at a terminal
 // the owner's answer (Enter accepts unless one is new, not confirmed for
-// the project before); without one, only with --allow-remotes.
-func ApplyRemotes(anyNew, terminal, allowFlag bool, answer func() string) bool {
+// the project before); without one, only with --allow-remotes. answered is
+// false when nobody did: no terminal, or answer has none.
+func ApplyRemotes(anyNew, terminal, allowFlag bool, answer func() (line string, ok bool)) (apply, answered bool) {
 	if allowFlag {
-		return true
+		return true, true
 	}
 	if !terminal {
-		return false
+		return false, false
 	}
-	switch strings.ToLower(strings.TrimSpace(answer())) {
+	line, ok := answer()
+	if !ok {
+		return false, false
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "":
-		return !anyNew
+		return !anyNew, true
 	case "y", "yes":
-		return true
+		return true, true
 	}
-	return false
+	return false, true
 }
 
 // WithoutCredentials is remote URL u without a user or password written

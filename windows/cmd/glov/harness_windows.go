@@ -468,26 +468,35 @@ func recordsDir(ctx context.Context, c caller, vm string) (string, bool) {
 	return shares[i].HostPath, true
 }
 
-// addSessionsShare gives a new harness VM its conversation records share:
-// %LOCALAPPDATA%\glov\sessions\<vm>, live, at harness.SessionsGuestPath.
-// The folder is outside the VM's own, so it outlives glov vm delete.
-func addSessionsShare(ctx context.Context, c caller, vm string) error {
+// sessionsShare is a new harness VM's conversation records share:
+// %LOCALAPPDATA%\glov\sessions\<vm>, made if missing, live, at
+// harness.SessionsGuestPath. The folder is outside the VM's own, so it
+// outlives glov vm delete.
+func sessionsShare(vm string) (share.Share, error) {
 	local, err := os.UserCacheDir()
 	if err != nil {
-		return err
+		return share.Share{}, err
 	}
 	dir := filepath.Join(local, "glov", harness.SessionsFolder, vm)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return share.Share{}, err
 	}
 	host, err := share.Canonical(dir)
 	if err != nil {
+		return share.Share{}, err
+	}
+	return share.Share{Name: harness.SessionsShare, HostPath: host, Mode: share.Live, Guest: harness.SessionsGuestPath}, nil
+}
+
+// addSessionsShare gives a new harness VM its conversation records share.
+func addSessionsShare(ctx context.Context, c caller, vm string) error {
+	s, err := sessionsShare(vm)
+	if err != nil {
 		return err
 	}
-	s := share.Share{Name: harness.SessionsShare, HostPath: host, Mode: share.Live, Guest: harness.SessionsGuestPath}
 	if err := call(ctx, c, api.MethodShareAdd, api.ShareAddParams{VM: vm, Share: s}, nil); err != nil {
 		return fmt.Errorf("the conversation records share: %w", err)
 	}
-	fmt.Printf("%s: conversation records are kept in %s\n", vm, host)
+	fmt.Printf("%s: conversation records are kept in %s\n", vm, s.HostPath)
 	return nil
 }

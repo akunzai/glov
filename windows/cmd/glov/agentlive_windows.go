@@ -65,35 +65,25 @@ func chooseSync(flag string, isGit bool, root string) (string, error) {
 	return api.SyncGit, nil
 }
 
-// addProjectShares shares a live project's folder with its VM, and the
+// projectShares are the shares of a live project's VM: its folder, and the
 // repository a worktree's git data lives in. The worktree's .git names it
 // by its Windows path, so the guest gets a .git of its own instead
 // (prepareLiveGuest).
-func addProjectShares(ctx context.Context, c caller, vm, root string) error {
+func projectShares(root string) ([]share.Share, error) {
 	s := share.Share{Name: project.ShareName, HostPath: root, Mode: share.Live}
 	wt, isWorktree := project.GitDirectory(root)
-	if isWorktree {
-		s.Exclude = []string{"/.git"}
-	} else if fi, err := os.Stat(filepath.Join(root, ".git")); err == nil && fi.IsDir() {
-		s.GitDirs = []string{".git"}
-	}
-	if err := call(ctx, c, api.MethodShareAdd, api.ShareAddParams{VM: vm, Share: s}, nil); err != nil {
-		return fmt.Errorf("the project share: %w", err)
-	}
-	fmt.Fprintf(os.Stderr, "shared %s live with %s\n", root, vm)
 	if !isWorktree {
-		return nil
+		if fi, err := os.Stat(filepath.Join(root, ".git")); err == nil && fi.IsDir() {
+			s.GitDirs = []string{".git"}
+		}
+		return []share.Share{s}, nil
 	}
+	s.Exclude = []string{"/.git"}
 	common, err := share.Canonical(wt.Common)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("the worktree's repository: %w", err)
 	}
-	g := share.Share{Name: project.GitShareName, HostPath: common, Mode: share.Live, GitDirs: []string{""}}
-	if err := call(ctx, c, api.MethodShareAdd, api.ShareAddParams{VM: vm, Share: g}, nil); err != nil {
-		return fmt.Errorf("the share of the worktree's repository: %w", err)
-	}
-	fmt.Fprintf(os.Stderr, "shared its repository %s live too (a worktree's git data lives there)\n", common)
-	return nil
+	return []share.Share{s, {Name: project.GitShareName, HostPath: common, Mode: share.Live, GitDirs: []string{""}}}, nil
 }
 
 // waitInStep waits for the first round of the VM's live project shares.

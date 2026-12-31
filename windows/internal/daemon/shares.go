@@ -47,6 +47,23 @@ func (d *Daemon) usable(vm string, s share.Share) error {
 	return nil
 }
 
+// firstShares checks the shares a new VM starts with, as shareAdd would.
+func (d *Daemon) firstShares(p api.CreateParams) ([]share.Share, error) {
+	var shares []share.Share
+	for _, s := range p.Shares {
+		protected, err := d.protected(p.VM, s)
+		if err != nil {
+			return nil, err
+		}
+		checked, err := share.Check(s, shares, protected)
+		if err != nil {
+			return nil, proto.Errorf(proto.CodeInvalidParams, "share %s: %v", s.Name, err)
+		}
+		shares = append(shares, checked)
+	}
+	return shares, nil
+}
+
 // shareAdd records a share in the VM's vm.json. It may run while the VM
 // does: nothing is attached, a sync reads the record when it starts.
 func (d *Daemon) shareAdd(caller string, p api.ShareAddParams) (api.ShareInfo, error) {

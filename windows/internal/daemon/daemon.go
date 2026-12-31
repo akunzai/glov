@@ -255,6 +255,9 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 	s.Handle(api.MethodVMHarnessAdd, func(p api.HarnessAddParams) (api.HarnessAdded, error) {
 		return d.harnessAdd(caller, p)
 	})
+	s.Handle(api.MethodVMProjectSetup, func(p api.ProjectSetupParams) (struct{}, error) {
+		return struct{}{}, d.projectSetup(caller, p)
+	})
 	s.Handle(api.MethodSecretSet, func(p api.SecretParams) (api.Secret, error) {
 		return d.secretSet(caller, p, false)
 	})
@@ -448,6 +451,10 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	if err := d.nameFree(p.VM); err != nil {
 		return store.Record{}, err
 	}
+	shares, err := d.firstShares(p)
+	if err != nil {
+		return store.Record{}, err
+	}
 	st, err := d.newStorage(ctx, p, progress)
 	if err != nil {
 		return store.Record{}, err
@@ -466,7 +473,7 @@ func (d *Daemon) newVM(ctx context.Context, caller string, p api.CreateParams, p
 	rec := store.Record{
 		Name: p.VM, ID: id, Owner: caller, CPUs: p.CPUs, MemoryMiB: p.MemoryMiB, DiskGiB: p.DiskGiB,
 		Distro: p.Distro, Release: img.Release, BaseDisk: img.BaseDisk, Isolated: p.Isolated,
-		Project: p.Project, Storage: st,
+		Project: p.Project, Shares: shares, Storage: st,
 	}
 	if p.Isolated {
 		rec.Egress = &store.Egress{Allow: []string{}, Open: p.Open}
@@ -565,6 +572,9 @@ func createDefaults(p *api.CreateParams) error {
 		if (pr.Sync != api.SyncGit && pr.Sync != api.SyncLive) || !filepath.IsAbs(pr.Path) {
 			return proto.Errorf(proto.CodeInvalidParams, "project %+v: want an absolute path and sync %s or %s", *pr, api.SyncGit, api.SyncLive)
 		}
+	}
+	if len(p.Shares) > 0 && (p.Project == nil || p.Storage != "") {
+		return proto.Errorf(proto.CodeInvalidParams, "shares are for a project's VM in glovd's own storage: add others with glov share add")
 	}
 	switch {
 	case p.CPUs < 1 || p.CPUs > runtime.NumCPU():

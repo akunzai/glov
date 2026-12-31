@@ -100,7 +100,7 @@ func windowsDefaults(p *api.CreateParams) error {
 	if err := vmname.Valid(p.VM); err != nil {
 		return bad("%v", err)
 	}
-	if p.Distro != "" || p.Isolated || p.Open || len(p.Harnesses) > 0 || p.Project != nil {
+	if p.Distro != "" || p.Isolated || p.Open || len(p.Harnesses) > 0 || p.Project != nil || len(p.Shares) > 0 {
 		return bad("a distro, --isolated, egress settings and coding agents are for Linux VMs: a Windows VM reaches the internet directly")
 	}
 	if p.CPUs == 0 {
