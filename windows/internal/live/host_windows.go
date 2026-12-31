@@ -82,15 +82,23 @@ func (h *Host) List(scope string) (Snapshot, error) {
 			}
 			out[p] = st
 			if st.Dir {
-				if err := walk(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return err
+				if err := walk(p); err != nil {
+					// One folder that cannot be listed stops no other.
+					if st, ok := unread(err); ok {
+						out[p] = st
+					}
 				}
 			}
 		}
 		return nil
 	}
-	if err := walk(scope); err != nil && !(scope != "" && errors.Is(err, fs.ErrNotExist)) {
-		return nil, err
+	if err := walk(scope); err != nil {
+		if scope == "" {
+			return nil, err
+		}
+		if st, ok := unread(err); ok {
+			out[scope] = st
+		}
 	}
 	return out, nil
 }
@@ -168,12 +176,12 @@ func (h *Host) Stat(paths []string) (Snapshot, error) {
 }
 
 // stat is p's state when every directory above it is a plain directory
-// (no link or junction, below which it is Other), as a listing reaches it; a name checkName refuses
-// is absent.
+// (no link or junction, below which it is Other), as a listing reaches it; a
+// name checkName refuses, or that the folder spells otherwise, is absent.
 func (h *Host) stat(p string) (State, bool) {
 	switch err := h.refuse(p, false); {
 	case err == nil:
-	case errors.Is(err, ErrName), errors.Is(err, ErrExcluded), h.Ex.ExcludedOrParent(p, false):
+	case errors.Is(err, ErrName), errors.Is(err, ErrExcluded), errors.Is(err, ErrSpelling), h.Ex.ExcludedOrParent(p, false):
 		return State{}, false
 	case errors.Is(err, ErrConflict): // which of them, the walk below says
 	default:
@@ -229,11 +237,13 @@ func (h *Host) current(p string) (string, error) {
 
 // refuse is why the host neither reads nor changes p for the guest (a
 // directory when dir, unless p exists): a name checkName refuses (ErrName),
-// or p or a directory above it excluded (ErrExcluded). A guest honours the
+// p or a directory above it excluded (ErrExcluded), or p found only under
+// another spelling (ErrSpelling). A guest honours the
 // excludes itself, but the guest is assumed hostile. NTFS finds a name in
 // any case and by its 8.3 short name, while the excludes match names as
 // the folder spells them, so the check takes each existing part of p by
-// its name on disk, and the type p has there.
+// its name on disk, and the type p has there. To the guest Foo and foo are two
+// files: one must not pass for the other, or renaming it would delete it.
 func (h *Host) refuse(p string, dir bool) error {
 	if err := checkName(p); err != nil {
 		return err
@@ -247,6 +257,9 @@ func (h *Host) refuse(p string, dir bool) error {
 	}
 	if h.Ex.ExcludedOrParent(p, dir) || h.Ex.ExcludedOrParent(real, dir) {
 		return fmt.Errorf("%q: %w", p, ErrExcluded)
+	}
+	if real != p {
+		return fmt.Errorf("%q: %w (%q)", p, ErrSpelling, real)
 	}
 	return nil
 }
@@ -344,6 +357,9 @@ func (h *Host) expect(p, expect string) error {
 
 func (h *Host) Remove(p, expect string) error {
 	if err := h.refuse(p, false); err != nil {
+		if errors.Is(err, ErrSpelling) && expect == "" {
+			return nil // p itself is gone
+		}
 		return err
 	}
 	if err := h.expect(p, expect); err != nil {
@@ -365,6 +381,9 @@ func (h *Host) Mkdir(p string) error {
 
 func (h *Host) Rmdir(p string) error {
 	if err := h.refuse(p, true); err != nil {
+		if errors.Is(err, ErrSpelling) {
+			return nil // p itself is gone
+		}
 		return err
 	}
 	if fi, err := h.Root.Lstat(native(p)); err == nil && !fi.IsDir() {

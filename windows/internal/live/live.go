@@ -66,6 +66,9 @@ var (
 	// ErrName: the path is not one a Windows folder can hold as itself (see
 	// checkName), so the host refuses it untouched; it is not retried.
 	ErrName = errors.New("not a name a Windows folder can hold as itself")
+	// ErrSpelling: the host's folder holds the path's name in another case, or
+	// as a short name, and cannot hold both.
+	ErrSpelling = errors.New("the Windows folder holds this name spelled another way, and cannot hold both")
 	// ErrExcluded: the path, or a directory above it, is one of the
 	// share's --exclude paths, which stay out of the sync on both sides, so
 	// the host refuses it untouched; it is not retried.
