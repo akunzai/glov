@@ -352,3 +352,45 @@ func TestNoisyGrandchildDoesNotBlockExitOrDieOnBrokenPipe(t *testing.T) {
 		t.Fatalf("notifications = %v, want exec.exit last and nothing after", methods)
 	}
 }
+
+// The end of the output is still in the pipe when the child exits, and a slow
+// host takes it late.
+func TestASlowHostStillGetsTheEndOfTheOutput(t *testing.T) {
+	const total = 200_000
+	exited := make(chan struct{})
+	got := 0
+	m := NewManager(func(method string, params any) {
+		if method == "exec.exit" {
+			close(exited)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+		got += len(params.(outputParams).Data)
+	})
+	m.postExitDrain = 30 * time.Millisecond
+	res, err := m.Start(sh("head -c " + strconv.Itoa(total) + " /dev/zero"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Sent(true)
+	<-exited
+	if got != total {
+		t.Errorf("got %d of %d bytes", got, total)
+	}
+}
+
+// One that never pauses must not hold up the exit for ever.
+func TestAnEndlessGrandchildDoesNotBlockExit(t *testing.T) {
+	m, c := newManager()
+	file := filepath.Join(t.TempDir(), "grandchild")
+	start := time.Now()
+	c.run(t, m, sh("yes & echo $! > "+file))
+	took := time.Since(start)
+	data, _ := os.ReadFile(file)
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pid > 0 {
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	if took > 10*time.Second {
+		t.Errorf("exec.exit took %v", took)
+	}
+}

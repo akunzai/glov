@@ -57,7 +57,7 @@ func (g *memGuest) call(method string, params, result any) error {
 		var entries []map[string]any
 		for name := range g.files {
 			if path.Dir(name) == p.Path {
-				entries = append(entries, map[string]any{"name": path.Base(name), "isDir": false})
+				entries = append(entries, map[string]any{"name": path.Base(name), "isDir": false, "other": strings.HasSuffix(name, ".fifo")})
 			}
 		}
 		for name := range g.dirs {
@@ -177,5 +177,16 @@ func TestMkdirScriptsQuoteAndSplit(t *testing.T) {
 	}
 	if mkdirScripts(nil) != nil {
 		t.Error("no directories need a script")
+	}
+}
+
+func TestAFolderCopyLeavesOutWhatIsNoFile(t *testing.T) {
+	g := newMemGuest()
+	g.mkdirAll("/d")
+	g.files["/d/a"], g.files["/d/x.fifo"] = []byte("a"), nil
+	dst := filepath.Join(t.TempDir(), "d")
+	c, err := fromGuest(g, "/d", dst)
+	if err != nil || c.files != 1 || !slices.Equal(c.skipped, []string{"/d/x.fifo"}) {
+		t.Errorf("fromGuest = %+v, %v", c, err)
 	}
 }

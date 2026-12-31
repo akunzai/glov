@@ -137,6 +137,10 @@ func copyBack(s *session, to target, rel, dest string) (*copyResult, error) {
 			continue
 		}
 		local := path.Join(filepath.ToSlash(name), below)
+		if e.Error != "" {
+			res.failed = append(res.failed, fmt.Sprintf("%s: %s", e.Path, e.Error))
+			continue
+		}
 		if e.Dir {
 			if err := root.MkdirAll(local, 0o755); err != nil {
 				return nil, err

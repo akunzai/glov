@@ -372,14 +372,19 @@ func (a *applier) write(op Op) {
 		return
 	}
 	keepMode(s.dir, native(op.Path), w.tmp)
+	written, werr := s.dir.Lstat(w.tmp)
 	if err := s.dir.Rename(w.tmp, native(op.Path)); err != nil {
 		a.writeFailed(op.Path, w, replaceError{err})
 		return
 	}
 	// Only reads attributes: a link swapped in now could at worst make the
 	// recorded key wrong, which costs a rehash on the next sync.
+	// The key comes first, so that a guest edit after it changes it; one
+	// before it shows in the size or the time, which the rename keeps.
 	k, err := fileKey(join(s.root, op.Path))
-	if err != nil { // written, but unknown: the next sync hashes it again
+	now, nerr := s.dir.Lstat(native(op.Path))
+	same := werr == nil && nerr == nil && os.SameFile(written, now) && written.Size() == now.Size() && written.ModTime().Equal(now.ModTime())
+	if err != nil || !same { // written, but unknown: the next sync hashes it again
 		a.setRecord(op.Path, nil)
 		return
 	}

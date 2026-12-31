@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/akunzai/glov/guest/proto"
 )
@@ -44,6 +45,9 @@ type Entry struct {
 	IsDir bool      `json:"isDir"`
 	Size  int64     `json:"size"`
 	MTime time.Time `json:"mtime"`
+	// Other marks what file.read cannot give: a link to a folder or to
+	// nothing, a special file, or a name that is not UTF-8.
+	Other bool `json:"other,omitzero"`
 }
 
 type ListResult struct {
@@ -66,7 +70,12 @@ func List(p PathParams) (ListResult, error) {
 		if err != nil { // removed while listing
 			continue
 		}
-		res.Entries = append(res.Entries, Entry{strings.ToValidUTF8(de.Name(), "\uFFFD"), fi.IsDir(), fi.Size(), *utc(fi.ModTime())})
+		other := !utf8.ValidString(de.Name())
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			to, err := os.Stat(filepath.Join(p.Path, de.Name()))
+			other = other || err != nil || !to.Mode().IsRegular()
+		}
+		res.Entries = append(res.Entries, Entry{strings.ToValidUTF8(de.Name(), "\uFFFD"), fi.IsDir(), fi.Size(), *utc(fi.ModTime()), other})
 	}
 	return res, nil
 }
@@ -88,6 +97,10 @@ func Read(p ReadParams) (ReadResult, error) {
 	}
 	if p.Offset < 0 || p.Length < 0 || p.Length > MaxRead {
 		return ReadResult{}, proto.Errorf(proto.CodeInvalidParams, "offset must be >= 0 and length within 0..%d", MaxRead)
+	}
+	// Opening a named pipe waits for a writer, perhaps for ever.
+	if fi, err := os.Stat(p.Path); err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+		return ReadResult{}, proto.Errorf(proto.CodeInvalidParams, "%s is a named pipe or a socket", p.Path)
 	}
 	f, err := os.Open(p.Path)
 	if err != nil {
