@@ -394,6 +394,7 @@ final class ViewerController: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         // A new connection may be a rebooted guest, back at its old size.
         if firstOfConnection {
+            inputRefused = false  // agent control may be on again: the next input finds out
             Task { await updateFitting() }
             watchPointer()
         }
