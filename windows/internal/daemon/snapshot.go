@@ -1,12 +1,8 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,14 +13,6 @@ import (
 	"github.com/akunzai/glov/windows/internal/store"
 )
 
-// SnapshotsDir holds a VM's snapshots, one folder each, inside its
-// directory. A snapshot's disk is the VM's disk as it was, moved there;
-// the VM's disk then differences it, so the chain is the cache's base
-// disk, the template (a frozen VM), the snapshots from the oldest the
-// current one builds on, then DiskFile. No disk another one names as its
-// parent is ever moved.
-const SnapshotsDir = "snapshots"
-
 // snapshotName is macOS glov's rule: 1 to 64 characters from A-Z a-z 0-9
 // . _ -, not starting with a dot.
 var snapshotName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$`)
@@ -34,11 +22,6 @@ func validSnapshotName(name string) error {
 		return proto.Errorf(proto.CodeInvalidParams, "invalid snapshot name %q: use 1 to 64 characters from A-Z a-z 0-9 . _ -, not starting with .", name)
 	}
 	return nil
-}
-
-// snapshotDisk is the disk of r's snapshot name.
-func (d *Daemon) snapshotDisk(r store.Record, name string) string {
-	return filepath.Join(d.diskDir(r), SnapshotsDir, name, DiskFile)
 }
 
 func findSnapshot(r store.Record, name string) (store.Snapshot, error) {
@@ -55,20 +38,6 @@ func findSnapshot(r store.Record, name string) (store.Snapshot, error) {
 		return store.Snapshot{}, proto.Errorf(proto.CodeNotFound, "VM %s has no snapshot %q: %s", r.Name, name, known)
 	}
 	return r.Snapshots[i], nil
-}
-
-// chain is the snapshot disks r's disk builds on, newest first.
-func (d *Daemon) chain(r store.Record) []string {
-	var disks []string
-	for name, seen := r.Head, 0; name != "" && seen <= len(r.Snapshots); seen++ {
-		s, err := findSnapshot(r, name)
-		if err != nil {
-			break
-		}
-		disks = append(disks, d.snapshotDisk(r, name))
-		name = s.Parent
-	}
-	return disks
 }
 
 func snapshotList(r store.Record) api.SnapshotList {
@@ -89,8 +58,9 @@ func (d *Daemon) snapshotListVM(caller string, p api.VMParams) (api.SnapshotList
 }
 
 // stoppedForSnapshot is stoppedIsolated for Windows VMs too, with the Windows
-// edition's reason: it snapshots disks only.
-func (d *Daemon) stoppedForSnapshot(caller, ref, verb string) (store.Record, func(), error) {
+// edition's reason: it snapshots disks only. deleting is the snapshot to be
+// deleted, if any (see diskChain.ready).
+func (d *Daemon) stoppedForSnapshot(caller, ref, verb, deleting string) (store.Record, func(), error) {
 	r, unlock, err := d.locked(caller, ref)
 	if err != nil {
 		return store.Record{}, nil, err
@@ -103,7 +73,7 @@ func (d *Daemon) stoppedForSnapshot(caller, ref, verb string) (store.Record, fun
 		unlock()
 		return store.Record{}, nil, fmt.Errorf("VM %s is running: the Windows edition takes and reverts disk-only snapshots, so glov vm stop %s first, then %s", r.Name, r.Name, verb)
 	}
-	return d.withStorage(r, unlock)
+	return d.withStorage(r, unlock, deleting)
 }
 
 // snapshotCreate moves the stopped VM's disk into a new snapshot and
@@ -112,7 +82,7 @@ func (d *Daemon) snapshotCreate(caller string, p api.SnapshotParams) (api.Snapsh
 	if err := validSnapshotName(p.Name); err != nil {
 		return api.SnapshotList{}, err
 	}
-	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot create")
+	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot create", "")
 	if err != nil {
 		return api.SnapshotList{}, err
 	}
@@ -120,38 +90,8 @@ func (d *Daemon) snapshotCreate(caller string, p api.SnapshotParams) (api.Snapsh
 	if slices.ContainsFunc(r.Snapshots, func(s store.Snapshot) bool { return s.Name == p.Name }) {
 		return api.SnapshotList{}, proto.Errorf(proto.CodeInvalidParams, "VM %s already has a snapshot %q", r.Name, p.Name)
 	}
-	disk, snap := filepath.Join(d.diskDir(r), DiskFile), d.snapshotDisk(r, p.Name)
-	folder := filepath.Dir(snap)
-	// A folder left by a create that failed before saving the record would
-	// be overwritten; refuse rather than guess.
-	if _, err := os.Stat(folder); !errors.Is(err, fs.ErrNotExist) {
-		if r.Storage != nil {
-			path, _ := d.storagePath(r)
-			folder = filepath.Join(path, SnapshotsDir, p.Name)
-		}
-		return api.SnapshotList{}, fmt.Errorf("VM %s has a %s but no such snapshot in vm.json: remove the folder, or pick another name", r.Name, folder)
-	}
-	if err := os.MkdirAll(folder, 0o755); err != nil {
-		return api.SnapshotList{}, err
-	}
-	undo := func() {
-		os.Remove(disk)
-		os.Rename(snap, disk)
-		os.Remove(folder)
-	}
-	if err := os.Rename(disk, snap); err != nil {
-		os.Remove(folder)
-		return api.SnapshotList{}, err
-	}
-	if err := d.NewDisk(disk, snap, uint64(r.DiskGiB)<<30); err != nil {
-		undo()
-		return api.SnapshotList{}, fmt.Errorf("start a disk on the snapshot: %w", err)
-	}
-	r.Snapshots = append(r.Snapshots, store.Snapshot{Name: p.Name, Parent: r.Head,
-		Created: time.Now().UTC().Format(time.RFC3339), Egress: cloneEgress(r.Egress)})
-	r.Head = p.Name
-	if err := d.Store.Save(r); err != nil {
-		undo()
+	r, err = d.disks(r).take(store.Snapshot{Name: p.Name, Created: time.Now().UTC().Format(time.RFC3339), Egress: cloneEgress(r.Egress)})
+	if err != nil {
 		return api.SnapshotList{}, err
 	}
 	slog.Info("snapshot created", "vm", r.Name, "snapshot", p.Name)
@@ -162,7 +102,7 @@ func (d *Daemon) snapshotCreate(caller string, p api.SnapshotParams) (api.Snapsh
 // snapshot and restores its egress settings as glov vm reset restores a
 // template's. Shares stay.
 func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo, error) {
-	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot revert")
+	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot revert", "")
 	if err != nil {
 		return api.VMInfo{}, err
 	}
@@ -171,12 +111,6 @@ func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo
 	if err != nil {
 		return api.VMInfo{}, err
 	}
-	disk := filepath.Join(d.diskDir(r), DiskFile)
-	if err := d.newChild(disk, d.snapshotDisk(r, s.Name), uint64(r.DiskGiB)<<30); err != nil {
-		return api.VMInfo{}, err
-	}
-	r.Head = s.Name
-	r.Disk++
 	if r.OS != api.Windows {
 		e := restoredEgress(r.Name, s.Egress, r.Egress)
 		if p.MCP {
@@ -184,7 +118,7 @@ func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo
 		}
 		r.Egress = &e
 	}
-	if err := d.Store.Save(r); err != nil {
+	if r, err = d.disks(r).startOver(s.Name); err != nil {
 		return api.VMInfo{}, err
 	}
 	slog.Info("VM reverted to its snapshot", "vm", r.Name, "snapshot", s.Name)
@@ -214,7 +148,7 @@ func narrowForMCP(e *store.Egress, current *store.Egress) {
 // disk builds on it, the disk is merged into it and takes its place, so
 // the disk keeps what it holds.
 func (d *Daemon) snapshotDelete(caller string, p api.SnapshotParams) (api.SnapshotList, error) {
-	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot delete")
+	r, unlock, err := d.stoppedForSnapshot(caller, p.VM, "glov snapshot delete", p.Name)
 	if err != nil {
 		return api.SnapshotList{}, err
 	}
@@ -232,34 +166,8 @@ func (d *Daemon) snapshotDelete(caller string, p api.SnapshotParams) (api.Snapsh
 	if len(later) > 0 {
 		return api.SnapshotList{}, proto.Errorf(proto.CodeInvalidParams, "snapshot %s of VM %s has later snapshots built on it: %s; delete those first", s.Name, r.Name, strings.Join(later, ", "))
 	}
-	snap := d.snapshotDisk(r, s.Name)
-	if r.Head == s.Name {
-		disk := filepath.Join(d.diskDir(r), DiskFile)
-		// The disk may have grown since (glov vm configure); the snapshot
-		// must be as large to take it.
-		if err := d.ResizeDisk(snap, uint64(r.DiskGiB)<<30); err != nil {
-			return api.SnapshotList{}, fmt.Errorf("grow the snapshot: %w", err)
-		}
-		if err := d.MergeDisk(disk); err != nil {
-			return api.SnapshotList{}, fmt.Errorf("merge the disk into the snapshot: %w", err)
-		}
-		if err := os.Remove(disk); err != nil {
-			return api.SnapshotList{}, err
-		}
-		if err := os.Rename(snap, disk); err != nil {
-			return api.SnapshotList{}, fmt.Errorf("%w (the VM's disk is %s until this is fixed)", err, snap)
-		}
-		r.Head = s.Parent
-	}
-	r.Snapshots = slices.DeleteFunc(r.Snapshots, func(o store.Snapshot) bool { return o.Name == s.Name })
-	if err := d.Store.Save(r); err != nil {
+	if r, err = d.disks(r).drop(s.Name); err != nil {
 		return api.SnapshotList{}, err
-	}
-	if err := os.RemoveAll(filepath.Dir(snap)); err != nil {
-		slog.Warn("remove a deleted snapshot's folder", "vm", r.Name, "snapshot", s.Name, "err", err)
-	}
-	if len(r.Snapshots) == 0 {
-		os.Remove(filepath.Join(d.diskDir(r), SnapshotsDir)) // only when empty
 	}
 	slog.Info("snapshot deleted", "vm", r.Name, "snapshot", s.Name)
 	return snapshotList(r), nil

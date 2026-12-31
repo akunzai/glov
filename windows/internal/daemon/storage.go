@@ -86,56 +86,35 @@ func (d *Daemon) unavailable(r store.Record, err error) error {
 }
 
 // holdStorage keeps the folder of r's disks in place while they are worked
-// on, or says that it is missing. Every operation on the disks goes through
-// it: what is on a drive may have changed while it was away. release is never nil and may
-// be called twice.
+// on, or says that it is missing, and has the disks ready for it. Every
+// operation on the disks goes through it: what is on a drive may have changed
+// while it was away, and an operation may have been interrupted. release is
+// never nil and may be called twice.
 func (d *Daemon) holdStorage(r store.Record) (release func(), err error) {
-	if r.Storage == nil {
-		return func() {}, nil
+	return d.holdDisks(r, "")
+}
+
+// holdDisks is holdStorage for deleting that snapshot (see diskChain.ready).
+func (d *Daemon) holdDisks(r store.Record, deleting string) (release func(), err error) {
+	release = func() {}
+	if r.Storage != nil {
+		if release, err = d.Storage.Hold(d.diskDir(r), r.Owner); err != nil {
+			return func() {}, d.unavailable(r, err)
+		}
 	}
-	if release, err = d.Storage.Hold(d.diskDir(r), r.Owner); err != nil {
-		return func() {}, d.unavailable(r, err)
-	}
-	if err := d.checkDisks(r); err != nil {
+	if err := d.disks(r).ready(deleting); err != nil {
 		release()
-		return func() {}, d.unavailable(r, fmt.Errorf("the disks are not as glov left them: %w", err))
+		if r.Storage != nil && errors.Is(err, errDisksChanged) {
+			return func() {}, d.unavailable(r, err)
+		}
+		return func() {}, fmt.Errorf("VM %s: %w", r.Name, err)
 	}
 	return sync.OnceFunc(release), nil
 }
 
-// checkDisks fails unless r's disks outside the data directory are all there
-// and build on each other and the base image as r says. Only DiskFile may be
-// missing: a revert or reset that failed is tried again without it.
-func (d *Daemon) checkDisks(r store.Record) error {
-	root := r.BaseDisk
-	if r.Template != nil {
-		template := filepath.Join(d.diskDir(r), TemplateFile)
-		if err := d.Storage.CheckDisk(template, root); err != nil {
-			return err
-		}
-		root = template
-	}
-	parent := func(snapshot string) string {
-		if snapshot == "" {
-			return root
-		}
-		return d.snapshotDisk(r, snapshot)
-	}
-	for _, s := range r.Snapshots {
-		if err := d.Storage.CheckDisk(d.snapshotDisk(r, s.Name), parent(s.Parent)); err != nil {
-			return err
-		}
-	}
-	disk := filepath.Join(d.diskDir(r), DiskFile)
-	if _, err := os.Lstat(disk); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return d.Storage.CheckDisk(disk, parent(r.Head))
-}
-
 // withStorage is locked's result with r's storage held too, until unlock.
-func (d *Daemon) withStorage(r store.Record, unlock func()) (store.Record, func(), error) {
-	release, err := d.holdStorage(r)
+func (d *Daemon) withStorage(r store.Record, unlock func(), deleting string) (store.Record, func(), error) {
+	release, err := d.holdDisks(r, deleting)
 	if err != nil {
 		unlock()
 		return store.Record{}, nil, err
@@ -278,11 +257,7 @@ func (d *Daemon) removeStorage(r store.Record) (left string, err error) {
 	if err := d.Store.Save(r); err != nil {
 		return "", err
 	}
-	files := []string{filepath.Join(dir, DiskFile), filepath.Join(dir, TemplateFile)}
-	for _, s := range r.Snapshots {
-		files = append(files, d.snapshotDisk(r, s.Name))
-	}
-	for _, f := range files {
+	for _, f := range d.disks(r).files() {
 		err := retryRemove(func() error {
 			if err := os.Remove(f); !errors.Is(err, fs.ErrNotExist) {
 				return err
@@ -294,7 +269,7 @@ func (d *Daemon) removeStorage(r store.Record) (left string, err error) {
 		}
 	}
 	for _, s := range r.Snapshots {
-		os.Remove(filepath.Dir(d.snapshotDisk(r, s.Name))) // folders only when empty
+		os.Remove(filepath.Dir(d.disks(r).snapshot(s.Name))) // folders only when empty
 	}
 	os.Remove(filepath.Join(dir, SnapshotsDir))
 	held() // it cannot go while held

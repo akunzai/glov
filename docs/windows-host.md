@@ -25,6 +25,9 @@ Guest Service protocol, for the features it has:
 It has no live snapshots: a snapshot holds the disk of a stopped VM, never its memory.
 `glov snapshot delete` refuses a snapshot that a later one builds on (delete the later one first), and `glov vm harness install` refuses a VM that has snapshots. A revert through `glov mcp` restores the
 snapshot's egress settings without giving back hosts, private hosts or MCP edits the VM lacks now.
+If `glovd` ends during a snapshot command, `glov vm harness install` or `glov vm reset`, the next command that uses the VM's disk
+finishes it or takes it back. Only a `glov snapshot delete` that was merging the disk into the snapshot stops the
+others: they name the `glov snapshot delete` to run again, which finishes it. Do not delete files in the VM's folder by hand.
 
 ## Install
 

@@ -54,7 +54,7 @@ func TestFreezeAndReset(t *testing.T) {
 	if b, _ := os.ReadFile(template); string(b) != "installed" {
 		t.Errorf("template holds %q, want the installed disk", b)
 	}
-	if !slices.Equal(made, []string{"disk.vhdx<template.vhdx"}) || len(merged) != 0 {
+	if !slices.Equal(made, []string{"next-0-.vhdx<template.vhdx"}) || len(merged) != 0 {
 		t.Errorf("first freeze: made %v, merged %v", made, merged)
 	}
 	if err := call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil); err != nil {
@@ -86,7 +86,7 @@ func TestFreezeAndReset(t *testing.T) {
 	if err := call(api.MethodVMReset, api.VMParams{VM: "dev"}, &vm); err != nil || !vm.Template {
 		t.Fatalf("reset = %+v, %v", vm, err)
 	}
-	if b, _ := os.ReadFile(disk); len(b) != 0 || !slices.Equal(made, []string{"disk.vhdx<template.vhdx"}) {
+	if b, _ := os.ReadFile(disk); len(b) != 0 || !slices.Equal(made, []string{"next-1-.vhdx<template.vhdx"}) {
 		t.Errorf("after reset the disk holds %q (made %v), want a fresh child", b, made)
 	}
 	r, _ = f.st.Load(me, "dev")
@@ -130,7 +130,7 @@ func TestFreezeAndReset(t *testing.T) {
 	if err := call(api.MethodVMFreeze, api.VMParams{VM: "dev"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(merged, []string{DiskFile}) || !slices.Equal(made, []string{"disk.vhdx<template.vhdx"}) || f.resized[template] != 12<<30 {
+	if !slices.Equal(merged, []string{mergingFile}) || !slices.Equal(made, []string{"next-3-.vhdx<template.vhdx"}) || f.resized[template] != 12<<30 {
 		t.Errorf("second freeze: merged %v, made %v, resized %v", merged, made, f.resized)
 	}
 	if err := call(api.MethodVMReset, api.VMParams{VM: "raw"}, nil); err == nil {
@@ -149,7 +149,7 @@ func TestFreezeRefusesAStrayTemplate(t *testing.T) {
 	dir := f.st.Dir("dev")
 	os.WriteFile(filepath.Join(dir, DiskFile), []byte("disk"), 0o600)
 	os.WriteFile(filepath.Join(dir, TemplateFile), []byte("stray"), 0o600)
-	if err := call(api.MethodVMFreeze, api.VMParams{VM: "dev"}, nil); err == nil || !strings.Contains(err.Error(), "no template in vm.json") {
+	if err := call(api.MethodVMFreeze, api.VMParams{VM: "dev"}, nil); err == nil || !strings.Contains(err.Error(), "no template in vm.json: keep the file") {
 		t.Errorf("freeze over a stray template err = %v", err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, DiskFile)); string(b) != "disk" {

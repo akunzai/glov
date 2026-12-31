@@ -254,7 +254,10 @@ func TestAResetKeepsTheSubscriptionsAsTheyAreNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.VMs.(*fakeRunner).running["id-box"] = false
-	d.NewDisk = func(string, string, uint64) error { return nil }
+	d.NewDisk = func(disk, _ string, _ uint64) error { return os.WriteFile(disk, nil, 0o600) }
+	if err := os.WriteFile(filepath.Join(d.Store.Dir("box"), TemplateFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.reset(testOwner, api.VMParams{VM: "box"}); err != nil {
 		t.Fatal(err)
 	}
