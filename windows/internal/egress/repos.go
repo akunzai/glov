@@ -310,6 +310,10 @@ func gitlabAPI(path string) RepoTarget {
 		if rest = lowerAll(rest); len(rest) >= 3 && slices.Contains(gitlabLeadsOut[rest[0]], noFormat(rest[2])) {
 			return unknownTarget("GitLab's " + noFormat(rest[2]) + " of " + rest[0] + " reaches other projects")
 		}
+		// Whole, as its from_project_id is not in the path.
+		if len(rest) >= 2 && rest[0] == "repository" && noFormat(rest[1]) == "compare" {
+			return unknownTarget("GitLab's repository/compare may read another project (from_project_id); compare with git")
+		}
 		return repoTarget(strings.ToLower(strings.Join(parts, "/")))
 	}
 	s, ok := segments(path)

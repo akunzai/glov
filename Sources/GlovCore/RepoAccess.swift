@@ -168,6 +168,10 @@ public enum RepoAccess {
             if rest.count >= 3, let leadsOut = gitlabLeadsOut[rest[0].lowercased()], leadsOut.contains(noFormat(rest[2].lowercased())) {
                 return .unknown("GitLab's \(noFormat(rest[2].lowercased())) of \(rest[0].lowercased()) reaches other projects")
             }
+            // Whole, as its `from_project_id` is not in the path.
+            if rest.count >= 2, rest[0].lowercased() == "repository", noFormat(rest[1].lowercased()) == "compare" {
+                return .unknown("GitLab's repository/compare may read another project (from_project_id); compare with git")
+            }
             return .repo(parts.joined(separator: "/").lowercased())
         }
         guard let s = segments(path) else { return oddPath }
