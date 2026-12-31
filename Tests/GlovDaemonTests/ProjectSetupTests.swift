@@ -240,7 +240,8 @@ private typealias Method = GlovDaemonAPI.Method
             ("a repository", 4, { try await $0.call(Method.secretRepos, Params.SecretRepos(vm: "app", remove: ["github.com/o/app"])) }, []),
             ("the git secret", 5, { try await $0.call(Method.secretRevoke, grant("gh")) }, []),
             ("the git secret deleted", 5, { try await $0.call(Method.secretRemove, Params.Secret(name: "gh")) }, []),
-            ("the git secret's host", 6, { try await $0.call(Method.egressRemove, Params.Egress(vm: "app", hosts: ["API.github.com"])) }, []),
+            // A host ends nothing: an install takes its own away as well.
+            ("the git secret's host", 6, { try await $0.call(Method.egressRemove, Params.Egress(vm: "app", hosts: ["api.github.com"])) }, ["remotes"]),
             ("another host", 6, { try await $0.call(Method.egressRemove, Params.Egress(vm: "app", hosts: ["api.anthropic.com"])) }, ["remotes"]),
         ]
         for c in cases {
@@ -251,6 +252,24 @@ private typealias Method = GlovDaemonAPI.Method
             let before = try f.home.loadConfig("app").egress
             try await f.setup(answer: nil).finish(resuming: true, wanted: "claude")
             #expect(try f.home.loadConfig("app").egress == before, "\(c.name)")
+        }
+    }
+
+    /// An install allows its hosts and takes them away, the git secret's among them: the owner took nothing back, so the
+    /// question is still asked.
+    @Test func anInstallsHostsLeaveTheRemotesPending() async throws {
+        for harness in ["claude", "codex"] {
+            let f = try await Fixture()
+            try await f.setup(terminal: false).finish(resuming: false, wanted: "claude")
+            let before = try #require(try f.home.loadConfig("app").egress?.allow)
+            let hosts = try HarnessProfile.named(harness).install + GuestTools.base.hosts
+            let added = Set(hosts).subtracting(before).sorted()
+            #expect(added.contains("github.com"), "\(harness)")
+            try await f.call(Method.egressAllow, Params.Egress(vm: "app", hosts: added))
+            try await f.call(Method.egressRemove, Params.Egress(vm: "app", hosts: added))
+            #expect(try f.pending == ["remotes"], "\(harness)")
+            try await f.setup().finish(resuming: true, wanted: "claude")
+            #expect(try f.asked.count == 1 && f.home.loadConfig("app").egress?.repos == ["github.com/o/app"], "\(harness)")
         }
     }
 

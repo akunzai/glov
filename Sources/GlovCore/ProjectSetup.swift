@@ -52,14 +52,12 @@ extension VMConfig.Project {
     public func awaits(_ step: ProjectSetupStep) -> Bool { pending?.contains(step.text) ?? true }
 
     /// Ends each pending step that gives something the change from `before` to `after` took away: a secret of the step's
-    /// harness, or for the git remotes a repository, a git secret or a host of one. The next run would give it again
-    /// without asking. `git` are the defined git secrets.
-    public mutating func endSteps(from before: VMConfig.Egress, to after: VMConfig.Egress, profiles: [HarnessProfile], git: [GitSignIn.Entry]) {
+    /// harness, or for the git remotes a repository or a git secret. The next run would give it again. A host ends none: an
+    /// install takes its own away, and the remotes are asked about before any is allowed. `git` names the git secrets.
+    public mutating func endSteps(from before: VMConfig.Egress, to after: VMConfig.Egress, profiles: [HarnessProfile], git: Set<String>) {
         func gone(_ old: [String]?, _ now: [String]?) -> Set<String> { Set(old ?? []).subtracting(now ?? []) }
         let secrets = gone(before.secrets, after.secrets)
-        let hosts = Set(gone(before.allow, after.allow).compactMap(EgressPolicy.canonical))
-        let remotes = !gone(before.repos, after.repos).isEmpty
-            || git.contains { secrets.contains($0.name) || !hosts.isDisjoint(with: $0.hosts) }
+        let remotes = !gone(before.repos, after.repos).isEmpty || !secrets.isDisjoint(with: git)
         pending?.removeAll { text in
             switch ProjectSetupStep(text) {
             case .remotes: remotes

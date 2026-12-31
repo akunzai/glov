@@ -946,7 +946,7 @@ public actor Dispatcher {
             do { definitions += try await self.secrets.list() } catch {
                 DaemonLog.write("\(name): cannot read the secrets, so a git secret taken away ends no setup step: \(error)")
             }
-            let git = definitions.compactMap { d in d.forge.map { GitSignIn.Entry(name: d.name, forge: $0, hosts: d.hosts) } }
+            let git = Set(definitions.filter { $0.forge != nil }.map(\.name))
             let profiles = await self.harnessProfiles
             let tmpfs = await self.tmpfsDeclared(try self.isolatedConfig(name, linux: linux))
             do {

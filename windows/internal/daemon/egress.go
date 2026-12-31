@@ -117,7 +117,7 @@ func (d *Daemon) editEgress(caller, ref string, edit func(name string, e *store.
 		e = *r.Egress
 	}
 	// The edit may write into e's lists.
-	before := store.Egress{Allow: slices.Clone(e.Allow), Secrets: slices.Clone(e.Secrets), Repos: slices.Clone(e.Repos)}
+	before := store.Egress{Secrets: slices.Clone(e.Secrets), Repos: slices.Clone(e.Repos)}
 	if err := edit(r.Name, &e); err != nil {
 		return api.Egress{}, err
 	}

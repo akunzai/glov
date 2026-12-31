@@ -427,9 +427,9 @@ func TestTakingBackWhatAPendingStepGaveEndsIt(t *testing.T) {
 		"a repository":           {stoppedAfter(api.MethodSecretRepos, 1), api.MethodSecretRepos, api.SecretReposParams{VM: "app", Remove: []string{"github.com/o/app"}}, nil},
 		"the git secret":         {stoppedAfter(api.MethodSecretGrant, 2), api.MethodSecretRevoke, grant("gh"), nil},
 		"the git secret deleted": {stoppedAfter(api.MethodSecretGrant, 2), api.MethodSecretRemove, api.SecretParams{Name: "gh"}, nil},
-		"the git secret's host":  {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"API.github.com"}}, nil},
-		// Not what the step gives.
-		"another host": {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"api.anthropic.com"}}, []string{"remotes"}},
+		// A host ends nothing: an install takes its own away as well.
+		"the git secret's host": {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"api.github.com"}}, []string{"remotes"}},
+		"another host":          {stoppedAfter(api.MethodEgressAllow, 1), api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: []string{"api.anthropic.com"}}, []string{"remotes"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newSetupFixture(t)
@@ -548,5 +548,42 @@ func TestAddingAHarnessRecordsItsStepFirst(t *testing.T) {
 	f.wantPending()
 	if !slices.Contains(f.record().Egress.Secrets, "openai") {
 		t.Error("not granted")
+	}
+}
+
+// An install allows its hosts and takes them away, the git secret's among
+// them: the owner took nothing back, so the question is still asked.
+func TestAnInstallsHostsLeaveTheRemotesPending(t *testing.T) {
+	tools, err := harness.SelectTools(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude", "codex"} {
+		f := newSetupFixture(t)
+		if err := f.create(runOptions{noTerminal: true}); err != nil {
+			t.Fatal(err)
+		}
+		prof, err := harness.Named(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var added []string
+		for _, h := range append(slices.Clone(prof.Install), tools[0].Hosts...) {
+			if !slices.Contains(f.record().Egress.Allow, h) && !slices.Contains(added, h) {
+				added = append(added, h)
+			}
+		}
+		if !slices.Contains(added, "github.com") {
+			t.Fatalf("%s installs from %q, without the git secret's host", name, added)
+		}
+		f.owner(api.MethodEgressAllow, api.EgressParams{VM: "app", Hosts: added})
+		f.owner(api.MethodEgressRemove, api.EgressParams{VM: "app", Hosts: added})
+		f.wantPending("remotes")
+		if err := f.again(runOptions{answer: "y"}); err != nil {
+			t.Fatal(err)
+		}
+		if f.asked != 1 || !slices.Equal(f.record().Egress.Repos, []string{"github.com/o/app"}) {
+			t.Errorf("%s: the next run asked %d times, repos %q", name, f.asked, f.record().Egress.Repos)
+		}
 	}
 }

@@ -5,7 +5,6 @@ import (
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
-	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/harness"
 	"github.com/akunzai/glov/windows/internal/project"
 	"github.com/akunzai/glov/windows/internal/secret"
@@ -36,8 +35,9 @@ func (d *Daemon) projectSetup(caller string, p api.ProjectSetupParams) error {
 
 // endSetupSteps ends each pending setup step of r that gives something the
 // change from before took away: a secret of the step's harness, or for the
-// git remotes a repository, a git secret or a host of one. The next run
-// would give it again without asking. defs are the defined secrets.
+// git remotes a repository or a git secret. The next run would give it
+// again. A host ends none: an install takes its own away, and the remotes
+// are asked about before any is allowed. defs are the defined secrets.
 func endSetupSteps(r *store.Record, before store.Egress, defs []secret.Definition) {
 	if r.Project == nil || len(r.Project.Pending) == 0 {
 		return
@@ -45,14 +45,10 @@ func endSetupSteps(r *store.Record, before store.Egress, defs []secret.Definitio
 	gone := func(old, now []string) []string {
 		return slices.DeleteFunc(slices.Clone(old), func(s string) bool { return slices.Contains(now, s) })
 	}
-	secrets, hosts := gone(before.Secrets, r.Egress.Secrets), gone(before.Allow, r.Egress.Allow)
-	remotes := len(gone(before.Repos, r.Egress.Repos)) > 0
-	for _, d := range defs {
-		remotes = remotes || d.Forge != "" && (slices.Contains(secrets, d.Name) || slices.ContainsFunc(hosts, func(h string) bool {
-			c, ok := egress.Canonical(h)
-			return ok && slices.Contains(d.Hosts, c)
-		}))
-	}
+	secrets := gone(before.Secrets, r.Egress.Secrets)
+	remotes := len(gone(before.Repos, r.Egress.Repos)) > 0 || slices.ContainsFunc(defs, func(d secret.Definition) bool {
+		return d.Forge != "" && slices.Contains(secrets, d.Name)
+	})
 	r.Project.Pending = slices.DeleteFunc(r.Project.Pending, func(s string) bool {
 		step := project.SetupStep(s)
 		if step == project.RemotesStep {
