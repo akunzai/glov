@@ -489,6 +489,18 @@
     {
       "forge": "gitlab",
       "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/compare.%CC%81json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1/links.%CC%81json",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
       "path": "/api/v4/projects/g%2Fp/repository/branches/compare",
       "target": "repo:g/p"
     },

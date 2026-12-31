@@ -152,7 +152,8 @@ public enum RepoAccess {
     ]
 
     /// A path segment without the format a server may take after it (`links.json`).
-    private static func noFormat(_ segment: String) -> String { String(segment.prefix { $0 != "." }) }
+    /// By bytes: a dot with an accent after it is another Character.
+    private static func noFormat(_ segment: String) -> String { String(Substring(segment.utf8.prefix { $0 != UInt8(ascii: ".") })) }
 
     private static func gitlabAPI(_ path: String) -> RepoTarget {
         // A project's path is one segment with its slashes encoded (`group%2Fproject`), so split before decoding.
