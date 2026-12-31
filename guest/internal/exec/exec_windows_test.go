@@ -311,3 +311,19 @@ func TestWindowsDirectChildExitReturnsWhileGrandchildHoldsStdioOpen(t *testing.T
 		t.Fatalf("notifications = %v, want exec.exit last", methods)
 	}
 }
+
+func TestLookPathTakesARelativePathFromTheWorkingFolder(t *testing.T) {
+	dir := t.TempDir()
+	want := filepath.Join(dir, "bin", "tool.exe")
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`bin\tool`, `.\bin\tool.exe`, `bin/tool`, want} {
+		if got, err := lookPath(name, dir, nil); err != nil || !strings.EqualFold(got, want) {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+}

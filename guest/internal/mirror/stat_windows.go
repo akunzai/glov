@@ -68,7 +68,11 @@ func listDir(r *os.Root, rel string) ([]dirEntry, error) {
 	}
 	defer f.Close()
 	h := windows.Handle(f.Fd())
-	buf := make([]byte, 64<<10)
+	// Of uint64, as Windows writes the entries aligned to 8 bytes and refuses
+	// a buffer that is not; Go promises no more than 1 for bytes.
+	// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info
+	words := make([]uint64, 8<<10)
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&words[0])), len(words)*8)
 	var out []dirEntry
 	for {
 		err := windows.GetFileInformationByHandleEx(h, windows.FileIdBothDirectoryInfo, &buf[0], uint32(len(buf)))
