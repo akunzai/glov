@@ -408,3 +408,60 @@ func TestKeeperTakesAResetVMAgainstAnEmptyBase(t *testing.T) {
 		}
 	})
 }
+
+func TestKeeperKeepsARewatchThatArrivesBeforeItIsReady(t *testing.T) {
+	for _, at := range []string{api.MethodShareLiveBegin, api.MethodVMWait, "sync.watch"} {
+		t.Run(at, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGlovd()
+				var once sync.Once
+				g.on = func(method string) error {
+					if method == at { // the notification overtakes the answer
+						once.Do(func() { g.notify(api.NotifyShareRewatch) })
+					}
+					return nil
+				}
+				r := keep(t, g)
+				r.after(10 * time.Second)
+				r.want(1)
+				// The first watch may be the one the Guest Service lost.
+				if at == "sync.watch" && g.watches != 2 {
+					t.Errorf("watched %d times, want 2", g.watches)
+				}
+				r.stop()
+			})
+		})
+	}
+}
+
+func TestKeeperWatchesAgainWhenTheGuestServiceReconnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := keep(t, newGlovd())
+		r.after(10 * time.Second)
+		r.g.notify(api.NotifyShareRewatch)
+		r.after(time.Second)
+		if n := r.log.count("full=true"); r.g.watches != 2 || n != 2 {
+			t.Errorf("%d watches and %d full rounds, want 2 and 2", r.g.watches, n)
+		}
+		r.stop()
+	})
+}
+
+func TestKeeperTriesItsFirstWatchAgainOnANewGuestService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGlovd()
+		var err error = errors.New("connection to the Guest Service lost")
+		g.on = func(method string) error {
+			if method != "sync.watch" || err == nil {
+				return nil
+			}
+			g.notify(api.NotifyShareRewatch)
+			defer func() { err = nil }()
+			return err
+		}
+		r := keep(t, g)
+		r.after(10 * time.Second)
+		r.want(1)
+		r.stop()
+	})
+}

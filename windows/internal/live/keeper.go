@@ -154,7 +154,9 @@ func (k *Keeper) session(ctx context.Context) (began, lost bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	agent := &Agent{Log: log, Settle: settle, FullEvery: fullEvery, Retry: retryAfter, Tries: maxTries, StaleLock: staleLock}
-	var rewatch func()
+	// rewatch holds the news that the Guest Service lost its watch, which may
+	// come before there is one.
+	rewatch := make(chan struct{}, 1)
 	notify := func(method string, params jsontext.Value) {
 		var p api.ShareChanged
 		if json.Unmarshal(params, &p) != nil || p.Name != name {
@@ -171,7 +173,10 @@ func (k *Keeper) session(ctx context.Context) (began, lost bool, err error) {
 				agent.Changed(p.Paths)
 			}
 		case api.NotifyShareRewatch:
-			go rewatch()
+			select {
+			case rewatch <- struct{}{}:
+			default:
+			}
 		case api.NotifyShareReconcile:
 			agent.Full()
 		}
@@ -258,16 +263,31 @@ func (k *Keeper) session(ctx context.Context) (began, lost bool, err error) {
 		}
 		return guestCall("sync.watch", map[string]any{"exclude": guest.rules}, nil)
 	}
-	rewatch = func() {
-		if err := watch(); err != nil {
-			log.Warn("guest watch not restarted", "err", err)
-			return
+	for {
+		err := watch()
+		if err == nil {
+			break
 		}
-		agent.Full()
+		select {
+		case <-rewatch: // the Guest Service it failed on is another by now
+		default:
+			return began, false, err
+		}
 	}
-	if err := watch(); err != nil {
-		return began, false, err
-	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-rewatch:
+			}
+			if err := watch(); err != nil {
+				log.Warn("guest watch not restarted", "err", err)
+				continue
+			}
+			agent.Full()
+		}
+	}()
 	unwatch, err := host.Watch(agent.Changed, agent.Full)
 	if err != nil {
 		return began, false, err
