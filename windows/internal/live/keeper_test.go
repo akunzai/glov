@@ -465,3 +465,87 @@ func TestKeeperTriesItsFirstWatchAgainOnANewGuestService(t *testing.T) {
 		r.stop()
 	})
 }
+
+// TestKeeperEndsForTheRightReasonAtEveryStep changes glovd and its VM while
+// each of the agent's calls is under way.
+func TestKeeperEndsForTheRightReasonAtEveryStep(t *testing.T) {
+	steps := []struct {
+		name, method string
+		recovering   bool // the call after a failed round, not the first
+	}{
+		{"begin", api.MethodShareLiveBegin, false},
+		{"wait for the first watch", api.MethodVMWait, false},
+		{"first watch", "sync.watch", false},
+		{"first round", "sync.manifest", false},
+		{"recovering", api.MethodVMWait, true},
+		{"watch while recovering", "sync.watch", true},
+	}
+	changes := []struct {
+		name   string
+		change func(r *running)
+		again  bool   // the share is taken again
+		end    string // else what Run ends with
+	}{
+		{"reset", func(r *running) { r.g.set(func() { r.g.disk++ }) }, true, ""},
+		{"stopped", func(r *running) { r.g.set(func() { r.g.state = "stopped" }) }, false, "VM dev stopped"},
+		{"deleted", func(r *running) { r.g.set(func() { r.g.deleted = true }) }, false, "VM dev deleted"},
+		{"share removed", func(r *running) { r.g.set(func() { r.g.shares = nil }) }, false, "share sessions of VM dev removed"},
+		{"glovd restarted", func(r *running) { r.g.restart(false) }, true, ""},
+		{"interrupted", func(r *running) { r.interrupt() }, false, ""},
+	}
+	for _, step := range steps {
+		for _, c := range changes {
+			if step.name == "begin" && !c.again && c.name != "interrupted" {
+				continue // glovd refuses the share itself
+			}
+			t.Run(step.name+"/"+c.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					g := newGlovd()
+					armed := !step.recovering
+					entered, answer := make(chan struct{}), make(chan struct{})
+					hook := func(method string) error {
+						g.mu.Lock()
+						hit := armed && method == step.method
+						armed = armed && !hit
+						g.mu.Unlock()
+						if hit {
+							close(entered)
+							<-answer
+							return errors.New("the guest did not answer")
+						}
+						return nil
+					}
+					if step.name == "begin" {
+						// glovd takes it, whatever happens meanwhile.
+						inner := hook
+						hook = func(method string) error { inner(method); return nil }
+					}
+					g.on = hook
+					r := keep(t, g)
+					if step.recovering {
+						r.after(10 * time.Second)
+						g.set(func() { g.guest, armed = "connecting", true })
+						g.notify(api.NotifyShareReconcile)
+						if step.method == "sync.watch" {
+							r.after(time.Second)
+							g.set(func() { g.guest = "ready" })
+						}
+					}
+					<-entered
+					var before int
+					g.set(func() { before = g.inStep })
+					c.change(r)
+					g.set(func() { g.guest = "ready" })
+					close(answer)
+					r.after(20 * time.Second)
+					if c.again {
+						r.want(before + 1)
+						r.stop()
+						return
+					}
+					r.wantEnd(c.end)
+				})
+			})
+		}
+	}
+}
