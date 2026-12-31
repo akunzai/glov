@@ -125,7 +125,7 @@ func waitStopped(ctx context.Context, b Broker, id string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		if state, err := b.State(ctx, id); err != nil || state != broker.Running {
+		if state, err := b.State(ctx, id); err == nil && state != broker.Running {
 			return
 		}
 		select {

@@ -30,6 +30,7 @@ type fakeSystem struct {
 	vm         VM
 	state      string
 	terminated bool
+	stateErr   error // State's answer
 	// ignoreShutdown makes the guest never take the shutdown request.
 	ignoreShutdown bool
 }
@@ -95,6 +96,9 @@ func (s *fakeSystem) State() (string, error) {
 	defer s.h.mu.Unlock()
 	if _, ok := s.h.systems[s.id]; !ok {
 		return "", errors.New("gone")
+	}
+	if s.stateErr != nil {
+		return "", s.stateErr
 	}
 	return s.state, nil
 }
@@ -700,5 +704,35 @@ func TestAnHCSErrorIsNotAStoppedVM(t *testing.T) {
 	h.openErr = ErrNoSystem
 	if sys, err := s.system(newConnVMs(), "id"); err != nil || sys != nil {
 		t.Errorf("system = %v, %v", sys, err)
+	}
+}
+
+func TestAFailedStateQueryTurnsNoVMOff(t *testing.T) {
+	h := &fakeHCS{}
+	sys, err := h.Create("id", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := sys.(*fakeSystem)
+	f.set(Running)
+	f.stateErr = errors.New("the service is busy")
+	s := &Server{HCS: h}
+	if state, err := s.state("id", sys); err == nil {
+		t.Errorf("state = %q, want an error", state)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	f.ignoreShutdown = true
+	s.stopOne(ctx, "id", sys, time.Minute)
+	if ctx.Err() == nil {
+		t.Error("stopOne took a failed query for a stopped VM")
+	}
+	f.stateErr = nil
+	if state, err := s.state("id", sys); err != nil || state != Running {
+		t.Errorf("state = %q, %v", state, err)
+	}
+	f.Terminate()
+	if state, err := s.state("id", sys); err != nil || state != "" {
+		t.Errorf("state of a VM that is gone = %q, %v", state, err)
 	}
 }

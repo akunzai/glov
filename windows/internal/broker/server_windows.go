@@ -136,7 +136,11 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 			return struct{}{}, err
 		}
 		if sys != nil {
-			if state, _ := sys.State(); state == Running {
+			state, err := s.state(p.ID, sys)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if state == Running {
 				return struct{}{}, proto.Errorf(proto.CodeInvalidParams, "VM %s is running", p.ID)
 			}
 			s.forget(conn, p.ID, sys)
@@ -168,12 +172,8 @@ func (s *Server) Methods(c Caller) (methods *proto.Server, end func()) {
 			}
 			return State{}, nil
 		}
-		state, err := sys.State()
-		if err != nil {
-			// HCS has cleaned the stopped system up already.
-			return State{}, nil
-		}
-		return State{State: state}, nil
+		state, err := s.state(p.ID, sys)
+		return State{State: state}, err
 	})
 	m.HandleAsync(MethodShutdown, func(p IDParams) (struct{}, error) {
 		sys, err := s.runningSystem(conn, c, p.ID)
@@ -345,6 +345,28 @@ func (s *Server) system(conn *connVMs, id string) (System, error) {
 	return sys, nil
 }
 
+// state is the state of VM id's system sys, or "" once HCS has none. A
+// failed query alone says nothing: a stopped system HCS has cleaned up fails
+// it, and so may a running one, which must not be turned off for it.
+func (s *Server) state(id string, sys System) (string, error) {
+	state, err := sys.State()
+	if err == nil {
+		return state, nil
+	}
+	again, openErr := s.HCS.Open(id)
+	if errors.Is(openErr, ErrNoSystem) {
+		return "", nil
+	}
+	if openErr != nil {
+		return "", fmt.Errorf("state of VM %s: %w", id, errors.Join(err, openErr))
+	}
+	defer again.Close()
+	if state, err = again.State(); err != nil {
+		return "", fmt.Errorf("state of VM %s: %w", id, err)
+	}
+	return state, nil
+}
+
 // hold keeps sys as the system with ID id; s.mu is held.
 func (s *Server) hold(id string, sys System) {
 	if s.held == nil {
@@ -429,7 +451,11 @@ func (s *Server) create(conn *connVMs, c Caller, p CreateParams) error {
 		return err
 	}
 	if sys != nil {
-		if state, _ := sys.State(); state == Running {
+		state, err := s.state(p.ID, sys)
+		if err != nil {
+			return err
+		}
+		if state == Running {
 			return &proto.Error{Code: CodeAlreadyRunning, Message: fmt.Sprintf("VM %s is already running", p.ID)}
 		}
 		s.forget(conn, p.ID, sys)
@@ -578,11 +604,12 @@ func (s *Server) Stop(ctx context.Context, sid string) {
 		if sys == nil {
 			continue
 		}
-		if state, _ := sys.State(); state != Running {
+		// One whose state HCS cannot say is stopped as a running one.
+		if state, err := s.state(id, sys); err == nil && state != Running {
 			continue
 		}
 		wg.Go(func() {
-			stopOne(ctx, sys, timeout)
+			s.stopOne(ctx, id, sys, timeout)
 			defer s.lock(id)()
 			s.forget(none, id, sys)
 			slog.Info("VM stopped", "id", id)
@@ -592,14 +619,14 @@ func (s *Server) Stop(ctx context.Context, sid string) {
 }
 
 // stopOne asks sys's guest to power off and waits up to timeout for it.
-func stopOne(ctx context.Context, sys System, timeout time.Duration) {
+func (s *Server) stopOne(ctx context.Context, id string, sys System, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// HCS can leave the shutdown operation pending for good; forget then
 	// terminates the system, which ends it.
 	go sys.Shutdown()
 	for {
-		if state, err := sys.State(); err != nil || state != Running {
+		if state, err := s.state(id, sys); err == nil && state != Running {
 			return
 		}
 		select {
