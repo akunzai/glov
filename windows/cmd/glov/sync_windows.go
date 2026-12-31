@@ -349,7 +349,7 @@ func failuresError(label, vm string, failures []syncFailure, r syncResult) error
 		var some []string
 		for _, f := range failures {
 			if g.match(f) && len(some) < listLimit {
-				some = append(some, fmt.Sprintf("%s (%s)", f.Path, f.Message))
+				some = append(some, printable(fmt.Sprintf("%s (%s)", f.Path, f.Message)))
 			}
 		}
 		if len(some) > 0 {
@@ -358,7 +358,7 @@ func failuresError(label, vm string, failures []syncFailure, r syncResult) error
 	}
 	msg += fmt.Sprintf(". The rest was synced: %d written, %d deleted, %d unchanged", r.written, r.deleted, r.unchanged)
 	if len(r.overwritten) > 0 {
-		msg += "; guest changes overwritten: " + strings.Join(r.overwritten, ", ")
+		msg += "; guest changes overwritten: " + printable(strings.Join(r.overwritten, ", "))
 	}
 	return errors.New(msg)
 }
@@ -378,14 +378,14 @@ func (r syncResult) describe() string {
 	}
 	more(len(r.writtenPaths), r.written)
 	for _, p := range r.deletedPaths {
-		lines = append(lines, "- "+p)
+		lines = append(lines, "- "+printable(p)) // the guest names these
 	}
 	more(len(r.deletedPaths), r.deleted)
 	if len(r.overwritten) > 0 {
 		lines = append(lines, "changes made in the guest, overwritten:")
 	}
 	for _, p := range r.overwritten {
-		lines = append(lines, "! "+p)
+		lines = append(lines, "! "+printable(p))
 	}
 	if len(r.skipped) > 0 {
 		lines = append(lines, "not synced (links, junctions, special files, or files another program holds open):")
@@ -448,7 +448,7 @@ func describeMount(s api.ShareInfo, vm string) string {
 	case api.Mounted:
 		return fmt.Sprintf("%s: mounted at %s, connected for %d s", s.Name, s.GuestPath, int(s.MountedSeconds))
 	case api.MountFailed:
-		return fmt.Sprintf("%s: failed to mount: %s", s.Name, s.MountProblem)
+		return fmt.Sprintf("%s: failed to mount: %s", s.Name, printable(s.MountProblem))
 	case api.Mounting:
 		return s.Name + ": mounting; the guest is not connected"
 	}

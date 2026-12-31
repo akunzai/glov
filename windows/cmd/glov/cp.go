@@ -185,13 +185,38 @@ func getTree(g guestFS, src, dst string, c *copied) error {
 	return nil
 }
 
-func getFile(g guestFS, src, dst string, c *copied) error {
+// getFile copies the guest's file src to dst. It writes beside dst and
+// renames at the end, so a copy cut short leaves an older dst as it was.
+func getFile(g guestFS, src, dst string, c *copied) (err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(dst)
+	if real, err := filepath.EvalSymlinks(dst); err == nil {
+		dst = real // written through, not replaced
+	}
+	fi, err := os.Stat(dst)
+	direct := err == nil && !fi.IsDir() && !fi.Mode().IsRegular() // a device, such as NUL
+	var f *os.File
+	if direct {
+		f, err = os.OpenFile(dst, os.O_WRONLY, 0)
+	} else {
+		// The name is one a live share leaves out.
+		f, err = os.CreateTemp(filepath.Dir(dst), ".*.glov-sync")
+	}
 	if err != nil {
 		return err
+	}
+	if !direct {
+		defer func() {
+			if err == nil {
+				err = os.Rename(f.Name(), dst)
+			}
+			if err != nil {
+				os.Remove(f.Name())
+				return
+			}
+			c.files++
+		}()
 	}
 	var off int64
 	for {
@@ -215,7 +240,9 @@ func getFile(g guestFS, src, dst string, c *copied) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	c.files++
+	if direct {
+		c.files++
+	}
 	c.bytes += off
 	return nil
 }

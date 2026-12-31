@@ -59,6 +59,14 @@ func (s *System) call(name string, f func(h, op uintptr) uintptr) (string, error
 	return run(name, func(op uintptr) uintptr { return f(s.handle, op) })
 }
 
+// SystemNotFound is HCS_E_SYSTEM_NOT_FOUND, for an ID that HCS has no
+// system for. SystemNotFoundOld is the same from vmcompute's older table.
+// https://learn.microsoft.com/virtualization/api/hcs/reference/hcshresult
+const (
+	SystemNotFound    = 0x8037010E
+	SystemNotFoundOld = 0xC037010E
+)
+
 // Error carries the HRESULT and the result document HCS returned.
 type Error struct {
 	Op     string

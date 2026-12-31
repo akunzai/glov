@@ -133,3 +133,12 @@ func printable(s string) string {
 		return r
 	}, s)
 }
+
+// printableLines is printable for a message of several lines.
+func printableLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = printable(strings.ReplaceAll(l, "\t", "    "))
+	}
+	return strings.Join(lines, "\n")
+}

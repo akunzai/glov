@@ -28,7 +28,7 @@ const PipeName = `\\.\pipe\glov-broker`
 const (
 	Protocol    = 3
 	MinProtocol = 1
-	Revision    = 5
+	Revision    = 6
 )
 
 // WindowsProtocol is the first protocol whose vm.create makes Windows VMs,

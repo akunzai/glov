@@ -19,7 +19,7 @@ import (
 )
 
 // ErrNotInstalled is returned when no broker answers.
-var ErrNotInstalled = errors.New("glov-broker is not running: install it once with `glov host install-broker` in an elevated shell")
+var ErrNotInstalled = errors.New("glov-broker is not running: in an elevated shell, start it with `sc.exe start glov-broker`, or install it with `glov host install-broker` if it never was")
 
 // Client is one connection to the broker. VMs started on it without
 // KeepRunning are turned off when it closes.

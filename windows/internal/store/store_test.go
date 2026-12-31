@@ -125,3 +125,23 @@ func TestAFolderWithoutARecordIsNoVM(t *testing.T) {
 		t.Fatalf("the live share state went: %v", err)
 	}
 }
+
+// Its full name must not pass for a prefix of another VM's, which a delete
+// would then take instead.
+func TestAVMWithADamagedRecordIsNotTakenForAnother(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	for _, name := range []string{"dev", "dev2"} {
+		if err := s.Create(Record{Name: name, Owner: "S-1-5-21-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir("dev"), "vm.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Resolve("S-1-5-21-1", "dev"); err == nil {
+		t.Fatalf("Resolve(dev) = %q", got)
+	}
+	if got, err := s.Resolve("S-1-5-21-1", "de"); err != nil || got != "dev2" {
+		t.Fatalf("Resolve(de) = %q, %v", got, err)
+	}
+}

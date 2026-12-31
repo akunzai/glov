@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -177,6 +178,43 @@ func TestMkdirScriptsQuoteAndSplit(t *testing.T) {
 	}
 	if mkdirScripts(nil) != nil {
 		t.Error("no directories need a script")
+	}
+}
+
+// failingGuest fails the second read of a file.
+type failingGuest struct {
+	*memGuest
+	reads int
+}
+
+func (g *failingGuest) call(method string, params, result any) error {
+	if method == "file.read" {
+		if g.reads++; g.reads == 2 {
+			return errors.New("the guest went away")
+		}
+	}
+	return g.memGuest.call(method, params, result)
+}
+
+func TestACopyCutShortKeepsTheOlderFile(t *testing.T) {
+	g := &failingGuest{memGuest: newMemGuest()}
+	g.files["/big"] = bytes.Repeat([]byte("x"), chunk*2)
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "big")
+	if err := os.WriteFile(dst, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := fromGuest(g, "/big", dst); err == nil || c.files != 0 {
+		t.Fatalf("fromGuest = %+v, %v", c, err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "old" {
+		t.Errorf("the older file now holds %d bytes", len(b))
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Errorf("left behind: %v", left)
+	}
+	if c, err := fromGuest(g, "/big", dst); err != nil || c.files != 1 || c.bytes != chunk*2 {
+		t.Errorf("fromGuest again = %+v, %v", c, err)
 	}
 }
 

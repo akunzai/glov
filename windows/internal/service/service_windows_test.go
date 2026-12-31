@@ -224,3 +224,50 @@ func TestKeepAwakeFollowsTheShellElseTheInstalledCommandLine(t *testing.T) {
 		t.Errorf("cacheFlag(%s) = %q", off, cacheFlag(off))
 	}
 }
+
+func TestCopyBinariesSwapsAllOrNone(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	put := func(dir, name, data string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(want map[string]string) {
+		t.Helper()
+		entries, _ := os.ReadDir(dst)
+		for _, e := range entries {
+			b, _ := os.ReadFile(filepath.Join(dst, e.Name()))
+			if w, ok := want[e.Name()]; !ok || w != string(b) {
+				t.Errorf("%s holds %q, want %q", e.Name(), b, w)
+			}
+		}
+		if len(entries) != len(want) {
+			t.Errorf("%d files, want %d", len(entries), len(want))
+		}
+	}
+	put(src, "a.exe", "new a")
+	put(dst, "a.exe", "old a")
+	put(dst, "b.exe", "old b")
+	if err := copyBinaries(src, dst, []string{"a.exe", "b.exe"}); err == nil {
+		t.Error("copied without b.exe")
+	}
+	holds(map[string]string{"a.exe": "old a", "b.exe": "old b"})
+
+	// b.exe is open without delete sharing, so it cannot be swapped.
+	put(src, "b.exe", "new b")
+	held, err := os.Open(filepath.Join(dst, "b.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = copyBinaries(src, dst, []string{"a.exe", "b.exe"})
+	held.Close()
+	if err == nil {
+		t.Error("swapped a file held open")
+	}
+	holds(map[string]string{"a.exe": "old a", "b.exe": "old b"})
+
+	if err := copyBinaries(src, dst, []string{"a.exe", "b.exe"}); err != nil {
+		t.Fatal(err)
+	}
+	holds(map[string]string{"a.exe": "new a", "b.exe": "new b"})
+}

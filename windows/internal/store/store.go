@@ -204,11 +204,18 @@ func (s Store) records(strict bool) ([]Record, error) {
 	return records, nil
 }
 
-// Resolve maps a name or unique prefix to one of owner's VMs.
+// Resolve maps a name or unique prefix to one of owner's VMs. A VM whose
+// record cannot be read fails by its full name, which must not pass for a
+// prefix of another's.
 func (s Store) Resolve(owner, ref string) (string, error) {
 	names, err := s.Names(owner)
 	if err != nil {
 		return "", err
+	}
+	if vmname.Valid(ref) == nil && !slices.Contains(names, ref) {
+		if _, err := s.read(ref); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("VM %s: %w", ref, err)
+		}
 	}
 	return vmname.Resolve(ref, names)
 }

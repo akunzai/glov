@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,7 +22,13 @@ type HostWatcher struct {
 	h, stop windows.Handle
 	// ov is on the heap, which does not move: the system writes to it
 	// while the call is pending.
-	ov      windows.Overlapped
+	ov windows.Overlapped
+	// buf is what the system writes changes into. It must be aligned to 4
+	// bytes, which a []byte need not be: given an odd address,
+	// ReadDirectoryChangesW says it succeeded and watches nothing, and the
+	// wait for the call to end never returns.
+	// https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-readdirectorychangesw
+	buf     [16 << 10]uint32
 	once    sync.Once
 	stopped chan struct{}
 }
@@ -61,8 +68,17 @@ func (w *HostWatcher) run(changed func([]string), overflow func()) {
 		return
 	}
 	defer windows.CloseHandle(done)
-	// Kept alive across the asynchronous call: the system writes into it.
-	buf := make([]byte, 64<<10)
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&w.buf)), unsafe.Sizeof(w.buf))
+	// A watch that failed is tried again, later each time: without one, the
+	// host's changes would wait for the next full comparison for good.
+	const longest = 5 * time.Minute
+	wait, lost := time.Second, false
+	again := func() bool {
+		lost = true
+		ev, _ := windows.WaitForSingleObject(w.stop, uint32(wait.Milliseconds()))
+		wait = min(2*wait, longest)
+		return ev == uint32(windows.WAIT_TIMEOUT)
+	}
 	for {
 		ov := &w.ov
 		*ov = windows.Overlapped{HEvent: done}
@@ -70,8 +86,14 @@ func (w *HostWatcher) run(changed func([]string), overflow func()) {
 		var n uint32
 		err := windows.ReadDirectoryChanges(w.h, &buf[0], uint32(len(buf)), true, notifyFilter, nil, ov, 0)
 		if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
-			overflow()
-			return
+			if !again() {
+				return
+			}
+			continue
+		}
+		if lost {
+			overflow() // what changed while nothing watched
+			lost = false
 		}
 		ev, _ := windows.WaitForMultipleObjects([]windows.Handle{done, w.stop}, false, windows.INFINITE)
 		if ev != windows.WAIT_OBJECT_0 {
@@ -84,9 +106,12 @@ func (w *HostWatcher) run(changed func([]string), overflow func()) {
 				overflow()
 				continue
 			}
-			overflow()
-			return
+			if !again() {
+				return
+			}
+			continue
 		}
+		wait = time.Second
 		if n == 0 {
 			overflow()
 			continue
