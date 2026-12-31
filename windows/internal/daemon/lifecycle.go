@@ -178,6 +178,9 @@ func (d *Daemon) locked(caller, ref string) (r store.Record, unlock func(), err 
 // made before every one on Windows was isolated: its guest expects a network
 // adapter glovd no longer sets up. Such a VM is not migrated.
 func startable(r store.Record) error {
+	if r.OS != api.Windows && !r.Provisioned || r.ID == "" {
+		return fmt.Errorf("VM %s was never provisioned: delete it and create it again", r.Name)
+	}
 	if r.OS == api.Windows {
 		return installed(r)
 	}
@@ -193,9 +196,6 @@ func (d *Daemon) start(caller, ref string) (api.VMInfo, error) {
 		return api.VMInfo{}, err
 	}
 	defer unlock()
-	if r.OS != api.Windows && !r.Provisioned || r.ID == "" {
-		return api.VMInfo{}, fmt.Errorf("VM %s was never provisioned: delete it and create it again", r.Name)
-	}
 	if err := startable(r); err != nil {
 		return api.VMInfo{}, err
 	}

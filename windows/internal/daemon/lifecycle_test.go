@@ -286,10 +286,10 @@ func TestStartRefusesUnprovisionedAndOthersVMs(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if err := call(api.MethodVMStart, api.VMParams{VM: "raw"}, nil); err == nil || !strings.Contains(err.Error(), "never provisioned") {
-		t.Errorf("start raw err = %v", err)
-	}
 	for _, method := range []string{api.MethodVMStart, api.MethodVMReboot} {
+		if err := call(method, api.RebootParams{VM: "raw"}, nil); err == nil || !strings.Contains(err.Error(), "never provisioned") {
+			t.Errorf("%s of raw err = %v", method, err)
+		}
 		if err := call(method, api.RebootParams{VM: "wired"}, nil); err == nil || !strings.Contains(err.Error(), "delete it and create it again") {
 			t.Errorf("%s of a VM with a network adapter err = %v", method, err)
 		}
