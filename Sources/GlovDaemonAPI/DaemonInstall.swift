@@ -23,6 +23,20 @@ public struct DaemonInstall: Sendable {
         case failed = 1
         /// glovd was replaced and runs, but a VM that was running is not back as it was.
         case vmsNotBack = 3
+
+        /// The verdict of a `glov host install` into `home` that `run` starts and that returns its exit code. Releases before
+        /// `vmsNotBack` exit 1 for it too; there a replaced glovd tells the two apart.
+        public static func ofInstall(in home: GlovHome, _ run: () async throws -> Int32) async rethrows -> Verdict {
+            func installed() -> [Int] {
+                var st = stat()
+                guard stat(LaunchAgent.installedExecutable(home: home), &st) == 0 else { return [] }
+                return [Int(st.st_ino), st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec]
+            }
+            let before = installed()
+            let code = try await run()
+            if code == failed.rawValue, installed() != before { return .vmsNotBack }
+            return Verdict(rawValue: code) ?? .failed
+        }
     }
 
     public enum Result: Equatable, Sendable {

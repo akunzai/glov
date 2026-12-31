@@ -106,14 +106,13 @@ func terminalAsk() -> ((String) -> String?)? {
 }
 
 /// Throws unless the reload may go ahead: declined at the prompt, or refused without a terminal.
-private func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool) throws {
-    let ask = terminalAsk()
+func confirm(_ impact: DaemonReload.Impact, verb: String, yes: Bool, ask: ((String) -> String?)? = terminalAsk()) throws {
     let decision = DaemonReload.decide(impact, verb: verb, yes: yes, isTerminal: ask != nil, ask: ask ?? { _ in nil })
     switch decision {
     case .proceed: return
     case .declined:
         standardError("nothing changed")
-        throw ExitCode.failure
+        try DaemonInstall.Verdict.failed.exit()
     case .refused(let message): throw ProvisionError(message)
     }
 }

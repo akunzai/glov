@@ -159,6 +159,8 @@ public enum SelfUpgrade {
         public var htmlURL: String
         public var status: String?
         public var installDir: String?
+        /// Set when the upgrade went through but a VM is not back (exit code 3): what `glov host install` printed.
+        public var warning: String?
 
         enum CodingKeys: String, CodingKey {
             case currentVersion = "current_version"
@@ -172,6 +174,7 @@ public enum SelfUpgrade {
             case htmlURL = "html_url"
             case status
             case installDir = "install_dir"
+            case warning
         }
 
         public init(
@@ -324,13 +327,53 @@ public enum SelfUpgrade {
         }
     }
 
-    /// Extracts `archiveData` beside `installDir`, checks its required release files, and atomically swaps it into
-    /// `installDir`. Returns the path to the previous bundle backup so the caller can roll back or remove it after
-    /// `glov host install` completes.
-    public static func stageAndSwapBundle(
-        archiveData: Data, archiveName: String, sha256Text: String, installDir: String
-    ) throws -> String {
-        try verifySHA256(archiveData: archiveData, archiveName: archiveName, sha256Text: sha256Text)
+    /// A downloaded release archive and the text of its .sha256 file.
+    public struct Archive: Sendable {
+        public var data: Data
+        public var name: String
+        public var sha256Text: String
+        public init(data: Data, name: String, sha256Text: String) {
+            self.data = data; self.name = name; self.sha256Text = sha256Text
+        }
+    }
+
+    /// How the new release's `glov host install` ended, and what it printed if that was not shown.
+    public struct GlovdInstall: Equatable, Sendable {
+        public var verdict: DaemonInstall.Verdict
+        public var output: String
+        public init(verdict: DaemonInstall.Verdict, output: String) { self.verdict = verdict; self.output = output }
+    }
+
+    /// Installs glovd from the unpacked release in `bundle`.
+    public typealias GlovdInstaller = (_ bundle: String) async throws -> GlovdInstall
+
+    /// Unpacks and checks `archive` beside `installDir`, installs its glovd, and only then puts it in place of
+    /// `installDir`: a glovd that was not installed leaves the old bundle, which belongs to the glovd still running.
+    /// `retry` is the command that finishes an upgrade whose bundle could not be replaced.
+    public static func replaceBundle(
+        in installDir: String, with archive: Archive, retry: String, installGlovd: GlovdInstaller?
+    ) async throws -> GlovdInstall? {
+        let workspace = try await Blocking.run { try stage(archive, beside: installDir) }
+        defer { try? FileManager.default.removeItem(atPath: workspace) }
+        let bundle = workspace + "/stage"
+        let install: GlovdInstall?
+        do { install = try await installGlovd?(bundle) } catch {
+            throw SelfUpgradeError("glov was not upgraded: cannot run the new release's 'glov host install': \(error)")
+        }
+        let output = install.map { $0.output.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        let detail = output.isEmpty ? "" : ": \(output)"
+        if install?.verdict == .failed { throw SelfUpgradeError("glov was not upgraded: the new release's 'glov host install' failed\(detail)") }
+        do { try await Blocking.run { try swap(bundle, into: installDir) } } catch {
+            guard install != nil else { throw error }
+            throw SelfUpgradeError("glovd is upgraded, but glov is not: \(error). Solve that, then run '\(retry)' to finish\(detail)")
+        }
+        return install
+    }
+
+    /// Returns a new directory beside `installDir`, so that putting it in place is a rename, with the checked release in
+    /// `stage`.
+    private static func stage(_ archive: Archive, beside installDir: String) throws -> String {
+        try verifySHA256(archiveData: archive.data, archiveName: archive.name, sha256Text: archive.sha256Text)
 
         let fm = FileManager.default
         let parent = (installDir as NSString).deletingLastPathComponent
@@ -342,11 +385,18 @@ public enum SelfUpgrade {
             throw SelfUpgradeError("cannot create staging directory under \(parent)")
         }
         let workspace = String(cString: rawWorkspace)
-        defer { try? fm.removeItem(atPath: workspace) }
+        do { try unpack(archive, in: workspace) } catch {
+            try? fm.removeItem(atPath: workspace)
+            throw error
+        }
+        return workspace
+    }
 
-        let archivePath = workspace + "/" + archiveName
+    private static func unpack(_ archive: Archive, in workspace: String) throws {
+        let fm = FileManager.default
+        let archivePath = workspace + "/" + archive.name
         let stageDir = workspace + "/stage"
-        try archiveData.write(to: URL(fileURLWithPath: archivePath), options: .atomic)
+        try archive.data.write(to: URL(fileURLWithPath: archivePath), options: .atomic)
         try fm.createDirectory(atPath: stageDir, withIntermediateDirectories: true)
 
         let tar = Process()
@@ -377,16 +427,21 @@ public enum SelfUpgrade {
                 throw SelfUpgradeError("release archive is missing \(manifest)")
             }
         }
+    }
 
+    private static func swap(_ bundle: String, into installDir: String) throws {
+        let fm = FileManager.default
         let backupDir = installDir + ".backup-" + String(UUID().uuidString.prefix(8))
-        try fm.moveItem(atPath: installDir, toPath: backupDir)
-        do {
-            try fm.moveItem(atPath: stageDir, toPath: installDir)
-        } catch {
-            try? fm.moveItem(atPath: backupDir, toPath: installDir)
-            throw SelfUpgradeError("cannot replace \(installDir): \(error)")
+        do { try fm.moveItem(atPath: installDir, toPath: backupDir) } catch {
+            throw SelfUpgradeError("cannot replace \(installDir): \(error.localizedDescription)")
         }
-        return backupDir
+        do {
+            try fm.moveItem(atPath: bundle, toPath: installDir)
+        } catch {
+            let kept = (try? fm.moveItem(atPath: backupDir, toPath: installDir)) == nil ? " (the previous one is in \(backupDir))" : ""
+            throw SelfUpgradeError("cannot replace \(installDir): \(error.localizedDescription)\(kept)")
+        }
+        try? fm.removeItem(atPath: backupDir)
     }
 }
 

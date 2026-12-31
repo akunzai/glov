@@ -3,6 +3,7 @@ import GlovCore
 import Testing
 
 @testable import GlovDaemonAPI
+@testable import glov
 
 /// A Mac without launchd: glovd's files and plist are real files under a temporary home, and `launchctl` starts
 /// whichever glovd is installed there, which answers unless its build is in `broken`.
@@ -201,5 +202,14 @@ final class FakeMac: @unchecked Sendable {
         #expect(mac.running == "old" && mac.installed == "old" && mac.plist == "plist of old" && mac.state("lin") == "running")
         #expect(try modified() == before)
         #expect(try FileManager.default.contentsOfDirectory(atPath: mac.home.path + "/bin") == ["glovd"])
+    }
+}
+
+@Suite struct ConfirmTests {
+    @Test func decliningEndsTheCommandWithExitCode1() throws {
+        let declined = #expect(throws: (any Error).self) { try confirm(.init(linuxVMs: ["lin"]), verb: "upgrading", yes: false) { _ in "n" } }
+        #expect((declined as? any RawRepresentable)?.rawValue as? Int32 == 1)
+        #expect(throws: ProvisionError.self) { try confirm(.init(linuxVMs: ["lin"]), verb: "upgrading", yes: false, ask: nil) }
+        try confirm(.init(linuxVMs: ["lin"]), verb: "upgrading", yes: true, ask: nil)
     }
 }
