@@ -150,17 +150,35 @@ func fromGuest(g guestFS, src, dst string) (copied, error) {
 	return c, getTree(g, src, dst, &c)
 }
 
+// listDir lists a guest folder in parts, as an answer holds 1 MiB. An older
+// Guest Service answers with all of it at once.
+func listDir(g guestFS, dir string) ([]fileEntry, error) {
+	var all []fileEntry
+	for offset := 0; ; {
+		var list struct {
+			Entries []fileEntry `json:"entries"`
+			Next    int         `json:"next"`
+		}
+		if err := g.call("file.list", map[string]any{"path": dir, "offset": offset, "limit": 500}, &list); err != nil {
+			return nil, err
+		}
+		all = append(all, list.Entries...)
+		if list.Next <= offset {
+			return all, nil
+		}
+		offset = list.Next
+	}
+}
+
 func getTree(g guestFS, src, dst string, c *copied) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	var list struct {
-		Entries []fileEntry `json:"entries"`
-	}
-	if err := g.call("file.list", map[string]string{"path": src}, &list); err != nil {
+	entries, err := listDir(g, src)
+	if err != nil {
 		return fmt.Errorf("%s: %w", src, err)
 	}
-	for _, e := range list.Entries {
+	for _, e := range entries {
 		if e.Other || e.Name == "" || e.Name == "." || e.Name == ".." || filepath.Base(e.Name) != e.Name {
 			c.skipped = append(c.skipped, path.Join(src, e.Name))
 			continue

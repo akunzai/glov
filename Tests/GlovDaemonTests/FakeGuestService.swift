@@ -245,7 +245,9 @@ final class FakeGuestService: @unchecked Sendable {
             }
             // A hostile guest can name entries anything.
             entries += hostileEntries
-            respond(fd, id, result: ["entries": .array(entries)])
+            let offset = int(p["offset"]), limit = int(p["limit"])
+            guard limit > 0, entries.count > offset + limit else { return respond(fd, id, result: ["entries": .array(Array(entries.dropFirst(offset)))]) }
+            respond(fd, id, result: ["entries": .array(Array(entries[offset..<offset + limit])), "next": .int(offset + limit)])
         case "file.read":
             if int(p["offset"]) == droppedFileReadOffset, droppedFileReads > 0 { droppedFileReads -= 1; break }
             if int(p["offset"]) == failedFileReadOffset {

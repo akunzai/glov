@@ -66,7 +66,7 @@ change.
 | `exec.stdin` | `{pid, data, eof?: bool}` | `{}` |
 | `exec.kill` | `{pid}` | `{}` (the `exec.exit` notification still follows) |
 | `file.stat` | `{path}` | `{exists, isDir, size, mtime}`; a missing path is `{exists: false, isDir: false, size: 0, mtime: null}`, not an error |
-| `file.list` | `{path}` | `{entries: [{name, isDir, size, mtime, other?}]}`; `other: true` is what `file.read` cannot give: a link to a folder or to nothing, a special file, a name that is not UTF-8 |
+| `file.list` | `{path, offset?, limit?}` | `{entries: [{name, isDir, size, mtime, other?}], next?}`; `next` is the offset to go on from when `limit` left entries out; `other: true` is what `file.read` cannot give: a link to a folder or to nothing, a special file, a name that is not UTF-8 |
 | `file.read` | `{path, offset, length}` (length ≤ 524288) | `{data, eof}` |
 | `file.write` | `{path, offset, data, truncate?: bool, mkdirs?: bool}` | `{size}` (file size after the write) |
 | `file.remove` | `{path, recursive?: bool}` | `{}` |
@@ -128,7 +128,7 @@ change.
   still while the host is in Modern Standby, and Hyper-V sends a sync sample only when the host's own time changes, so
   without this a VM with no NTP source (an isolated one) stays behind after the host wakes. Without the device (QEMU,
   Virtualization.framework) it does nothing.
-- A response that would exceed 1 MiB (for example a huge `file.list`) is returned as error 1.
+- A response that would exceed 1 MiB (for example a huge `file.list` without a `limit`) is returned as error 1.
 
 ### Secrets in tmpfs
 

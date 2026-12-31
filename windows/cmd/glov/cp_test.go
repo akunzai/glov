@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,6 +45,7 @@ func (g *memGuest) call(method string, params, result any) error {
 		Path     string `json:"path"`
 		Offset   int    `json:"offset"`
 		Length   int    `json:"length"`
+		Limit    int    `json:"limit"`
 		Data     []byte `json:"data"`
 		Truncate bool   `json:"truncate"`
 		Mkdirs   bool   `json:"mkdirs"`
@@ -66,7 +68,12 @@ func (g *memGuest) call(method string, params, result any) error {
 				entries = append(entries, map[string]any{"name": path.Base(name), "isDir": true})
 			}
 		}
-		res = map[string]any{"entries": entries}
+		slices.SortFunc(entries, func(a, b map[string]any) int { return strings.Compare(a["name"].(string), b["name"].(string)) })
+		next := 0
+		if entries = entries[min(p.Offset, len(entries)):]; p.Limit > 0 && len(entries) > p.Limit {
+			entries, next = entries[:p.Limit], p.Offset+p.Limit
+		}
+		res = map[string]any{"entries": entries, "next": next}
 	case "file.read":
 		f := g.files[p.Path]
 		end := min(len(f), p.Offset+p.Length)
@@ -226,5 +233,16 @@ func TestAFolderCopyLeavesOutWhatIsNoFile(t *testing.T) {
 	c, err := fromGuest(g, "/d", dst)
 	if err != nil || c.files != 1 || !slices.Equal(c.skipped, []string{"/d/x.fifo"}) {
 		t.Errorf("fromGuest = %+v, %v", c, err)
+	}
+}
+
+func TestCopyAFolderListedInParts(t *testing.T) {
+	g := &memGuest{files: map[string][]byte{}, dirs: map[string]bool{"/": true, "/many": true}}
+	for i := range 1201 {
+		g.files[fmt.Sprintf("/many/%d", i)] = []byte("x")
+	}
+	c, err := fromGuest(g, "/many", t.TempDir())
+	if err != nil || c.files != 1201 {
+		t.Fatalf("%d files, %v", c.files, err)
 	}
 }

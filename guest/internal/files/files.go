@@ -50,21 +50,39 @@ type Entry struct {
 	Other bool `json:"other,omitzero"`
 }
 
+type ListParams struct {
+	Path string `json:"path"`
+	// Limit is the most entries to answer with, from the Offset-th on; 0 for
+	// all of them, which an older host asks for.
+	Offset int `json:"offset"`
+	Limit  int `json:"limit"`
+}
+
 type ListResult struct {
 	Entries []Entry `json:"entries"`
+	// Next is the offset to go on from when the limit left entries out.
+	Next int `json:"next,omitzero"`
 }
 
 // List lists a directory. A name that is not UTF-8, which JSON cannot carry, has
 // U+FFFD in place of what is wrong: it is seen, though not found by that name.
-func List(p PathParams) (ListResult, error) {
+func List(p ListParams) (ListResult, error) {
 	if err := needPath(p.Path); err != nil {
 		return ListResult{}, err
+	}
+	if p.Offset < 0 || p.Limit < 0 {
+		return ListResult{}, proto.Errorf(proto.CodeInvalidParams, "offset and limit must be >= 0")
 	}
 	des, err := os.ReadDir(p.Path)
 	if err != nil {
 		return ListResult{}, proto.FromOS(err)
 	}
 	res := ListResult{Entries: []Entry{}}
+	des = des[min(p.Offset, len(des)):]
+	if p.Limit > 0 && len(des) > p.Limit {
+		des = des[:p.Limit]
+		res.Next = p.Offset + p.Limit
+	}
 	for _, de := range des {
 		fi, err := de.Info()
 		if err != nil { // removed while listing
@@ -98,9 +116,8 @@ func Read(p ReadParams) (ReadResult, error) {
 	if p.Offset < 0 || p.Length < 0 || p.Length > MaxRead {
 		return ReadResult{}, proto.Errorf(proto.CodeInvalidParams, "offset must be >= 0 and length within 0..%d", MaxRead)
 	}
-	// Opening a named pipe waits for a writer, perhaps for ever.
-	if fi, err := os.Stat(p.Path); err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
-		return ReadResult{}, proto.Errorf(proto.CodeInvalidParams, "%s is a named pipe or a socket", p.Path)
+	if err := notPipe(p.Path); err != nil {
+		return ReadResult{}, err
 	}
 	f, err := os.Open(p.Path)
 	if err != nil {
@@ -143,6 +160,9 @@ func Write(p WriteParams) (WriteResult, error) {
 			return WriteResult{}, proto.FromOS(err)
 		}
 	}
+	if err := notPipe(p.Path); err != nil {
+		return WriteResult{}, err
+	}
 	flags := os.O_WRONLY | os.O_CREATE
 	if p.Truncate {
 		flags |= os.O_TRUNC
@@ -182,6 +202,15 @@ func Remove(p RemoveParams) (struct{}, error) {
 		return struct{}{}, proto.FromOS(err)
 	}
 	return struct{}{}, nil
+}
+
+// notPipe refuses a named pipe, whose opening waits for the other end, perhaps
+// for ever, and a socket.
+func notPipe(path string) error {
+	if fi, err := os.Stat(path); err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 {
+		return proto.Errorf(proto.CodeInvalidParams, "%s is a named pipe or a socket", path)
+	}
+	return nil
 }
 
 func needPath(path string) error {
