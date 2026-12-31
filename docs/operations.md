@@ -14,14 +14,16 @@ glov vm list
 needed). The LaunchAgent runs that copy, so rebuilding or unpacking a new release does not touch the running daemon:
 run `glov host install` again to switch to it.
 
-A new `glovd` that does not start, or does not answer within 30 s, gives way to the previous one; the reason is in the
-message and in `glovd.log`. `glov host install` exits with
+A new `glovd` that does not run within 30 s gives way to the previous one; the reason is in the message and in
+`glovd.log`. One that runs but does not answer yet, as while it attaches to running Windows VMs, is waited for up to 10
+minutes and then left in place. An install you interrupt is made good by the next one;
+only one runs at a time. `glov host install` exits with
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | 0 | `glovd` runs, and every VM is back (with `--no-restart`, Linux VMs stay stopped) | Nothing |
-| 3 | `glovd` was replaced and runs, but a VM that was running did not come back as it was: it did not start, was powered off instead of shut down, or its Guest Service update failed | The output names it: `glov vm status <vm>`, then `glov vm start <vm>` or `glov vm guest update <vm>` |
-| 1 | `glovd` was not installed, or you declined | Solve what the message says and run it again |
+| 3 | `glovd` was replaced and runs, but a VM that was running does not run again, or its Guest Service update failed | The output names it: `glov vm status <vm>`, then `glov vm start <vm>` or `glov vm guest update <vm>` |
+| 1 | `glovd` was not installed or does not answer, or you declined | Solve what the message says, start the VMs it names, and run it again |
 
 VMs live under `~/Library/Application Support/glov/<name>/`. Set `GLOV_HOME` to use another root, and keep it
 short: unix socket paths are limited to 104 bytes.

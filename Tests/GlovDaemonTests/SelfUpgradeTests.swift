@@ -231,7 +231,7 @@ private struct UpgradeFixture {
 
     func upgrade(_ archive: SelfUpgrade.Archive? = nil, install: SelfUpgrade.GlovdInstaller?) async throws -> SelfUpgrade.GlovdInstall? {
         try await SelfUpgrade.replaceBundle(
-            in: installDir, with: archive ?? self.archive, retry: "glov host upgrade --version v0.4.0", installGlovd: install)
+            in: installDir, with: archive ?? self.archive, retry: "glov host upgrade --version v0.4.0 --no-install", installGlovd: install)
     }
 }
 
@@ -278,6 +278,26 @@ private struct UpgradeFixture {
         }
     }
 
+    @Test func whatAKilledUpgradeLeftIsRemovedAndARunningOneIsNot() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let fm = FileManager.default
+        for name in ["killed", "older1", "recent"] {
+            try fm.createDirectory(atPath: f.root + "/opt/.glov-upgrade-\(name)/stage", withIntermediateDirectories: true)
+        }
+        try Data().write(to: URL(fileURLWithPath: f.root + "/opt/.glov-upgrade-killed/lock"))
+        // Releases before the lock leave no way to tell but the age.
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * 86400)], ofItemAtPath: f.root + "/opt/.glov-upgrade-older1")
+        _ = try await f.upgrade { _ in
+            let mine = f.beside.filter { $0 != "glov" && $0 != ".glov-upgrade-recent" }
+            #expect(mine.count == 1)
+            _ = try await f.upgrade(install: nil)
+            #expect(f.beside.contains(mine[0]), "another upgrade took it away")
+            return .init(verdict: .ready, output: "")
+        }
+        #expect(f.beside.sorted() == [".glov-upgrade-recent", "glov"])
+    }
+
     @Test func aGlovdThatWasNotInstalledKeepsTheOldBundle() async throws {
         let f = try await UpgradeFixture()
         defer { f.cleanup() }
@@ -295,29 +315,39 @@ private struct UpgradeFixture {
                 return .init(verdict: .ready, output: "")
             }
         }
-        #expect(message.contains("glovd is upgraded") && message.contains("glov host upgrade --version v0.4.0"), "\(message)")
+        #expect(message.contains("glovd is upgraded") && message.contains("glov host upgrade --version v0.4.0 --no-install"), "\(message)")
         #expect(f.linked == "old")
 
         chmod(f.root + "/opt", 0o755)
         // The old glov is still the one that runs, so it does not take itself for up to date.
         let release = SelfUpgrade.ReleaseInfo(tagName: "v0.4.0", htmlURL: "", assets: [])
         #expect(SelfUpgrade.buildCheckResult(currentVersion: "0.3.0+v0.3.0", release: release, pinned: true).updateAvailable)
-        _ = try await f.upgrade { _ in .init(verdict: .ready, output: "") }
-        #expect(f.linked == "new")
+        _ = try await f.upgrade(install: nil)
+        // With the directory the first run could not remove.
+        #expect(f.linked == "new" && f.beside == ["glov"], "\(f.beside)")
+    }
+
+    @Test func aNewGlovdThatDoesNotAnswerIsNotCalledAMissedUpgrade() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        let message = await failure { _ = try await f.upgrade { _ in .init(verdict: .failed, output: "silent", replaced: true) } }
+        #expect(message.contains("glovd was replaced") && message.contains("--no-install") && !message.contains("not upgraded"), "\(message)")
+        #expect(f.linked == "old" && f.beside == ["glov"])
     }
 
     /// A release before exit code 3 exits 1 both when it installed nothing and when a VM did not come back.
-    @Test(arguments: [(0, false, 0), (3, true, 3), (1, false, 1), (1, true, 3), (15, true, 1)] as [(Int32, Bool, Int32)])
-    func theVerdictOfAnInstallThatRanAsAProcess(_ code: Int32, _ replaced: Bool, _ verdict: Int32) async throws {
+    @Test(arguments: [(0, false, true, 0), (3, true, true, 3), (1, false, true, 1), (1, true, true, 3), (1, true, false, 1), (15, true, true, 1)]
+        as [(Int32, Bool, Bool, Int32)])
+    func theVerdictOfAnInstallThatRanAsAProcess(_ code: Int32, _ replaced: Bool, _ answers: Bool, _ verdict: Int32) async throws {
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
         let glovd = URL(fileURLWithPath: LaunchAgent.installedExecutable(home: home))
         try FileManager.default.createDirectory(at: glovd.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("old".utf8).write(to: glovd)
-        let got = try await DaemonInstall.Verdict.ofInstall(in: home) {
+        let got = try await DaemonInstall.Verdict.ofInstall(in: home, answers: { answers }) {
             if replaced { try Data("new".utf8).write(to: glovd, options: .atomic) }
             return code
         }
-        #expect(got.rawValue == verdict)
+        #expect(got.verdict.rawValue == verdict && got.replaced == replaced)
     }
 }

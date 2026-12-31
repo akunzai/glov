@@ -12,7 +12,7 @@ struct UpgradeCommand: AsyncParsableCommand {
             digest before unpacking, runs the new release's 'glov host install' to reload glovd and update idle Guest \
             Services, and then replaces the bundle. When glovd is not installed, the old bundle stays.
 
-            Exits 0 when all went well, 3 when glov was upgraded but a VM that was running is not back as it was (see \
+            Exits 0 when all went well, 3 when glov was upgraded but a VM that was running is not back (see \
             'glov host install --help'), and 1 when the upgrade failed or you declined.
 
             Source builds (under .build/ or untagged development builds) and Homebrew installs are never overwritten; \
@@ -133,8 +133,11 @@ struct UpgradeCommand: AsyncParsableCommand {
 
         if !noInstall {
             // Before the download; the new release's install then runs with --yes.
-            if let impact = try? await DaemonReload.cli(GlovHome.resolve()).impact() {
-                try confirm(impact, verb: "upgrading", yes: yes, ask: json ? nil : terminalAsk())
+            let home = GlovHome.resolve()
+            switch await DaemonReload.cli(home).running() {
+            case .none: break
+            case .answers(let impact): try confirm(impact, verb: "upgrading", yes: yes, ask: json ? nil : terminalAsk())
+            case .silent: throw SelfUpgradeError(DaemonReload.silentRefusal(log: home.logPath))
             }
         }
 
@@ -145,7 +148,7 @@ struct UpgradeCommand: AsyncParsableCommand {
         let sha256Text = String(decoding: checksumData, as: UTF8.self)
         let archiveData = try await fetcher.download(url: assetURL, timeout: 180)
 
-        let retry = "glov host upgrade --version \(result.latestTag)" + (force ? " --force" : "")
+        let retry = "glov host upgrade --version \(result.latestTag) --no-install" + (force ? " --force" : "")
         let install = try await SelfUpgrade.replaceBundle(
             in: targetDir, with: .init(data: archiveData, name: archiveName, sha256Text: sha256Text), retry: retry,
             installGlovd: noInstall ? nil : { try await installGlovd(from: $0) })
@@ -156,9 +159,9 @@ struct UpgradeCommand: AsyncParsableCommand {
             if vmsNotBack { result.warning = install?.output.trimmingCharacters(in: .whitespacesAndNewlines) }
             try printJSON(result)
         } else {
-            print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back as it was: see above." : ""))
+            print("Upgraded glov to \(result.latestTag) in \(targetDir)." + (vmsNotBack ? " Not every VM is back: see above." : ""))
             if noInstall {
-                print("Skipped 'glov host install'; run it manually to reload glovd.")
+                print("Skipped 'glov host install'; run it if glovd is not of this release yet.")
             }
         }
         try install?.verdict.exit()
@@ -170,12 +173,12 @@ struct UpgradeCommand: AsyncParsableCommand {
         if noRestart { args.append("--no-restart") }
         if noGuestUpdate { args.append("--no-guest-update") }
         var output = ""
-        let verdict = try await DaemonInstall.Verdict.ofInstall(in: .resolve()) {
+        let (verdict, replaced) = try await DaemonInstall.Verdict.ofInstall(in: .resolve(), answers: { await DaemonReload.cli(.resolve()).answers() }) {
             let (status, printed) = try await runInstaller(executable: bundle + "/glov", arguments: args, quiet: json)
             output = printed
             return status
         }
-        return .init(verdict: verdict, output: output)
+        return .init(verdict: verdict, output: output, replaced: replaced)
     }
 
     private func printCheckSummary(_ result: SelfUpgrade.CheckResult, layout: SelfUpgrade.InstallLayout, pinned: Bool) {
