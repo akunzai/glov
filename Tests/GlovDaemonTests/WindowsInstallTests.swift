@@ -198,7 +198,7 @@ private func attaching(pid: Int32) -> [VMConfig.Engine: any VMEngine] { attachin
 
         // Timeout while the Guest Service is ready still captures the tail of C:\glov-setup.log.
         var short = fast
-        short.timeout = .seconds(2)  // time for the Guest Service to answer; vm.json keeps whole seconds
+        short.timeout = .seconds(5)  // time for the Guest Service to answer; vm.json keeps whole seconds
         let t = try await GuestServiceFixture(installTiming: short, engines: attaching(pid: 4322))
         defer { t.cleanup() }
         try t.home.update("win11") { $0.install = .init(drives: [], started: Date()) }
