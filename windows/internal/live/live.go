@@ -211,6 +211,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	}
 	res.Locks = locks
 	var acts []action
+	pruned := map[string]bool{}
 	for _, p := range slices.Sorted(maps.Keys(cands)) {
 		if gd, ok := e.gitDir(p); ok {
 			if strings.HasSuffix(p, ".lock") {
@@ -232,6 +233,16 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		if same(h, g) {
 			e.setBase(p, h)
 			continue
+		}
+		if g == nil && h != nil {
+			keep, err := e.keepWorktree(p, host, guest, pruned)
+			if err != nil {
+				return Result{}, err
+			}
+			if keep {
+				acts = append(acts, action{path: p, from: e.Host, to: e.Guest, want: h, wantBase: h})
+				continue
+			}
 		}
 		hostChanged, guestChanged := !same(h, b), !same(g, b)
 		toGuest := !guestChanged
@@ -274,6 +285,56 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// worktreeFiles are what git needs of a worktree and deletes only with it.
+var worktreeFiles = []string{"gitdir", "commondir", "HEAD", "index", "logs/HEAD"}
+
+// keepWorktree reports whether p, which the guest does not have, is data of
+// one of the host's worktrees that the guest deleted. The guest's git does
+// not find the worktree at its Windows path, so a git worktree prune there
+// deletes the data of all of them, shared or not: the guest gets it back.
+// A worktree the guest made names its path in the guest, and may go. pruned
+// remembers the worktrees looked at in this round.
+func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]bool) (bool, error) {
+	gd, ok := e.gitDir(p)
+	if !ok {
+		return false, nil
+	}
+	top := within(gd, "worktrees")
+	if p == top {
+		return true, nil // git needs no empty one gone
+	}
+	rest, ok := strings.CutPrefix(p, top+"/")
+	if !ok {
+		return false, nil
+	}
+	name, file, _ := strings.Cut(rest, "/")
+	dir := top + "/" + name
+	gone, seen := pruned[dir]
+	if !seen {
+		if err := e.stat([]string{dir + "/gitdir"}, host, guest); err != nil {
+			return false, err
+		}
+		gone = guest.at(dir+"/gitdir") == nil
+		pruned[dir] = gone
+	}
+	if !gone && !slices.Contains(worktreeFiles, file) {
+		return false, nil
+	}
+	if st := host.at(dir + "/gitdir"); st == nil || st.Dir || st.Other {
+		return false, nil
+	}
+	r, err := e.Host.Open(dir + "/gitdir")
+	if err != nil {
+		return true, nil // unknown whose: a deletion can wait
+	}
+	defer r.Close()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(r, first); err != nil {
+		return true, nil
+	}
+	return first[0] != '/', nil
 }
 
 // busyGitDirs are the GitDirs with a *.lock file on either side, and

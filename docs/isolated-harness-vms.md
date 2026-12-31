@@ -214,6 +214,10 @@ it:
 - In a worktree the `.git` file stays out of the share; the repository it names is shared live too, as
   `project-git`, and the guest gets a `.git` naming that copy, with `gc.worktreePruneExpire=never` in its global git
   config. `core.autocrlf` and `core.untrackedCache` go to the guest's global config when Windows' git sets them true.
+- git in the guest does not find the host's worktrees at their Windows paths, so `git worktree list` calls them
+  `prunable`. When a `git worktree prune` there deletes their data, the host keeps it and the guest gets it back within a
+  round. To remove one of them, run `git worktree remove` on the host. Do not run `git worktree repair` in the guest: it
+  writes the guest's path into the host's data.
 - `glov vm fetch` and `glov vm land` are for git mode only; commits made in the guest are already in the repository.
 
 `--herdr` works in either mode as [on the Mac](#in-herdr), with the same risks, and these differences:

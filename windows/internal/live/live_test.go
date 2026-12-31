@@ -406,3 +406,96 @@ func TestABranchBothSidesMovedKeepsTheLosersAsAnother(t *testing.T) {
 		t.Errorf("a round after changed %+v", r)
 	}
 }
+
+// worktrees is a repository two worktrees of the host and one of the guest
+// belong to, in step.
+func worktrees(t *testing.T, gitDir string) (p *pair, in func(string) string) {
+	p = newPair(t)
+	p.e.GitDirs = []string{gitDir}
+	in = func(q string) string { return within(gitDir, q) }
+	p.host.dirs[in("worktrees")] = true
+	for name, gitdir := range map[string]string{"a": "C:/src/a/.git\n", "b": "../../../b/.git\n", "guests": "/home/glov/w/.git\n"} {
+		d := in("worktrees/" + name)
+		p.host.dirs[d], p.host.dirs[d+"/logs"] = true, true
+		p.host.files[d+"/gitdir"], p.host.files[d+"/commondir"] = gitdir, "../..\n"
+		p.host.files[d+"/HEAD"], p.host.files[d+"/index"] = "ref: refs/heads/"+name, "staged "+name
+		p.host.files[d+"/logs/HEAD"], p.host.files[d+"/MERGE_HEAD"] = "log", "1"
+	}
+	p.round(true)
+	p.inStep()
+	return p, in
+}
+
+// prune deletes a worktree's data in the guest, as git worktree prune does.
+func (p *pair) prune(dir string) {
+	below := func(q string) bool { return q == dir || strings.HasPrefix(q, dir+"/") }
+	maps.DeleteFunc(p.guest.files, func(q, _ string) bool { return below(q) })
+	maps.DeleteFunc(p.guest.dirs, func(q string, _ bool) bool { return below(q) })
+}
+
+// The guest's git does not find the paths of the host's worktrees, so its
+// prune deletes them all.
+func TestAGuestsPruneLeavesTheHostsWorktrees(t *testing.T) {
+	for _, gitDir := range []string{"", ".git"} {
+		for _, full := range []bool{true, false} {
+			p, in := worktrees(t, gitDir)
+			before := maps.Clone(p.host.files)
+			p.prune(in("worktrees"))
+			r := p.round(full, in("worktrees"))
+			p.inStep()
+			for f, c := range before {
+				got, ok := p.host.files[f]
+				if mine := !strings.Contains(f, "/guests/"); ok != mine || ok && got != c {
+					t.Errorf("git dir %q, full %v: %s = %q, %v", gitDir, full, f, got, ok)
+				}
+			}
+			if len(r.Conflicts)+len(r.Retry) != 0 {
+				t.Errorf("git dir %q, full %v: %+v", gitDir, full, r)
+			}
+			if r := p.round(true); r.ToGuest+r.ToHost != 0 {
+				t.Errorf("a round after changed %+v", r)
+			}
+		}
+	}
+}
+
+// A round may come while the prune deletes, or see only some of its paths.
+func TestARoundDuringAPruneKeepsWhatAWorktreeNeeds(t *testing.T) {
+	p, in := worktrees(t, "")
+	a := in("worktrees/a")
+	for _, f := range []string{"HEAD", "index", "commondir", "logs/HEAD"} {
+		delete(p.guest.files, a+"/"+f)
+		p.round(false, a+"/"+f)
+		if _, ok := p.host.files[a+"/"+f]; !ok {
+			t.Errorf("%s went", f)
+		}
+	}
+	p.prune(a)
+	p.round(false, a+"/MERGE_HEAD")
+	if p.host.files[a+"/MERGE_HEAD"] != "1" {
+		t.Error("MERGE_HEAD went with the worktree")
+	}
+	p.round(true)
+	p.inStep()
+}
+
+func TestWorkInAWorktreeStillReachesTheHost(t *testing.T) {
+	p, in := worktrees(t, "")
+	a := in("worktrees/a")
+	delete(p.guest.files, a+"/MERGE_HEAD") // a merge that ended
+	p.guest.files[a+"/HEAD"] = "ref: refs/heads/other"
+	p.round(false, a+"/MERGE_HEAD", a+"/HEAD")
+	if _, ok := p.host.files[a+"/MERGE_HEAD"]; ok || p.host.files[a+"/HEAD"] != "ref: refs/heads/other" {
+		t.Errorf("host %v", p.host.files)
+	}
+	// The host's own removal goes to the guest.
+	for f := range maps.Clone(p.host.files) {
+		if strings.HasPrefix(f, a+"/") {
+			delete(p.host.files, f)
+		}
+	}
+	delete(p.host.dirs, a+"/logs")
+	delete(p.host.dirs, a)
+	p.round(true)
+	p.inStep()
+}
