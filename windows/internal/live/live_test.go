@@ -3,6 +3,7 @@ package live
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type memSide struct {
 	dirs    map[string]bool
 	other   map[string]bool
 	held    map[string]bool
+	noRoot  bool
 	fail    map[string]error // what the next change of a path fails with
 	pending map[string]error
 	ops     []string
@@ -49,6 +51,9 @@ func (m *memSide) state(p string) (State, bool) {
 }
 
 func (m *memSide) List(scope string) (Snapshot, error) {
+	if m.noRoot {
+		return nil, ErrRootMissing
+	}
 	out := Snapshot{}
 	all := slices.Concat(slices.Collect(maps.Keys(m.files)), slices.Collect(maps.Keys(m.dirs)), slices.Collect(maps.Keys(m.other)), slices.Collect(maps.Keys(m.held)))
 	for _, p := range all {
@@ -543,11 +548,56 @@ func TestAHeldPathInStepIsNotDeletedOnTheOtherSide(t *testing.T) {
 	p.inStep()
 }
 
-func TestHeldAtLooksAboveAnyName(t *testing.T) {
+func TestCoveredLooksAboveAnyName(t *testing.T) {
 	s := Snapshot{"d": {Other: true, Held: true}}
 	for p, want := range map[string]bool{"d": true, "d/a/b": true, "da": false, "": false, "/": false, "/d": false, "//x": false, "../d": false, "./g": false} {
-		if got := heldAt(s, p); got != want {
+		if got := covered(s, p, isHeld); got != want {
 			t.Errorf("%q: %v", p, got)
 		}
+	}
+}
+
+// A folder replaced by a link is out of the sync: the other side keeps its own.
+func TestAFolderReplacedByALinkKeepsTheOtherSidesCopy(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		for _, side := range []string{"host", "guest"} {
+			p := newPair(t)
+			p.host.dirs["d"], p.host.files["d/a"] = true, "1"
+			p.round(true)
+			p.inStep()
+			linked, other := p.host, p.guest
+			if side == "guest" {
+				linked, other = p.guest, p.host
+			}
+			delete(linked.dirs, "d")
+			delete(linked.files, "d/a")
+			linked.other["d"] = true
+			r := p.round(full, "d", "d/a")
+			if other.files["d/a"] != "1" || !other.dirs["d"] || len(r.Retry) != 0 {
+				t.Errorf("full %v, a link on the %s: %+v, the other has %v", full, side, r, other.files)
+			}
+		}
+	}
+}
+
+func TestTheGuestSaysWhatItDoesNotKnow(t *testing.T) {
+	var page string
+	g := NewGuest(func(method string, params, result any) error { return json.Unmarshal([]byte(page), result) }, nil)
+	page = `{"total":4,"entries":[{"path":"d","dir":true,"error":"permission denied"},{"path":"f","error":"i/o error"},{"path":"l","other":true},{"path":"ok","dir":true}]}`
+	held := State{Other: true, Held: true}
+	want := Snapshot{"d": held, "f": held, "l": {Other: true}, "ok": {Dir: true}}
+	list, err := g.List("")
+	if err != nil || !maps.Equal(list, want) {
+		t.Errorf("list %+v, %v", list, err)
+	}
+	if st, err := g.Stat([]string{"x"}); err != nil || !maps.Equal(st, want) {
+		t.Errorf("stat %+v, %v", st, err)
+	}
+	page = `{"total":0,"entries":[],"missing":["x"],"rootMissing":true}`
+	if _, err := g.List(""); !errors.Is(err, ErrRootMissing) {
+		t.Errorf("list of a missing root: %v", err)
+	}
+	if _, err := g.Stat([]string{"x"}); !errors.Is(err, ErrRootMissing) {
+		t.Errorf("stat below a missing root: %v", err)
 	}
 }

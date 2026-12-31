@@ -2,10 +2,14 @@ package live
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -79,4 +83,41 @@ func TestTheFirstRoundIsDoneOnceWhatFailedInItWentThrough(t *testing.T) {
 	if !b.caughtUp(true, nil, b.retry(nil, map[string]error{"x.": ErrName, "k": ErrExcluded})) {
 		t.Fatal("paths refused for good keep a share out of step")
 	}
+}
+
+// An empty root made in place of one that is gone would have the host's files
+// deleted, so the base is cleared and saved before there is one.
+func TestAMissingGuestRootGetsTheHostsFilesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPair(t)
+		p.host.files["a"] = "1"
+		p.round(true)
+		p.inStep()
+		p.guest.files, p.guest.noRoot = map[string]string{}, true
+		ctx, cancel := context.WithCancel(t.Context())
+		var saved Snapshot
+		fail := 2
+		a := &Agent{Engine: p.e, Log: slog.New(slog.DiscardHandler), Settle: time.Millisecond, FullEvery: time.Hour, Retry: time.Second, Tries: 3}
+		a.Save = func() error { saved = maps.Clone(p.e.Base); return nil }
+		a.Reroot = func() error {
+			if len(saved) != 0 {
+				t.Errorf("the root is made while the saved base is %v", saved)
+			}
+			if fail--; fail > 0 {
+				return errors.New("not now")
+			}
+			p.guest.noRoot = false
+			return nil
+		}
+		ended := make(chan error)
+		go func() { ended <- a.Run(ctx) }()
+		time.Sleep(time.Minute)
+		cancel()
+		if err := <-ended; err != nil {
+			t.Fatal(err)
+		}
+		if p.host.files["a"] != "1" || p.guest.files["a"] != "1" || len(saved) != 1 {
+			t.Errorf("host %v, guest %v, saved %v", p.host.files, p.guest.files, saved)
+		}
+	})
 }

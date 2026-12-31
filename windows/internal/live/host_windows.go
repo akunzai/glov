@@ -168,13 +168,14 @@ func (h *Host) Stat(paths []string) (Snapshot, error) {
 }
 
 // stat is p's state when every directory above it is a plain directory
-// (no link or junction), as a listing reaches it; a name checkName refuses
+// (no link or junction, below which it is Other), as a listing reaches it; a name checkName refuses
 // is absent.
 func (h *Host) stat(p string) (State, bool) {
 	switch err := h.refuse(p, false); {
 	case err == nil:
-	case errors.Is(err, ErrName), errors.Is(err, ErrExcluded), errors.Is(err, ErrConflict), h.Ex.ExcludedOrParent(p, false):
+	case errors.Is(err, ErrName), errors.Is(err, ErrExcluded), h.Ex.ExcludedOrParent(p, false):
 		return State{}, false
+	case errors.Is(err, ErrConflict): // which of them, the walk below says
 	default:
 		return unread(err)
 	}
@@ -185,8 +186,11 @@ func (h *Host) stat(p string) (State, bool) {
 		if err != nil {
 			return unread(err)
 		}
-		if !fi.IsDir() || h.Ex.Excluded(dir, true) {
+		if h.Ex.Excluded(dir, true) || fi.Mode().IsRegular() {
 			return State{}, false
+		}
+		if !fi.IsDir() {
+			return State{Other: true}, true
 		}
 	}
 	fi, err := h.Root.Lstat(native(p))

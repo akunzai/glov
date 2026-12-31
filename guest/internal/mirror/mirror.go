@@ -75,9 +75,11 @@ type session struct {
 	fresh   bool
 	records map[string]record
 	walk    []Entry
-	pending map[string]*pendingWrite
-	failed  map[string]bool // writes that failed earlier in this sync: their later chunks are dropped
-	dir     *os.Root        // root, for every change below it (openRoot)
+	// rootMissing: the last walk found no root.
+	rootMissing bool
+	pending     map[string]*pendingWrite
+	failed      map[string]bool // writes that failed earlier in this sync: their later chunks are dropped
+	dir         *os.Root        // root, for every change below it (openRoot)
 }
 
 func (m *Manager) session(id string) *session {
@@ -152,15 +154,23 @@ type ManifestParams struct {
 	// descended into) in place of a walk: what a live share's host asks
 	// after sync.changed.
 	Paths []string `json:"paths,omitempty"`
+	// Links lists links and special files too (Entry.Other): a live share's
+	// host must tell a folder replaced by a link from a deleted one. For the
+	// same reason a Subdir that is a link, or cannot be listed, is an entry
+	// itself then, where without Links it is an empty listing or an error.
+	Links bool `json:"links,omitzero"`
 	// Owner is checked (a known guest user, Linux only) and echoed, so the
 	// host learns before any write whether sync.apply will honour it.
 	Owner string `json:"owner,omitempty"`
 }
 
-// Entry is one file or directory below the root.
+// Entry is one file or directory below the root. With Error its content is
+// not known: a file could not be read, or a directory not listed, whose own
+// entries are then left out though it may hold some.
 type Entry struct {
 	Path     string `json:"path"`
 	Dir      bool   `json:"dir,omitzero"`
+	Other    bool   `json:"other,omitzero"` // a link or special file, or below one (ManifestParams.Links)
 	Size     int64  `json:"size"`
 	Mtime    int64  `json:"mtime,omitzero"` // a file's, in Unix nanoseconds
 	Hash     string `json:"hash"`
@@ -178,6 +188,9 @@ type ManifestResult struct {
 	// reach: absent, below a missing or linked directory, or a link. A path
 	// in neither Entries nor Missing is excluded.
 	Missing []string `json:"missing,omitempty"`
+	// RootMissing: there is no root, so nothing was listed. That is not the
+	// same as an empty one, whose files someone deleted.
+	RootMissing bool `json:"rootMissing,omitzero"`
 }
 
 // maxPaths bounds ManifestParams.Paths, keeping the answer within a page.
@@ -220,7 +233,7 @@ func (m *Manager) manifest(p ManifestParams) (ManifestResult, error) {
 		s.progress.begin("manifest")
 		defer s.progress.end()
 		m.load(s, p.ID, p.Root)
-		if hashed, err = s.list(p.Subdir, rules, p.Verify, p.Recorded); err != nil {
+		if hashed, err = s.list(p, rules); err != nil {
 			if errors.Is(err, errCancelled) {
 				return ManifestResult{}, proto.Errorf(proto.CodeOS, "the listing of share %s was cancelled", p.ID)
 			}
@@ -231,7 +244,7 @@ func (m *Manager) manifest(p ManifestParams) (ManifestResult, error) {
 	} else if s.walk == nil || !samePath(s.root, p.Root) || p.Offset < 0 || p.Offset > len(s.walk) {
 		return ManifestResult{}, proto.Errorf(proto.CodeInvalidParams, "no listing to continue at offset %d: start with offset 0", p.Offset)
 	}
-	res := ManifestResult{Entries: []Entry{}, Total: len(s.walk), Hashed: hashed, Fresh: s.fresh}
+	res := ManifestResult{Entries: []Entry{}, Total: len(s.walk), Hashed: hashed, Fresh: s.fresh, RootMissing: s.rootMissing}
 	size := 0
 	for _, e := range s.walk[p.Offset:] {
 		size += len(e.Path) + len(e.Hash) + len(e.Error) + 80
@@ -243,9 +256,11 @@ func (m *Manager) manifest(p ManifestParams) (ManifestResult, error) {
 	return res, nil
 }
 
-// list walks root/scope into s.walk and replaces the records below scope with
-// what it found. It returns how many files it hashed: none with recorded.
-func (s *session) list(scope string, rules Rules, verify, recorded bool) (int, error) {
+// list walks root/subdir into s.walk and replaces the records below it with
+// what it found. It returns how many files it hashed. What it cannot read
+// is never left out: the entry says so, or the call fails.
+func (s *session) list(p ManifestParams, rules Rules) (int, error) {
+	scope := p.Subdir
 	prev := s.records
 	next := make(map[string]record, len(prev))
 	for k, r := range prev {
@@ -253,45 +268,67 @@ func (s *session) list(scope string, rules Rules, verify, recorded bool) (int, e
 			next[k] = r
 		}
 	}
-	s.walk = []Entry{}
+	s.walk, s.rootMissing = []Entry{}, false
 	hashed := 0
 	// Everything is read through the root, opened without following links
 	// (see openShareRoot), so a link swapped in during the walk cannot make
 	// the Guest Service list or hash files outside it.
 	dir, err := openShareRoot(s.root, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.records, s.rootMissing = next, true
+		return 0, nil // nothing synced yet
+	}
 	if err != nil {
-		s.records = next
-		if errors.Is(err, fs.ErrNotExist) {
-			return 0, nil // nothing synced yet
-		}
+		s.walk = nil
 		return 0, err
 	}
 	defer dir.Close()
 	cancelled := false
-	var walk func(rel string)
-	walk = func(rel string) {
+	keep := func(rel string) { // the records of a directory that could not be listed
+		for k, r := range prev {
+			if inScope(k, rel) {
+				next[k] = r
+			}
+		}
+	}
+	var walk func(rel string) error
+	walk = func(rel string) error {
 		entries, err := listDir(dir, rel)
 		if err != nil {
-			return // missing (nothing to list) or unreadable (nothing the host may delete)
+			return err
 		}
 		for _, de := range entries {
 			if cancelled = cancelled || s.cancelled(); cancelled {
-				return
+				return nil
 			}
 			path := joinRel(rel, de.name)
-			if de.kind == kindOther || checkRel(path) != nil || rules.Excluded(path, de.kind == kindDir) {
+			if checkRel(path) != nil || rules.Excluded(path, de.kind == kindDir) || de.err != nil && rules.Excluded(path, true) {
 				continue
 			}
-			if de.kind == kindDir {
+			switch {
+			case de.err != nil:
+				s.walk = append(s.walk, Entry{Path: path, Error: osText(de.err)})
+				keep(path)
+				continue
+			case de.kind == kindOther:
+				if p.Links {
+					s.walk = append(s.walk, Entry{Path: path, Other: true})
+				}
+				continue
+			case de.kind == kindDir:
+				at := len(s.walk)
 				s.walk = append(s.walk, Entry{Path: path, Dir: true})
-				walk(path)
+				if err := walk(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					s.walk[at].Error = osText(err)
+					keep(path)
+				}
 				continue
 			}
 			e := Entry{Path: path, Size: de.size, Mtime: de.mtime}
 			r, known := prev[path]
-			if known && r.Key == de.key && !verify {
+			if known && r.Key == de.key && !p.Verify {
 				e.Hash = r.Hash
-			} else if recorded {
+			} else if p.Recorded {
 				s.walk = append(s.walk, e)
 				continue
 			} else {
@@ -299,7 +336,7 @@ func (s *session) list(scope string, rules Rules, verify, recorded bool) (int, e
 				h, err := s.hashFile(dir, path)
 				if errors.Is(err, errCancelled) {
 					cancelled = true
-					return
+					return nil
 				}
 				if err != nil {
 					e.Error = osText(err)
@@ -312,13 +349,30 @@ func (s *session) list(scope string, rules Rules, verify, recorded bool) (int, e
 			}
 			s.walk = append(s.walk, e)
 		}
+		return nil
 	}
-	if top, err := dir.Lstat(native(scope)); err == nil && top.IsDir() && top.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
-		walk(scope)
+	top, err := dir.Lstat(native(scope))
+	if err == nil {
+		if top.IsDir() && top.Mode()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+			err = walk(scope)
+		} else if p.Links && !top.Mode().IsRegular() {
+			s.walk = append(s.walk, Entry{Path: scope, Other: true})
+		}
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		err = nil // nothing to list
+	case err != nil && p.Links && scope != "" && !cancelled:
+		s.walk = append(s.walk, Entry{Path: scope, Dir: true, Error: osText(err)})
+		keep(scope)
+		err = nil
 	}
 	if cancelled {
+		err = errCancelled
+	}
+	if err != nil {
 		s.records, s.walk = prev, nil // a partial walk must not drop records it never reached
-		return 0, errCancelled
+		return 0, err
 	}
 	s.records = next
 	return hashed, nil
@@ -387,7 +441,7 @@ func (m *Manager) manifestPaths(p ManifestParams, rules Rules) (ManifestResult, 
 	res := ManifestResult{Entries: []Entry{}, Fresh: s.fresh}
 	dir, err := openShareRoot(s.root, false)
 	if errors.Is(err, fs.ErrNotExist) {
-		res.Missing = p.Paths
+		res.Missing, res.RootMissing = p.Paths, true
 		return res, nil
 	}
 	if err != nil {
@@ -408,6 +462,10 @@ func (m *Manager) manifestPaths(p ManifestParams, rules Rules) (ManifestResult, 
 				continue
 			}
 			delete(s.records, path)
+			if p.Links && de.name != "" {
+				res.Entries = append(res.Entries, Entry{Path: path, Other: true})
+				continue
+			}
 			res.Missing = append(res.Missing, path)
 			continue
 		}

@@ -70,6 +70,9 @@ var (
 	// share's --exclude paths, which stay out of the sync on both sides, so
 	// the host refuses it untouched; it is not retried.
 	ErrExcluded = errors.New("excluded from the share")
+	// ErrRootMissing: the side has no root folder. Nothing says its files
+	// were deleted, so a round stops at it (see Agent.Reroot).
+	ErrRootMissing = errors.New("the share's folder does not exist")
 )
 
 // Side is one side of a share. Paths are relative to its root. Changes may
@@ -78,7 +81,11 @@ var (
 type Side interface {
 	Name() string
 	// List returns scope's contents below it, scope itself excluded (all
-	// of the root for ""), leaving out excluded paths.
+	// of the root for ""), leaving out excluded paths. The engine takes a
+	// path left out for deleted, so a side never leaves out what it could
+	// not look at: it is Other and Held (a directory: with whatever it
+	// holds; scope itself is then listed too), or the call fails. Stat
+	// keeps to the same.
 	List(scope string) (Snapshot, error)
 	// Stat returns the states of paths; a path absent from the result is
 	// absent from the side (excluded ones are left out too).
@@ -231,7 +238,8 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 				continue
 			}
 		}
-		if heldAt(host, p) || heldAt(guest, p) {
+		blocked := func(is func(State) bool) bool { return covered(host, p, is) || covered(guest, p, is) }
+		if blocked(isHeld) {
 			if res.Retry == nil {
 				res.Retry = map[string]error{}
 			}
@@ -239,7 +247,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			continue
 		}
 		h, g, b := host.at(p), guest.at(p), e.Base.at(p)
-		if h != nil && h.Other || g != nil && g.Other {
+		if blocked(isOther) {
 			res.Skipped = append(res.Skipped, p)
 			continue
 		}
@@ -300,12 +308,16 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	return res, nil
 }
 
-// heldAt reports whether p or a directory above it could not be read: what
-// p holds is then unknown, not nothing.
-func heldAt(s Snapshot, p string) bool {
+func isHeld(st State) bool  { return st.Held }
+func isOther(st State) bool { return st.Other }
+
+// covered reports whether p, or something above it, is what is says. Below
+// what could not be read (Held) p is unknown, not absent; below a link (Other)
+// it is out of the sync, and the other side's copy stays as it is.
+func covered(s Snapshot, p string, is func(State) bool) bool {
 	// Not path.Dir, which stays at "/": a hostile guest names what it likes.
 	for {
-		if st := s.at(p); st != nil && st.Held {
+		if st := s.at(p); st != nil && is(*st) {
 			return true
 		}
 		i := strings.LastIndexByte(p, '/')
@@ -351,7 +363,7 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 	if !gone && !slices.Contains(worktreeFiles, file) {
 		return false, nil
 	}
-	if heldAt(host, dir+"/gitdir") {
+	if covered(host, dir+"/gitdir", isHeld) {
 		return true, nil // unknown whose: a deletion can wait
 	}
 	if st := host.at(dir + "/gitdir"); st == nil || st.Dir || st.Other {

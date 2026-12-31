@@ -1,6 +1,8 @@
 package guestservice
 
 import (
+	"errors"
+	"log/slog"
 	"sync"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -9,7 +11,8 @@ import (
 // hub routes notifications to whichever connection is current. A notification
 // issued while the port is down, or whose write fails, waits for the next
 // connection and is written there in full, so process output and exits are
-// neither lost nor torn across a host restart.
+// neither lost nor torn across a host restart. Only one that no connection
+// could carry is dropped.
 type hub struct {
 	mu   sync.Mutex
 	cur  *proto.Conn
@@ -51,7 +54,13 @@ func (h *hub) notify(method string, params any) {
 				return
 			}
 		}
-		if c.Notify(method, params) == nil {
+		err := c.Notify(method, params)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, proto.ErrUnsendable) {
+			// The next connection could not carry it either.
+			slog.Error("notification dropped", "method", method, "err", err)
 			return
 		}
 		h.drop(c)

@@ -37,6 +37,10 @@ type Agent struct {
 	// again: it may wait (for a Guest Service that reconnects) and says
 	// whether the cause is gone, or returns an error to stop Run with.
 	Recover func(err error) (recovered bool, stop error)
+	// Reroot makes and watches the guest's root again, once a round found it
+	// missing and the base was cleared and saved: the host's files are then
+	// new to the guest, where an empty root would have them deleted.
+	Reroot func() error
 
 	mu    sync.Mutex
 	paths map[string]bool
@@ -118,6 +122,17 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.mu.Unlock()
 		started := time.Now()
 		res, err := a.Engine.Round(isFull, paths)
+		if errors.Is(err, ErrRootMissing) {
+			a.Log.Warn("the share's guest folder is gone: sending the host's files again")
+			a.Engine.Base, isFull = Snapshot{}, true
+			if err = a.Save(); err == nil {
+				err = a.Reroot()
+			}
+			if err == nil {
+				a.Full()
+				continue
+			}
+		}
 		if err != nil {
 			failed++
 			a.Log.Warn("live share round failed", "full", isFull, "err", err)

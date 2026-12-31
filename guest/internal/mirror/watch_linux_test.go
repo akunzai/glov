@@ -2,6 +2,7 @@ package mirror_test
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,8 +161,8 @@ func TestADeletedRootEndsTheWatch(t *testing.T) {
 	}
 	select {
 	case c := <-f.changes:
-		if !c.Overflow || c.Error == "" {
-			t.Errorf("got %+v, want an overflow with an error", c)
+		if !c.Overflow || !c.Ended || c.Error == "" {
+			t.Errorf("got %+v, want the end, an overflow and an error", c)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification for the deleted root")
@@ -223,5 +224,120 @@ func TestReadRefusesLinksAndSpecialFiles(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("a read blocked")
+	}
+}
+
+func TestANameThatIsNotUTF8IsLeftOut(t *testing.T) {
+	f := newWatch(t)
+	f.put("caf\xe9.txt", "x")
+	f.put("ok.txt", "x")
+	if paths, _ := f.next(); !slices.Equal(paths, []string{"ok.txt"}) {
+		t.Errorf("reported %q", paths)
+	}
+	if all, _ := f.manifest(mirror.ManifestParams{Links: true}); len(all) != 1 {
+		t.Errorf("listed %q", keys(all))
+	}
+}
+
+// stall holds the share in a listing until the returned function is called:
+// the watch, once it has something to report, waits for it.
+func (f *watchFixture) stall() (resume func()) {
+	f.t.Helper()
+	entered, answer := make(chan struct{}), make(chan struct{})
+	restore := mirror.SetOpenForHash(func(r *os.Root, rel string) (io.ReadCloser, error) {
+		if rel == "stall" {
+			close(entered)
+			<-answer
+		}
+		return r.Open(rel)
+	})
+	f.put("stall", "x")
+	listed := make(chan error)
+	go func() {
+		_, err := f.m.Manifest(mirror.ManifestParams{ID: "proj", Root: f.root})
+		listed <- err
+	}()
+	<-entered
+	f.put("wake", "x")
+	time.Sleep(100 * time.Millisecond)
+	return func() {
+		close(answer)
+		if err := <-listed; err != nil {
+			f.t.Error(err)
+		}
+		restore()
+	}
+}
+
+// sync.unwatch is served on the request loop: were it to wait for a listing
+// that holds the share, nothing would be answered.
+func TestUnwatchDoesNotWait(t *testing.T) {
+	f := newWatchDebounced(t, time.Millisecond, 10*time.Millisecond)
+	resume := f.stall()
+	done := make(chan struct{})
+	go func() { f.m.Unwatch(mirror.StatusParams{ID: "proj"}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("Unwatch waits for the listing")
+	}
+	resume()
+}
+
+func TestAWatchDoesNotCreateARootThatMustExist(t *testing.T) {
+	f := newFixture(t)
+	p := mirror.WatchParams{ID: "proj", Root: f.root, MustExist: true}
+	if r, err := f.m.Watch(p); err != nil || !r.RootMissing {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	if _, err := os.Lstat(f.root); !os.IsNotExist(err) {
+		t.Fatalf("the root was created: %v", err)
+	}
+	os.Mkdir(f.root, 0o755)
+	if r, err := f.m.Watch(p); err != nil || r.RootMissing {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	f.m.Unwatch(mirror.StatusParams{ID: "proj"})
+}
+
+func TestLongPathsAreAnOverflow(t *testing.T) {
+	f := newWatch(t)
+	long := strings.Repeat("n", 250)
+	for i := range 600 {
+		f.put(fmt.Sprintf("%s%d", long, i), "")
+	}
+	if paths, overflow := f.next(); !overflow {
+		t.Errorf("%d paths reported, no overflow", len(paths))
+	}
+}
+
+// Events lost in an overflow may have been of new directories, moved ones and
+// deleted ones: after it, all are watched under the names they have.
+func TestAnOverflowWatchesTheTreeAnew(t *testing.T) {
+	f := newWatch(t)
+	f.put("old/a.txt", "a")
+	f.next()
+	b, err := os.ReadFile("/proc/sys/fs/inotify/max_queued_events")
+	if err != nil {
+		t.Skip(err)
+	}
+	var queue int
+	fmt.Sscan(string(b), &queue)
+	resume := f.stall()
+	for i := range queue + 100 { // two files in turn: equal events in a row are one
+		if err := os.Chmod(filepath.Join(f.root, []string{"stall", "wake"}[i%2]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Rename(filepath.Join(f.root, "old"), filepath.Join(f.root, "moved"))
+	f.put("new/sub/b.txt", "b")
+	resume()
+	if _, overflow := f.next(); !overflow {
+		t.Fatal("no overflow reported")
+	}
+	f.put("moved/c.txt", "c")
+	f.put("new/sub/d.txt", "d")
+	if paths, _ := f.next(); !slices.Equal(paths, []string{"moved/c.txt", "new/sub/d.txt"}) {
+		t.Errorf("reported %q", paths)
 	}
 }

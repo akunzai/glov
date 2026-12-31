@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/akunzai/glov/guest/proto"
 )
@@ -29,12 +30,13 @@ func checkRoot(root string) error {
 
 // checkRel accepts a path relative to the root: '/'-separated, no empty, "."
 // or ".." segments, no ':' (alternate data streams, drive letters) and no
-// backslash. The empty path is the root itself.
+// backslash, and valid UTF-8, as JSON is (Linux takes any bytes for a name).
+// The empty path is the root itself.
 func checkRel(rel string) error {
 	if rel == "" {
 		return nil
 	}
-	if strings.ContainsAny(rel, ":\\\x00") {
+	if strings.ContainsAny(rel, ":\\\x00") || !utf8.ValidString(rel) {
 		return proto.Errorf(proto.CodeInvalidParams, "invalid path %q", rel)
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
@@ -75,7 +77,9 @@ func splitRel(rel string) (dir, name string) {
 
 // reach stats rel below r when every directory above it is a real directory
 // (no link): ok is false when rel, or a directory on the way, is missing or
-// something else, which a listing would not reach either.
+// something else, which a listing would not reach either. A link or special
+// file in the way is e, of kindOther and with its name; e is empty when rel is
+// missing.
 func reach(r *os.Root, rel string) (e dirEntry, ok bool, err error) {
 	at := ""
 	for name := range strings.SplitSeq(rel, "/") {
@@ -88,6 +92,9 @@ func reach(r *os.Root, rel string) (e dirEntry, ok bool, err error) {
 			return dirEntry{}, false, err
 		}
 		if at != rel && e.kind != kindDir {
+			if e.kind == kindOther {
+				return e, false, nil
+			}
 			return dirEntry{}, false, nil
 		}
 	}

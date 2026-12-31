@@ -25,6 +25,7 @@ type dirEntry struct {
 	size  int64
 	mtime int64 // Unix nanoseconds
 	key   string
+	err   error // Unix only: why the entry could not be looked at
 }
 
 // Offsets in FILE_ID_BOTH_DIR_INFO.
@@ -84,8 +85,8 @@ func listDir(r *os.Root, rel string) ([]dirEntry, error) {
 			if name != "." && name != ".." {
 				size := int64(binary.LittleEndian.Uint64(e[offEndOfFile:]))
 				lastWrite := int64(binary.LittleEndian.Uint64(e[offLastWrite:]))
-				out = append(out, dirEntry{name, kindOf(binary.LittleEndian.Uint32(e[offAttributes:])), size, unixNano(lastWrite),
-					key(size, lastWrite, int64(binary.LittleEndian.Uint64(e[offChange:])), binary.LittleEndian.Uint64(e[offFileID:]))})
+				out = append(out, dirEntry{name: name, kind: kindOf(binary.LittleEndian.Uint32(e[offAttributes:])), size: size, mtime: unixNano(lastWrite),
+					key: key(size, lastWrite, int64(binary.LittleEndian.Uint64(e[offChange:])), binary.LittleEndian.Uint64(e[offFileID:]))})
 			}
 			next := binary.LittleEndian.Uint32(e)
 			if next == 0 {

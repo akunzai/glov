@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/akunzai/glov/guest/proto"
@@ -49,6 +50,8 @@ type ListResult struct {
 	Entries []Entry `json:"entries"`
 }
 
+// List lists a directory. A name that is not UTF-8, which JSON cannot carry, has
+// U+FFFD in place of what is wrong: it is seen, though not found by that name.
 func List(p PathParams) (ListResult, error) {
 	if err := needPath(p.Path); err != nil {
 		return ListResult{}, err
@@ -63,7 +66,7 @@ func List(p PathParams) (ListResult, error) {
 		if err != nil { // removed while listing
 			continue
 		}
-		res.Entries = append(res.Entries, Entry{de.Name(), fi.IsDir(), fi.Size(), *utc(fi.ModTime())})
+		res.Entries = append(res.Entries, Entry{strings.ToValidUTF8(de.Name(), "\uFFFD"), fi.IsDir(), fi.Size(), *utc(fi.ModTime())})
 	}
 	return res, nil
 }

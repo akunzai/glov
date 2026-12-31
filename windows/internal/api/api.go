@@ -897,12 +897,13 @@ const (
 	NotifyShareReconcile = "share.reconcile"
 )
 
-// ShareChanged is share.changed's params.
+// ShareChanged is share.changed's params. Ended: the guest no longer watches.
 type ShareChanged struct {
 	VM       string   `json:"vm"`
 	Name     string   `json:"name"`
 	Paths    []string `json:"paths,omitempty"`
 	Overflow bool     `json:"overflow,omitzero"`
+	Ended    bool     `json:"ended,omitzero"`
 	Error    string   `json:"error,omitempty"`
 }
 
