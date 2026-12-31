@@ -39,6 +39,10 @@ const (
 	// agent's last connection: it first tells the guest to stop, in two
 	// calls of up to 5 s each.
 	releaseTimeout = 30 * time.Second
+	// watchGrace is how long after the first watch failed the agent asks
+	// whether the Guest Service went away: glovd fails the call a moment
+	// before it notices.
+	watchGrace = time.Second
 	// guestReadyTimeout is how long, in seconds, a new VM's Guest Service
 	// may take to answer.
 	guestReadyTimeout = 900
@@ -152,6 +156,15 @@ func look(ctx context.Context, c *rpc.Client, begun api.ShareSyncBegun) (info ap
 		return info, &end{reset, errors.New("VM reset")}, nil
 	}
 	return info, nil, nil
+}
+
+// connection is the ID of the VM's connection to its Guest Service, empty
+// while there is none.
+func connection(info api.VMInfo) string {
+	if g := info.GuestService; g != nil && g.State == "ready" && g.ConnectionID != nil {
+		return *g.ConnectionID
+	}
+	return ""
 }
 
 // Run keeps the share in step until the VM stops or is deleted, the share is
@@ -340,21 +353,41 @@ func (k *Keeper) keep(ctx context.Context, c *rpc.Client, begun api.ShareSyncBeg
 		return call(ctx, c, api.MethodShareSyncCall, api.ShareSyncCallParams{VM: vm, Name: name, Method: method, Params: b}, result)
 	}
 	guest := NewGuest(guestCall, ex.Rules)
-	watch := func() error {
+	// ready waits for the Guest Service and returns its connection's ID.
+	ready := func() (string, error) {
 		var info api.VMInfo
-		if err := call(ctx, c, api.MethodVMWait, api.WaitParams{VM: vm, State: api.WaitGuestReady, Timeout: guestReadyTimeout}, &info); err != nil {
+		err := call(ctx, c, api.MethodVMWait, api.WaitParams{VM: vm, State: api.WaitGuestReady, Timeout: guestReadyTimeout}, &info)
+		return connection(info), err
+	}
+	watchGuest := func() error { return guestCall("sync.watch", map[string]any{"exclude": guest.rules}, nil) }
+	watch := func() error {
+		if _, err := ready(); err != nil {
 			return err
 		}
-		return guestCall("sync.watch", map[string]any{"exclude": guest.rules}, nil)
+		return watchGuest()
 	}
 	for {
-		err := watch()
-		if err == nil {
+		conn, err := ready()
+		if err != nil {
+			return err
+		}
+		if err = watchGuest(); err == nil {
 			break
 		}
+		// Only a Guest Service that went away is worth another try: one that
+		// cannot watch the tree says so again.
 		select {
-		case <-rewatch: // the Guest Service it failed on is another by now
-		default:
+		case <-ctx.Done():
+			return err
+		case <-rewatch:
+			continue
+		case <-time.After(watchGrace):
+		}
+		info, e, lookErr := look(ctx, c, begun)
+		if e != nil {
+			return e
+		}
+		if now := connection(info); lookErr != nil || now != "" && now == conn {
 			return err
 		}
 	}

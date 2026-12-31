@@ -32,6 +32,7 @@ type fakeGlovd struct {
 	disk    int
 	shares  []share.Share
 	guest   string // the Guest Service's state
+	conn    int    // its connection's number
 	conns   []*proto.Conn
 	holder  *proto.Conn // of the live share
 	next    *proto.Conn // takes it once the holder's connection ends
@@ -75,6 +76,15 @@ func (g *fakeGlovd) notify(method string) {
 	}
 }
 
+// guestService is called with g.mu held.
+func (g *fakeGlovd) guestService() *api.GuestService {
+	s := &api.GuestService{State: g.guest}
+	if g.guest == "ready" {
+		s.ConnectionID = new(fmt.Sprint(g.conn))
+	}
+	return s
+}
+
 func (g *fakeGlovd) dial(ctx context.Context, notify rpc.NotifyFunc) (*rpc.Client, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -110,7 +120,7 @@ func (g *fakeGlovd) serve(conn *proto.Conn) {
 		if g.deleted {
 			return api.VMInfo{}, proto.Errorf(proto.CodeNotFound, "no VM named dev")
 		}
-		return api.VMInfo{Name: "dev", State: g.state, Disk: g.disk, GuestService: &api.GuestService{State: g.guest}}, nil
+		return api.VMInfo{Name: "dev", State: g.state, Disk: g.disk, GuestService: g.guestService()}, nil
 	})
 	s.Handle(api.MethodShareList, func(api.VMParams) ([]api.ShareInfo, error) {
 		g.mu.Lock()
@@ -149,13 +159,13 @@ func (g *fakeGlovd) serve(conn *proto.Conn) {
 		}
 		for {
 			g.mu.Lock()
-			state, guest := g.state, g.guest
+			state, guest := g.state, g.guestService()
 			g.mu.Unlock()
 			if state != "running" {
 				return api.VMInfo{}, errors.New("VM dev is not running: glov vm start dev")
 			}
-			if guest == "ready" {
-				return api.VMInfo{Name: "dev", State: state}, nil
+			if guest.State == "ready" {
+				return api.VMInfo{Name: "dev", State: state, GuestService: guest}, nil
 			}
 			select {
 			case <-ctx.Done():
@@ -454,22 +464,83 @@ func TestKeeperWatchesAgainWhenTheGuestServiceReconnects(t *testing.T) {
 	})
 }
 
+// dropGuest loses the Guest Service's connection as glovd does: the calls
+// under way fail first, then the state changes, and once the Guest Service
+// answers again, it is ready a moment before the agent is told to rewatch.
+func (g *fakeGlovd) dropGuest(back time.Duration) {
+	time.Sleep(time.Millisecond)
+	g.set(func() { g.guest = "connecting" })
+	time.Sleep(back)
+	g.set(func() { g.guest = "ready"; g.conn++ })
+	time.Sleep(time.Millisecond)
+	g.notify(api.NotifyShareRewatch)
+}
+
 func TestKeeperTriesItsFirstWatchAgainOnANewGuestService(t *testing.T) {
+	for _, back := range []time.Duration{
+		250 * time.Millisecond,
+		watchGrace - 1500*time.Microsecond, // ready within watchGrace, the news after it
+		watchGrace,
+		20 * time.Second,
+	} {
+		t.Run(back.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGlovd()
+				var once sync.Once
+				g.on = func(method string) (err error) {
+					if method == "sync.watch" {
+						once.Do(func() {
+							go g.dropGuest(back)
+							err = errors.New("rpc: connection closed")
+						})
+					}
+					return err
+				}
+				r := keep(t, g)
+				r.after(back + 5*time.Second)
+				r.want(1)
+				r.stop()
+			})
+		})
+	}
+}
+
+func TestKeeperEndsWhenTheGuestCannotWatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const limit = "the inotify watch limit (fs.inotify.max_user_watches) is reached"
 		g := newGlovd()
-		var err error = errors.New("connection to the Guest Service lost")
+		tries := 0
 		g.on = func(method string) error {
-			if method != "sync.watch" || err == nil {
-				return nil
+			if method == "sync.watch" {
+				tries++
+				return errors.New(limit)
 			}
-			g.notify(api.NotifyShareRewatch)
-			defer func() { err = nil }()
-			return err
+			return nil
 		}
 		r := keep(t, g)
-		r.after(10 * time.Second)
-		r.want(1)
-		r.stop()
+		r.after(2 * time.Second)
+		r.wantEnd(limit)
+		if tries != 1 {
+			t.Errorf("tried %d times", tries)
+		}
+	})
+}
+
+func TestKeeperEndsWhenTheGuestServiceNeverAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const late = "the Guest Service of VM dev did not answer within 15m0s"
+		g := newGlovd()
+		g.guest = "connecting"
+		g.on = func(method string) error {
+			if method == api.MethodVMWait {
+				time.Sleep(guestReadyTimeout * time.Second)
+				return errors.New(late)
+			}
+			return nil
+		}
+		r := keep(t, g)
+		r.after(guestReadyTimeout*time.Second + 2*time.Second)
+		r.wantEnd(late)
 	})
 }
 
