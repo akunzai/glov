@@ -209,21 +209,26 @@ public struct DaemonInstall: Sendable {
 
     private enum Answer { case answers([Results.VMInfo]), dead, silent }
 
+    /// A class: not every Swift 6 compiler lets a task capture a local Mutex.
+    private final class Probe: Sendable {
+        struct State { var asking = false, vms: [Results.VMInfo]? }
+        let state = Mutex(State())
+    }
+
     /// Waits until glovd lists its VMs, so a command run right after the install finds it. Once `answerTimeout` is over, a
     /// connection that stays open is all that tells a slow glovd, which listens before it answers, from a dead one.
     private func waitForGlovd() async -> Answer {
-        struct Probe { var asking = false, vms: [Results.VMInfo]? }
-        let probe = Mutex(Probe())
+        let probe = Probe()
         let start = ContinuousClock.now
         var toldToWait = false
         return await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 while !Task.isCancelled {
-                    probe.withLock { $0.asking = true }
+                    probe.state.withLock { $0.asking = true }
                     do {
                         let vms = try await reload.vms()
-                        return probe.withLock { $0.vms = vms }
-                    } catch is RPCError {} catch { probe.withLock { $0.asking = false } }
+                        return probe.state.withLock { $0.vms = vms }
+                    } catch is RPCError {} catch { probe.state.withLock { $0.asking = false } }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
@@ -232,7 +237,7 @@ public struct DaemonInstall: Sendable {
             while true {
                 betweenSteps()
                 try? await Task.sleep(for: .milliseconds(50))
-                let now = probe.withLock { $0 }, waited = ContinuousClock.now - start
+                let now = probe.state.withLock { $0 }, waited = ContinuousClock.now - start
                 if let vms = now.vms { return .answers(vms) }
                 if waited < answerTimeout { continue }
                 if !now.asking { return .dead }
