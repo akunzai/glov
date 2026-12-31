@@ -202,20 +202,10 @@ struct UpgradeCommand: AsyncParsableCommand {
 
     private func runInstaller(executable: String, arguments: [String], quiet: Bool) async throws -> (Int32, String) {
         try await Blocking.run {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: executable)
-            p.arguments = arguments
-            let out = Pipe()
-            if quiet {
-                p.standardOutput = out
-                p.standardError = out
-            }
-            let exited = DispatchSemaphore(value: 0)
-            p.terminationHandler = { _ in exited.signal() }
-            try p.run()
-            let data = quiet ? out.fileHandleForReading.readDataToEndOfFile() : Data()
-            exited.wait()
-            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+            let result = try Subprocess.run(
+                executable, arguments, inheritInput: true,
+                output: quiet ? .capture : .inherit, errors: quiet ? .withOutput : .inherit)
+            return (result.status, String(decoding: result.output, as: UTF8.self))
         }
     }
 }

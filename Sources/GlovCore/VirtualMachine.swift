@@ -91,19 +91,8 @@ public actor VirtualMachine: DisplaySizeOffering {
     }
 
     private static func versionOutput(of qemu: String) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: qemu)
-        p.arguments = ["--version"]
-        p.standardInput = FileHandle.nullDevice
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in exited.signal() }
-        do { try p.run() } catch { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        exited.wait()
-        return String(decoding: data, as: UTF8.self)
+        guard let result = try? Subprocess.run(qemu, ["--version"], errors: .discard) else { return nil }
+        return String(decoding: result.output, as: UTF8.self)
     }
 
     /// The QEMU binary of the running VM: the one this actor spawned, or the attached process's.

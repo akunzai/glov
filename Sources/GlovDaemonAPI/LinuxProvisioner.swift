@@ -134,19 +134,7 @@ public struct LinuxProvisioner {
     /// Blocks until the tool exits: async code calls the provisioners through `Blocking.run`.
     @available(*, noasync, message: "blocks a cooperative thread; call it through Blocking.run")
     static func runTool(_ exe: String, _ args: [String]) throws -> (status: Int32, output: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
-        p.standardInput = FileHandle.nullDevice
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = pipe
-        // Not waitUntilExit, which spins a run loop and can miss the exit when other threads spawn processes too.
-        let exited = DispatchSemaphore(value: 0)
-        p.terminationHandler = { _ in exited.signal() }
-        try p.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        exited.wait()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        let result = try Subprocess.run(exe, args, errors: .withOutput)
+        return (result.status, String(decoding: result.output, as: UTF8.self))
     }
 }
