@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/live"
 	"github.com/akunzai/glov/windows/internal/rpc"
 	"github.com/akunzai/glov/windows/internal/service"
 	"github.com/akunzai/glov/windows/internal/store"
@@ -139,7 +140,7 @@ func vmRemains(vm string) bool {
 // removeSSHFiles drops a deleted VM's SSH client files, so a new VM of the
 // same name gets a new key and is not taken for a changed host, and its
 // live shares' state. A live share's agent may hold its log open for a
-// few seconds more, until it sees the VM gone (liveVMPoll). A folder that
+// few seconds more, until it sees the VM gone (live.VMPoll). A folder that
 // still has a vm.json is a VM's glovd did not delete: glovd's home is not
 // this shell's then.
 func removeSSHFiles(vm string) {
@@ -150,7 +151,7 @@ func removeSSHFiles(vm string) {
 	if vmRemains(vm) {
 		return
 	}
-	for deadline := time.Now().Add(3 * liveVMPoll); os.RemoveAll(files.dir) != nil && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(3 * live.VMPoll); os.RemoveAll(files.dir) != nil && time.Now().Before(deadline); {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
