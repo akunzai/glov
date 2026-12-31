@@ -116,9 +116,9 @@ turns cloud-init off, so later boots do not wait for a network. What differs:
     name and never its output; the other failures read `did not finish within 10s`, `printed nothing`, `printed
     over 64 KiB`, `printed text that is not UTF-8` and `cannot run <path>: ...`. `glov secret source`, `refresh` and
     `grant` stop with it (`grant` before granting anything), and so does a `glov claude`, `codex` or `agy` that grants
-    a harness's secrets for the first time. At every later start those three only warn, `warning: secret <name>:
-    <program> failed (exit N); <name> keeps its old value`, and the harness starts with the value from the last
-    successful run. `secret refresh` of a stored secret says `secret <name> is not taken from a command: store it
+    a harness's secrets for the first time (the next one tries again). Once they are granted, those three only warn,
+    `warning: secret <name>: <program> failed (exit N); <name> keeps its old value`, and the harness starts with the
+    value from the last successful run. `secret refresh` of a stored secret says `secret <name> is not taken from a command: store it
     again with glov secret set <name>`.
   - The egress CA lies in `%LOCALAPPDATA%\glov\egress-ca\`, made on the first isolated VM, and the provisioning script
     makes the guest trust it (`/usr/local/share/ca-certificates/glov-egress-ca.crt`, with `NODE_EXTRA_CA_CERTS`,
@@ -445,7 +445,8 @@ Service session and after each grant, revoke or secret change, writing only file
   The project's `.git/config` is writable by every guest it was shared with, so the remotes the owner applied are
   kept on the Mac in `<home>/project-remotes.json` (project path to repositories), and any other is listed as `new:`.
   At a terminal glov asks, `[Y/n]` when none is new and `[y/N]` otherwise; without one it applies them only with
-  `--allow-remotes`, warning of each new one. Declined, the VM is made without them.
+  `--allow-remotes`, warning of each new one. Declined, the VM is made without them; without an answer, the next run
+  [asks again](isolated-harness-vms.md#on-the-current-project).
 - `glab config get token --host <host>` prints the token glab stored. After `glab auth login` in a browser that is an
   OAuth token, which GitLab expires within hours, and `config get` may print it expired: a VM then gets `401` until
   glab on the Mac renews it. For a VM that works longer, give glov a personal access token (`glov secret set` with

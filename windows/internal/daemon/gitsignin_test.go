@@ -119,6 +119,22 @@ func TestAFailedGitSyncIsReported(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "saved, but box: cannot set up git sign-ins: reading /etc/gitconfig exited 127") {
 		t.Errorf("err = %v", err)
 	}
+	// glov's run saw a failure and left the step that granted it pending; a
+	// revoke ends the step, reported as failed as well.
+	r, err := d.Store.Load(testOwner, "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Project = &api.Project{Path: `C:\app`, Sync: api.SyncGit, Pending: []string{"secrets:claude", "remotes"}}
+	if err := d.Store.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.secretGrant(testOwner, api.SecretGrantParams{VM: "box", Names: []string{"gh"}}, false); err == nil {
+		t.Error("the revoke did not report the failure")
+	}
+	if r, _ = d.Store.Load(testOwner, "box"); r.Egress.Secrets != nil || !slices.Equal(r.Project.Pending, []string{"secrets:claude"}) {
+		t.Errorf("after the revoke: secrets %q, pending %q", r.Egress.Secrets, r.Project.Pending)
+	}
 }
 
 func TestForgeMustBeGitHubOrGitLab(t *testing.T) {

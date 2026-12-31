@@ -26,11 +26,12 @@ public struct ProjectRemotes: Sendable {
     }
 
     /// Whether to apply the remotes: at a terminal the owner's `answer` (Enter accepts unless one is new, that is not
-    /// confirmed for the project before); without one, only with `--allow-remotes`.
-    public static func apply(anyNew: Bool, isTerminal: Bool, allowFlag: Bool, answer: () -> String?) -> Bool {
+    /// confirmed for the project before); without one, only with `--allow-remotes`. Nil when nobody answered: no terminal,
+    /// or the end of its input.
+    public static func apply(anyNew: Bool, isTerminal: Bool, allowFlag: Bool, answer: () -> String?) -> Bool? {
         if allowFlag { return true }
-        guard isTerminal else { return false }
-        let a = (answer() ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        guard isTerminal, let line = answer() else { return nil }
+        let a = line.trimmingCharacters(in: .whitespaces).lowercased()
         if a.isEmpty { return !anyNew }
         return ["y", "yes"].contains(a)
     }

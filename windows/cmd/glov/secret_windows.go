@@ -152,12 +152,6 @@ func runSecret(ctx context.Context, c caller, cmd command) error {
 	return nil
 }
 
-func secretList(ctx context.Context, c caller) ([]api.Secret, error) {
-	var r api.Secrets
-	err := call(ctx, c, api.MethodSecretList, struct{}{}, &r)
-	return r.Secrets, err
-}
-
 // describeSecret is a secret's line in glov secret list, as macOS glov has
 // it: name, source and hosts, and a stored value's length and ending.
 func describeSecret(s api.Secret) string {

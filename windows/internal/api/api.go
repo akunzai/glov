@@ -62,6 +62,9 @@ const (
 	// given to vm create, allows its runtime hosts and records it; glov
 	// then installs it.
 	MethodVMHarnessAdd = "vm.harnessAdd"
+	// MethodVMProjectSetup changes the setup steps a project's VM has
+	// pending (Project.Pending).
+	MethodVMProjectSetup = "vm.projectSetup"
 	// MethodVMConfigure changes a stopped VM; MethodVMDelete removes one.
 	MethodVMConfigure = "vm.configure"
 	MethodVMDelete    = "vm.delete"
@@ -196,6 +199,10 @@ type CreateParams struct {
 	Open bool `json:"open,omitzero"`
 	// Project (isolated only) makes it the VM of a project (glov claude).
 	Project *Project `json:"project,omitempty"`
+	// Shares are a project's VM's first ones, which it has from the start.
+	// glovd refuses a bad one before it creates anything; one older than
+	// this field ignores them all.
+	Shares []share.Share `json:"shares,omitempty"`
 	// OS is empty for a Linux VM, or Windows; the next three are a Windows
 	// VM's only.
 	OS string `json:"os,omitempty"`
@@ -229,6 +236,18 @@ type Project struct {
 	Path string `json:"path"`
 	// Sync is SyncGit or SyncLive.
 	Sync string `json:"sync"`
+	// Pending are the setup steps glov has not done yet (project.SetupStep),
+	// which its next run finishes. Empty when all are done, nil when they
+	// were never recorded, as for a VM made before they were.
+	Pending []string `json:"pending,omitzero"`
+}
+
+// ProjectSetupParams are vm.projectSetup's: the steps to record as pending,
+// and those that are done.
+type ProjectSetupParams struct {
+	VM   string   `json:"vm"`
+	Add  []string `json:"add,omitempty"`
+	Done []string `json:"done,omitempty"`
 }
 
 // How a project reaches its VM: SyncGit pushes commits to a repository on

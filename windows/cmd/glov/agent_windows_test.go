@@ -1,79 +1,21 @@
 package main
 
 import (
-	"context"
 	"errors"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/Microsoft/go-winio/pkg/guid"
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
-	"github.com/akunzai/glov/windows/internal/daemon"
 	"github.com/akunzai/glov/windows/internal/harness"
 	"github.com/akunzai/glov/windows/internal/project"
-	"github.com/akunzai/glov/windows/internal/provision"
 	"github.com/akunzai/glov/windows/internal/rpc"
-	"github.com/akunzai/glov/windows/internal/secret"
 	"github.com/akunzai/glov/windows/internal/share"
-	"github.com/akunzai/glov/windows/internal/store"
-	"github.com/akunzai/glov/windows/internal/vmrun"
 )
-
-const testProjectOwner = "S-1-5-21-1-2-3-1001"
-
-type fixedCaller string
-
-func (u fixedCaller) User(net.Conn) (string, error) { return string(u), nil }
-
-// stubRunner satisfies daemon.Runner without calling HCS or glov-broker.
-type stubRunner struct{}
-
-func (stubRunner) GuestEnds(string) int               { return 0 }
-func (stubRunner) CheckWindows(context.Context) error { return nil }
-func (stubRunner) CheckStorage(context.Context) error { return nil }
-func (stubRunner) NewID(context.Context) (string, error) {
-	id, err := guid.NewV4()
-	return id.String(), err
-}
-
-func (stubRunner) Start(vmrun.Spec) error                   { return nil }
-func (stubRunner) Adopt(vmrun.Spec)                         {}
-func (stubRunner) Stop(context.Context, string, bool) error { return nil }
-func (stubRunner) Running(string) bool                      { return false }
-func (stubRunner) Info(string) (string, *api.GuestService)  { return "stopped", nil }
-func (stubRunner) WaitGuest(context.Context, string) error  { return vmrun.ErrNotRunning }
-func (stubRunner) Release(vmrun.Spec) error                 { return nil }
-func (stubRunner) ExecStart(context.Context, string, vmrun.ExecParams) (string, error) {
-	return "", vmrun.ErrNotRunning
-}
-func (stubRunner) ExecRead(string, string, int, int) (vmrun.Read, error) {
-	return vmrun.Read{}, vmrun.ErrNotRunning
-}
-func (stubRunner) ExecKill(context.Context, string, string) error { return vmrun.ErrNotRunning }
-func (stubRunner) StartCommand(string, vmrun.ExecParams, string, int) (*vmrun.Command, error) {
-	return nil, vmrun.ErrNotRunning
-}
-func (stubRunner) GuestCall(context.Context, string, string, any, any) error {
-	return vmrun.ErrNotRunning
-}
-func (stubRunner) DialSSH(context.Context, string) (io.ReadWriteCloser, error) {
-	return nil, vmrun.ErrNotRunning
-}
-func (stubRunner) DialDisplay(context.Context, string) (net.Conn, error) {
-	return nil, vmrun.ErrNotRunning
-}
-func (stubRunner) ExecRunning(string) int            { return 0 }
-func (stubRunner) ExecLost(string)                   {}
-func (stubRunner) Usage(string) (vmrun.Usage, error) { return vmrun.Usage{}, vmrun.ErrNotRunning }
 
 // projectDaemon starts an in-process glovd backed by a temporary %LOCALAPPDATA%\glov
 // home, matching the production layout where conversation records live under
@@ -99,54 +41,7 @@ func projectDaemon(t *testing.T) (*rpc.Client, string, string) {
 		t.Fatal(err)
 	}
 
-	secrets := &secret.Store{Dir: filepath.Join(home, "secrets"), Values: &secret.Memory{}}
-	if _, err := secrets.Set("anthropic", []string{"api.anthropic.com"}, "test-anthropic-token-0123456789", nil, ""); err != nil {
-		t.Fatal(err)
-	}
-
-	d := &daemon.Daemon{
-		Owner:   testProjectOwner,
-		Store:   store.Store{Root: home},
-		Cache:   cache,
-		Version: "test",
-		CADir:   filepath.Join(home, "egress-ca"),
-		Secrets: secrets,
-		VMs:     stubRunner{},
-		Callers: fixedCaller(testProjectOwner),
-		Prepare: func(context.Context, string, func(string)) (daemon.Image, error) {
-			return daemon.Image{Release: "ubuntu-test", BaseDisk: baseDisk}, nil
-		},
-		NewDisk: func(disk, _ string, _ uint64) error {
-			return os.WriteFile(disk, nil, 0o600)
-		},
-		Provision: func(context.Context, provision.VM, func(string)) error { return nil },
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- d.Serve(ctx, ln) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Errorf("daemon.Serve: %v", err)
-		}
-	})
-
-	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := rpc.New(conn, nil)
-	t.Cleanup(func() { client.Close() })
-	var info api.Info
-	if err := client.Call(t.Context(), api.MethodInfo, nil, &info); err != nil {
-		t.Fatal(err)
-	}
-	return client, home, cache
+	return serveDaemon(t, home, cache, baseDisk), home, cache
 }
 
 func initTestProjectRepo(t *testing.T, remoteURL string) string {
@@ -173,6 +68,47 @@ func initTestProjectRepo(t *testing.T, remoteURL string) string {
 	return root
 }
 
+func testSetup(t *testing.T, c caller, cmd command, vm, root string) *projectSetup {
+	t.Helper()
+	setup, err := newProjectSetup(c, cmd, vm, root, newRepo(root, vm), map[string]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return setup
+}
+
+// A worktree whose repository glovd does not let it share is refused before
+// the VM is created.
+func TestALiveWorktreeWhoseRepositoryCannotBeSharedMakesNoVM(t *testing.T) {
+	c, home, _ := projectDaemon(t)
+	// glovd refuses a repository in its own data directory.
+	main := filepath.Join(home, "main")
+	root := filepath.Join(t.TempDir(), "wt")
+	for _, args := range [][]string{
+		{"init", "-b", "main", main},
+		{"-C", main, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "first"},
+		{"-C", main, "worktree", "add", root},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	root, err := share.Canonical(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := project.VMName(root)
+	prof, _ := harness.Named("claude")
+	cmd := command{name: "agent", agent: agentOptions{harness: "claude", sync: api.SyncLive}}
+	if _, err := createProjectVM(t.Context(), c, cmd, testSetup(t, c, cmd, vm, root), prof, api.SyncLive, true); err == nil || !strings.Contains(err.Error(), "glovd's data directory") {
+		t.Errorf("createProjectVM = %v, want the repository refused", err)
+	}
+	var vms []api.VMInfo
+	if err := c.Call(t.Context(), api.MethodVMList, nil, &vms); err != nil || len(vms) != 0 {
+		t.Errorf("VMs = %+v, %v; want none", vms, err)
+	}
+}
+
 func TestCreateProjectVMThroughGitAllowsSessionsAndRefusesProtectedShares(t *testing.T) {
 	c, home, cache := projectDaemon(t)
 	root := initTestProjectRepo(t, "https://github.com/example/hello.git")
@@ -183,8 +119,7 @@ func TestCreateProjectVMThroughGitAllowsSessionsAndRefusesProtectedShares(t *tes
 	}
 
 	cmd := command{name: "agent", agent: agentOptions{harness: "claude", allowRemotes: true}}
-	refreshed := map[string]bool{}
-	info, err := createProjectVM(t.Context(), c, cmd, vm, root, newRepo(root, vm), prof, api.SyncGit, true, refreshed)
+	info, err := createProjectVM(t.Context(), c, cmd, testSetup(t, c, cmd, vm, root), prof, api.SyncGit, true)
 	if err != nil {
 		t.Fatalf("createProjectVM: %v", err)
 	}
@@ -261,7 +196,7 @@ func TestCreateProjectVMLiveShareAddsSessionsAndProjectShares(t *testing.T) {
 	}
 
 	cmd := command{name: "agent", egress: "open", agent: agentOptions{harness: "claude", sync: api.SyncLive}}
-	info, err := createProjectVM(t.Context(), c, cmd, vm, root, newRepo(root, vm), prof, api.SyncLive, true, map[string]bool{})
+	info, err := createProjectVM(t.Context(), c, cmd, testSetup(t, c, cmd, vm, root), prof, api.SyncLive, true)
 	if err != nil {
 		t.Fatalf("createProjectVM(--sync live): %v", err)
 	}

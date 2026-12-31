@@ -58,6 +58,8 @@ func TestARemoteNamesOneRepository(t *testing.T) {
 		"https://github.com/o/*":            "",
 		"../r":                              "",
 		"glov-px:/mnt/c/src/r":              "",
+		"git@glov.example.com:o/r.git":      "glov.example.com/o/r",
+		"git@glov-git.example.com:o/r.git":  "glov-git.example.com/o/r",
 	} {
 		p, ok := RepoOf(url)
 		if got := p.Host + "/" + p.Path; (want == "") == ok || (ok && got != want) {
@@ -115,17 +117,19 @@ func TestRemotesAreConfirmedPerProject(t *testing.T) {
 	if c, _ := r.Confirmed(`C:\P`); len(c) != 2 || c[0] != "github.com/o/a" {
 		t.Errorf("confirmed %v", c)
 	}
-	answer := func(s string) func() string { return func() string { return s } }
 	for _, c := range []struct {
 		anyNew, terminal, flag bool
 		answer                 string
-		want                   bool
+		ok                     bool
+		want, answered         bool
 	}{
-		{false, true, false, "", true}, {true, true, false, "", false}, {true, true, false, "y", true},
-		{false, true, false, "n", false}, {false, false, false, "", false}, {true, false, true, "", true},
+		{false, true, false, "", true, true, true}, {true, true, false, "", true, false, true}, {true, true, false, "y", true, true, true},
+		{false, true, false, "n", true, false, true}, {false, true, false, "", false, false, false},
+		{false, false, false, "", true, false, false}, {true, false, true, "", false, true, true},
 	} {
-		if got := ApplyRemotes(c.anyNew, c.terminal, c.flag, answer(c.answer)); got != c.want {
-			t.Errorf("%+v = %v", c, got)
+		got, answered := ApplyRemotes(c.anyNew, c.terminal, c.flag, func() (string, bool) { return c.answer, c.ok })
+		if got != c.want || answered != c.answered {
+			t.Errorf("%+v = %v, %v", c, got, answered)
 		}
 	}
 }

@@ -85,8 +85,11 @@ import Testing
         #expect(urls.compactMap(GitSignIn.repo(remote:)).map(\.text) == ["github.com/owner/app", "gitlab.example.com/team/sub/proj"])
         #expect(GitSignIn.repo(remote: "ssh://git@github.com/o/r")?.text == "github.com/o/r")
         for bad in ["/srv/git/app.git", "../app", "file:///srv/app.git", "github.com", "https://github.com/onlyowner", "https://github.com/owner/*", "git@gitlab.example.com:group/*",
-                    "https://github.com/owner/../other"] {
+                    "https://github.com/owner/../other",
+                    ProjectGit.host(vm: "app-1a2b3c") + ":/Users/me/app"] {
             #expect(GitSignIn.repo(remote: bad) == nil, "\(bad)")
         }
+        // A real host may be named much the same.
+        for host in ["glov.example.com", "glov-git.example.com"] { #expect(GitSignIn.repo(remote: "git@\(host):o/r.git")?.text == host + "/o/r") }
     }
 }

@@ -349,6 +349,9 @@ struct VMCommand: AsyncParsableCommand {
         @Flag(help: "Only create the VM: do not start it and wait for its Guest Service (a Windows install then runs on the first vm start).")
         var noStart = false
         @Flag(name: .customLong("no-sessions"), help: "With --harness: do not keep the harnesses' conversation records on this Mac (<glov home>/.sessions/<vm>).") var noSessions = false
+        /// The project and its shares, from `glov <harness>`: no options, and in vm.json from the start.
+        var project: VMConfig.Project?
+        var projectShares: [VMConfig.Share] = []
 
         /// A new Windows install rather than a registration (`--disk`) or a VZ VM.
         var installsWindows: Bool { engine == .qemu && disk == nil }
@@ -435,7 +438,35 @@ struct VMCommand: AsyncParsableCommand {
             }
         }
 
+        /// The shares glov itself gives a Linux VM, checked: the harnesses' conversation records and the project's.
+        func initialShares(_ home: GlovHome) throws -> [VMConfig.Share] {
+            var probe = VMConfig(name: name, directory: home.directory(of: name), firmwareCode: "")
+            if recordsSessions {
+                let records = HarnessSessions.share(home: home.path, vm: name)
+                for dir in [(records.hostPath as NSString).deletingLastPathComponent, records.hostPath] {
+                    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                }
+                probe = try probe.adding(try home.checkShare(records, engine: engine))
+            }
+            for share in projectShares { probe = try probe.adding(share) }
+            return probe.shares
+        }
+
         private var recordsSessions: Bool { engine == .vz && isolated && !harness.isEmpty && !noSessions }
+
+        func linuxProvisioner(image: String, guestService: String, shares: [VMConfig.Share]) throws -> LinuxProvisioner {
+            var provisioner = LinuxProvisioner(
+                name: name, image: image, cpus: cpus ?? 2, memory: memory ?? "4G",
+                diskSize: VMConfig.bytes(diskSize ?? "32G") ?? 0, guestServiceBinary: guestService)
+            provisioner.isolated = isolated
+            provisioner.storage = storage
+            provisioner.harnesses = try harnesses()
+            // A new VM has no grants yet, so nothing it holds needs confirming.
+            provisioner.egressOpen = egress == .open
+            provisioner.shares = shares
+            provisioner.project = project
+            return provisioner
+        }
 
         /// Creates the VM; true when it is one to start and wait for (a Linux VM or a Windows install, not a registered disk).
         private func make(_ home: GlovHome) async throws -> Bool {
@@ -444,39 +475,21 @@ struct VMCommand: AsyncParsableCommand {
                 guard GlovHome.isValid(name: name) else { throw HomeError.invalidName(name) }
                 guard !FileManager.default.fileExists(atPath: home.directory(of: name)) else { throw HomeError.exists(name) }
                 if let storage { try home.checkStorage(storage, for: name) }
-                // The conversation records are shared once the VM exists.
+                // No share can be added while a VM's storage is unknown.
                 if recordsSessions { try home.requireKnownStorage() }
             }
             if engine == .vz {
+                let initial = try initialShares(home)
                 // Provisioning downloads and waits for tools, so it runs off the cooperative pool.
                 let config = try await Blocking.run { [self] in
                     let guestService = try agent ?? GuestServiceDistribution.target(os: "linux").path
-                    var provisioner = LinuxProvisioner(
-                        name: name, image: try image ?? (distro ?? .ubuntu).image(), cpus: cpus ?? 2, memory: memory ?? "4G",
-                        diskSize: VMConfig.bytes(diskSize ?? "32G") ?? 0, guestServiceBinary: guestService)
-                    provisioner.isolated = isolated
-                    provisioner.storage = storage
-                    provisioner.harnesses = try harnesses()
-                    return try provisioner.create(in: home)
+                    return try linuxProvisioner(image: try image ?? (distro ?? .ubuntu).image(), guestService: guestService, shares: initial).create(in: home)
                 }
                 printStorage(config)
                 try addShares(in: home)
-                // A new VM has no grants yet, so nothing it holds needs confirming.
-                if egress == .open {
-                    _ = try home.update(name) { c in
-                        var e = c.egress ?? .init()
-                        e.open = true
-                        c.egress = e
-                    }
-                }
                 print("created \(config.directory)/vm.json (engine vz\(isolated ? ", isolated" : "")\(egress == .open ? ", egress open" : ""))")
                 if recordsSessions {
-                    let records = HarnessSessions.share(home: home.path, vm: name)
-                    for dir in [(records.hostPath as NSString).deletingLastPathComponent, records.hostPath] {
-                        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                    }
-                    try home.addShare(vm: name, records)
-                    print("conversation records: \(records.hostPath) (for review on this Mac; never resume them there)")
+                    print("conversation records: \(HarnessSessions.hostPath(home: home.path, vm: name)) (for review on this Mac; never resume them there)")
                 }
                 if isolated, egress == .open {
                     print("isolated: no network device; egress open: any public host through the egress proxy (vm configure --egress restricted for the allowlist)")

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/service"
 )
@@ -429,15 +428,6 @@ func printProgress(method string, params jsontext.Value) {
 	if method == api.NotifyProgress && json.Unmarshal(params, &p) == nil {
 		fmt.Fprintln(os.Stderr, p.Message)
 	}
-}
-
-// call shows a glovd error by its message alone, as macOS glov does.
-func call(ctx context.Context, c caller, method string, params, result any) error {
-	err := c.Call(ctx, method, params, result)
-	if pe, ok := errors.AsType[*proto.Error](err); ok {
-		return errors.New(pe.Message)
-	}
-	return err
 }
 
 // printConsole prints vm's console log, and with follow keeps printing what
