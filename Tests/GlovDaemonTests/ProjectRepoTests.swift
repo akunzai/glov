@@ -251,9 +251,9 @@ import Testing
         try await Fixture.git(["-C", f.mac, "add", "own.txt"])
         try await Fixture.git(["-C", f.mac, "-c", "user.name=Me", "-c", "user.email=me@example.com", "commit", "-q", "-m", "own"])
         let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
-        var asked = ""
-        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked = q; return false } }
-        #expect(asked.contains("make them again on main"))
+        var asked: [String] = []
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked.append(q); return false } }
+        #expect(asked.count == 2 && asked[0].contains("without them") && asked[1].contains("make them again on main"), "\(asked)")
         #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
         #expect(try await landRefs(f).isEmpty)
     }
@@ -263,13 +263,32 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: f.root) }
         try await Fixture.git(["-C", f.mac, "cherry-pick", "--skip"])
         let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
-        var asked = ""
-        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked = q; return false } }
-        #expect(asked.contains("without") && f.log.text.contains("1 commit that main lacks"))
+        var asked = "", about: String? = "-"
+        let refused = await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, c in (asked, about) = (q, c); return false } }
+        #expect(asked.contains("without it") && about == nil && f.log.text.contains("left out 1 commit of glov-t/main"))
+        #expect(refused.map { "\($0)" }?.contains("to land it too: git cherry-pick ") == true)
         #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
         try await f.repo.land(branch: nil) { _, _ in true }
         #expect(try await Fixture.git(["-C", f.guest, "log", "--format=%s", "-2"]).split(separator: "\n") == ["c.txt", "b.txt"])
         #expect(try String(contentsOfFile: f.guest + "/a.txt", encoding: .utf8) == "mac\n")
+        #expect(try await landRefs(f).isEmpty)
+    }
+
+    /// The only commit, skipped or made again as the owner's own: the owner can say that the guest is to have the branch
+    /// as it is.
+    @Test(arguments: [false, true]) func aLandWhoseCommitsAreNotRecognisedCanEnd(own: Bool) async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        try await f.commit(f.guest, "a.txt", "guest\n")
+        try await f.commit(f.mac, "a.txt", "mac\n")
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        if own {
+            try Data("both\n".utf8).write(to: URL(fileURLWithPath: f.mac + "/a.txt"))
+            try await Fixture.git(["-C", f.mac, "-c", "user.name=Me", "-c", "user.email=me@example.com", "commit", "-q", "-a", "--reset-author", "-m", "mine"])
+        } else { try await Fixture.git(["-C", f.mac, "cherry-pick", "--skip"]) }
+        try await f.repo.land(branch: nil) { q, _ in q.contains("without it") }
+        #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == Fixture.git(["-C", f.mac, "rev-parse", "main"]))
         #expect(try await landRefs(f).isEmpty)
     }
 
@@ -338,7 +357,7 @@ import Testing
         // The branch moved on since the review, and a short hash or a name is not the commit.
         for stale in [reviewed, String(now.prefix(12)), "main"] {
             do {
-                try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(stale, commit: $1); return true }
+                try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(stale, commit: try #require($1)); return true }
                 Issue.record("landed \(stale)")
             } catch {
                 #expect("\(error)".contains("the guest's branch is at \(now), not at the commit you reviewed"))
@@ -347,7 +366,7 @@ import Testing
         }
         #expect(try await Fixture.git(["-C", f.mac, "rev-parse", "main"]) == before)
         #expect(try await landRefs(f).isEmpty)
-        try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(now, commit: $1); return true }
+        try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(now, commit: try #require($1)); return true }
         #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "c.txt\nb.txt\na.txt")
     }
 

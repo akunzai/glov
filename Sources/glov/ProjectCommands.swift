@@ -38,8 +38,8 @@ extension VMCommand {
                 fetched), so the agent can push it and open a pull request with your signatures intact. The agent must not \
                 amend or rebase landed commits; new ones need another land. A commit that does not apply stops the \
                 cherry-pick for you: resolve it and git cherry-pick --continue (or --abort), then run glov vm land again, \
-                which only gives the branch back, asks before the guest loses a commit you skipped, or starts anew after \
-                an abort. A guest that committed meanwhile keeps its branch; the next land takes \
+                which gives the branch back, and asks first if it lacks any of the guest's commits; after an abort, no \
+                starts anew. A guest that committed meanwhile keeps its branch; the next land takes \
                 only what it added. Merge commits from the guest are landed by hand.
                 """)
         @Argument(help: "VM name or unique prefix.") var vm: String
@@ -58,6 +58,13 @@ extension VMCommand {
             try await report {
                 let (repo, _) = try await ProjectVM.running(vm)
                 try await repo.land(branch: branch) { question, commit in
+                    guard let commit else {
+                        guard yes == nil, isatty(STDIN_FILENO) == 1 else {
+                            throw ValidationError("not landed: whether the guest loses commits needs your answer in a terminal, without --yes")
+                        }
+                        FileHandle.standardError.write(Data(question.utf8))
+                        return VMDeletion.isYes(readLine())
+                    }
                     if let yes {
                         try ProjectRepo.reviewed(yes, commit: commit)
                         return true

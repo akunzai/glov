@@ -111,6 +111,9 @@ func runLand(ctx context.Context, c caller, vm, branch, reviewed string) error {
 		return err
 	}
 	return repo.Land(branch, func(question, commit string) error {
+		if commit == "" && (reviewed != "" || !isConsole(os.Stdin)) {
+			return errors.New("not landed: whether the guest loses commits needs your answer in a terminal, without --yes")
+		}
 		if reviewed != "" {
 			return project.Reviewed(reviewed, commit)
 		}

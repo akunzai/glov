@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -269,7 +270,9 @@ func (r *Repo) landedRef(branch string) string {
 // them, so they are the owner's commits, signed as the owner signs; then
 // the branch goes back to the guest, which may push it and open a pull
 // request with the signatures intact. confirm gets the question and the
-// guest's commit it is about, and its error ends the land with nothing changed.
+// guest's commit it is about, and its error ends the land with nothing
+// changed. The commit is "" when the question is whether the guest may lose
+// commits, which having reviewed them does not answer.
 func (r *Repo) Land(branch string, confirm func(question, commit string) error) error {
 	vm, current := r.VM, r.Branch()
 	if branch == "" {
@@ -285,11 +288,13 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	theirs, pending := "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
 
 	// A land that stopped at a conflict, now finished: only the push back
-	// is left. Aborted, it starts anew, even if the owner committed since.
+	// is left. The guest loses a commit that was not landed only if the
+	// owner says so; with none landed (an abort, or commits made again in
+	// another way), the land starts anew otherwise.
 	if sha, err := r.git("rev-parse", "--verify", "-q", pending); err == nil {
 		base, _ := r.git("rev-parse", "--verify", "-q", r.landBase(branch))
 		tip, _ := r.git("rev-parse", "HEAD")
-		if _, err := r.git("merge-base", "--is-ancestor", base, tip); err == nil && base != "" && tip != base {
+		if _, err := r.git("merge-base", "--is-ancestor", base, tip); err == nil && base != "" {
 			some, missing, err := r.landed(base, sha, r.landLimit(branch, sha))
 			if err != nil {
 				return err
@@ -297,12 +302,13 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 			if len(missing) == 0 {
 				return r.pushBack(branch, sha)
 			}
-			if some {
-				r.say("%s/%s has %s that %s lacks:\n%s", remote, branch, count(len(missing), "commit"), branch, r.describe(missing))
-				if err := confirm(fmt.Sprintf("give the guest your %s without %s? [y/N] ", branch, them(len(missing))), sha); err != nil {
-					return err
-				}
+			r.say("the land that stopped left out %s of %s/%s:\n%s", count(len(missing), "commit"), remote, branch, r.describe(missing))
+			err = confirm(fmt.Sprintf("give the guest your %s without %s? [y/N] ", branch, them(len(missing))), "")
+			if err == nil {
 				return r.pushBack(branch, sha)
+			}
+			if some {
+				return fmt.Errorf("%w; to land %s too: git cherry-pick %s, then glov vm land %s", err, them(len(missing)), strings.Join(missing, " "), vm)
 			}
 		}
 		r.git("update-ref", "-d", pending)
@@ -421,14 +427,29 @@ func (r *Repo) landLimit(branch, sha string) string {
 // A commit is landed when its content is there, or, as resolving a conflict
 // changes that, one with its author and author date, which cherry-pick keeps.
 func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err error) {
-	const author = "--format=%an%x09%ae%x09%at"
-	out, err := r.git("log", author, base+"..HEAD")
+	const format = "--format=%an%x09%ae%x09%at%x00%s"
+	out, err := r.git("log", format, base+"..HEAD")
 	if err != nil {
 		return false, nil, err
 	}
-	made := map[string]int{}
+	var made []string
 	for line := range strings.Lines(out) {
-		made[strings.TrimSpace(line)]++
+		made = append(made, strings.TrimSpace(line))
+	}
+	// take uses up the commit made from the guest's c, if there is one: the
+	// one with its subject too, or any of its author and second.
+	take := func(c string, subject bool) bool {
+		i := slices.IndexFunc(made, func(m string) bool {
+			if !subject {
+				m, _, _ = strings.Cut(m, "\x00")
+				c, _, _ = strings.Cut(c, "\x00")
+			}
+			return m == c
+		})
+		if i >= 0 {
+			made = slices.Delete(made, i, i+1)
+		}
+		return i >= 0
 	}
 	args := []string{"cherry", "HEAD", sha}
 	if limit != "" {
@@ -437,24 +458,34 @@ func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err
 	if out, err = r.git(args...); err != nil {
 		return false, nil, err
 	}
-	// Those there by content first, so that they do not count for another
-	// commit of the same second.
+	type commit struct {
+		sha, key string
+		there    bool // by content
+		done     bool
+	}
+	var commits []commit
 	lines := strings.Fields(out)
-	for _, sign := range []string{"-", "+"} {
-		for i := 0; i+1 < len(lines); i += 2 {
-			if lines[i] != sign {
-				continue
+	for i := 0; i+1 < len(lines); i += 2 {
+		key, err := r.git("log", "-1", format, lines[i+1])
+		if err != nil {
+			return false, nil, err
+		}
+		commits = append(commits, commit{sha: lines[i+1], key: strings.TrimSpace(key), there: lines[i] == "-"})
+	}
+	// The surest matches first, so that a commit does not count for another
+	// of the same second.
+	for _, subject := range []bool{true, false} {
+		for _, there := range []bool{true, false} {
+			for i := range commits {
+				if c := &commits[i]; !c.done && c.there == there && take(c.key, subject) {
+					c.done, some = true, true
+				}
 			}
-			key, err := r.git("log", "-1", author, lines[i+1])
-			if err != nil {
-				return false, nil, err
-			}
-			if made[key] > 0 {
-				made[key]--
-				some = true
-			} else if sign == "+" {
-				missing = append(missing, lines[i+1])
-			}
+		}
+	}
+	for _, c := range commits {
+		if !c.done && !c.there {
+			missing = append(missing, c.sha)
 		}
 	}
 	return some, missing, nil

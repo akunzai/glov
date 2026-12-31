@@ -173,8 +173,9 @@ public struct ProjectRepo: Sendable {
     /// `glov vm land`: the guest's new commits on `requested` (the checked-out branch by default) made again on the local
     /// branch once the owner agrees (`confirm` gets the question and the guest's commit it is about), so they are the
     /// owner's commits, signed as the owner's git config signs; then the branch goes back to the guest, which may push
-    /// it and open a pull request with the signatures intact.
-    public func land(branch requested: String?, confirm: (_ question: String, _ commit: String) async throws -> Bool) async throws {
+    /// it and open a pull request with the signatures intact. `commit` is nil when the question is whether the guest may
+    /// lose commits, which having reviewed them does not answer.
+    public func land(branch requested: String?, confirm: (_ question: String, _ commit: String?) async throws -> Bool) async throws {
         let current = await currentBranch()
         guard let branch = requested ?? current, branch == current else {
             throw Failure("check \(requested ?? "a branch") out in \(dir) first: glov vm land makes the guest's commits again on the checked-out branch")
@@ -184,18 +185,23 @@ public struct ProjectRepo: Sendable {
         }
         let theirs = "refs/remotes/\(remote)/\(branch)", pending = landRef(branch)
 
-        // A land that stopped at a conflict, now finished: only the push back is left. Aborted, it starts anew, even if
-        // the owner committed since.
+        // A land that stopped at a conflict, now finished: only the push back is left. The guest loses a commit that
+        // was not landed only if the owner says so; with none landed (an abort, or commits made again in another way), the
+        // land starts anew otherwise.
         if let sha = try? await git(["rev-parse", "--verify", "-q", pending]) {
             let base = (try? await git(["rev-parse", "--verify", "-q", landBase(branch)])) ?? ""
             let tip = (try? await git(["rev-parse", "HEAD"])) ?? ""
-            if !base.isEmpty, tip != base, await gitSucceeds(["merge-base", "--is-ancestor", base, tip]) {
+            if !base.isEmpty, await gitSucceeds(["merge-base", "--is-ancestor", base, tip]) {
                 let (some, missing) = try await landed(since: base, sha, limit: await landLimit(branch, sha))
                 if missing.isEmpty { return try await pushBack(branch, sha) }
+                let them = missing.count == 1 ? "it" : "them"
+                say("the land that stopped left out \(missing.count) commit\(missing.count == 1 ? "" : "s") of \(remote)/\(branch):\n\(await describe(missing))")
+                var refusal = "not landed"
+                do {
+                    if try await confirm("give the guest your \(branch) without \(them)? [y/N] ", nil) { return try await pushBack(branch, sha) }
+                } catch let error where !(error is Failure) { refusal = "\(error)" }
                 if some {
-                    say("\(remote)/\(branch) has \(missing.count) commit\(missing.count == 1 ? "" : "s") that \(branch) lacks:\n\(await describe(missing))")
-                    guard try await confirm("give the guest your \(branch) without \(missing.count == 1 ? "it" : "them")? [y/N] ", sha) else { throw Failure("not landed") }
-                    return try await pushBack(branch, sha)
+                    throw Failure("\(refusal); to land \(them) too: git cherry-pick \(missing.joined(separator: " ")), then glov vm land \(vm)")
                 }
             }
             await dropLandRefs(branch)
@@ -260,21 +266,28 @@ public struct ProjectRepo: Sendable {
     /// were not. A commit is landed when its content is there, or, as resolving a conflict changes that, one with its
     /// author and author date, which cherry-pick keeps.
     private func landed(since base: String, _ sha: String, limit: String) async throws -> (some: Bool, missing: [String]) {
-        let author = "--format=%an%x09%ae%x09%at"
-        var made: [String: Int] = [:]
-        for line in try await git(["log", author, base + "..HEAD"]).split(separator: "\n") { made[String(line), default: 0] += 1 }
-        let cherries = try await git(["cherry", "HEAD", sha] + (limit.isEmpty ? [] : [limit])).split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
-        var some = false, missing: [String] = []
-        // Those there by content first, so that they do not count for another commit of the same second.
-        for sign in ["-", "+"] {
-            for cherry in cherries where cherry.count == 2 && cherry[0] == sign {
-                let key = try await git(["log", "-1", author, cherry[1]])
-                if made[key, default: 0] > 0 {
-                    made[key]! -= 1
-                    some = true
-                } else if sign == "+" { missing.append(cherry[1]) }
+        let format = "--format=%an%x09%ae%x09%at%x00%s"
+        var made = try await git(["log", format, base + "..HEAD"]).split(separator: "\n").map(String.init)
+        var commits: [(sha: String, key: String, there: Bool, done: Bool)] = []  // there: by content
+        for line in try await git(["cherry", "HEAD", sha] + (limit.isEmpty ? [] : [limit])).split(separator: "\n") {
+            let parts = line.split(separator: " ").map(String.init)
+            guard parts.count == 2 else { continue }
+            commits.append((parts[1], try await git(["log", "-1", format, parts[1]]), parts[0] == "-", false))
+        }
+        var some = false
+        // The surest matches first, so that a commit does not count for another of the same second: with the subject,
+        // then by author and second alone.
+        for subject in [true, false] {
+            let key = { (s: String) in subject ? s : String(s.prefix { $0 != "\0" }) }
+            for there in [true, false] {
+                for i in commits.indices where !commits[i].done && commits[i].there == there {
+                    guard let match = made.firstIndex(where: { key($0) == key(commits[i].key) }) else { continue }
+                    made.remove(at: match)
+                    (commits[i].done, some) = (true, true)
+                }
             }
         }
+        let missing = commits.filter { !$0.done && !$0.there }.map(\.sha)
         return (some, missing)
     }
 
