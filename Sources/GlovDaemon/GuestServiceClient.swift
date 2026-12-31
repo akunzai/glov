@@ -106,15 +106,18 @@ struct GuestServiceClient: Sendable {
     struct FileEntry: Decodable, Equatable {
         var name: String
         var isDir: Bool
+        /// Nothing `file.read` can give: a link to a folder or to nothing, a special file, a name that is not UTF-8.
+        var other = false
 
-        init(name: String, isDir: Bool = false) { self.name = name; self.isDir = isDir }
+        init(name: String, isDir: Bool = false, other: Bool = false) { self.name = name; self.isDir = isDir; self.other = other }
 
         init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             name = try c.decode(String.self, forKey: .name)
             isDir = try c.decodeIfPresent(Bool.self, forKey: .isDir) ?? false
+            other = try c.decodeIfPresent(Bool.self, forKey: .other) ?? false
         }
-        private enum CodingKeys: String, CodingKey { case name, isDir }
+        private enum CodingKeys: String, CodingKey { case name, isDir, other }
     }
 
     func fileStat(_ path: String) async throws -> FileStat {

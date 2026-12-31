@@ -66,7 +66,7 @@ change.
 | `exec.stdin` | `{pid, data, eof?: bool}` | `{}` |
 | `exec.kill` | `{pid}` | `{}` (the `exec.exit` notification still follows) |
 | `file.stat` | `{path}` | `{exists, isDir, size, mtime}`; a missing path is `{exists: false, isDir: false, size: 0, mtime: null}`, not an error |
-| `file.list` | `{path}` | `{entries: [{name, isDir, size, mtime}]}` |
+| `file.list` | `{path}` | `{entries: [{name, isDir, size, mtime, other?}]}`; `other: true` is what `file.read` cannot give: a link to a folder or to nothing, a special file, a name that is not UTF-8 |
 | `file.read` | `{path, offset, length}` (length ≤ 524288) | `{data, eof}` |
 | `file.write` | `{path, offset, data, truncate?: bool, mkdirs?: bool}` | `{size}` (file size after the write) |
 | `file.remove` | `{path, recursive?: bool}` | `{}` |
@@ -108,7 +108,7 @@ change.
   request overlays it; `cwd` defaults to the user's home directory. `as: "system"` runs as root with the Guest Service's own
   environment.
 - A process ended by `exec.kill` exits with code 1 on Windows. On Linux each child leads its own process group and
-  `exec.kill` sends SIGKILL to the group; a process ended by a signal reports `128 + signal` (137 for `exec.kill`). Once the direct child exits, `exec.exit` waits for both output streams to reach EOF or up to 150 ms when a background descendant still holds stdout or stderr open; any output written afterward is drained and discarded so the descendant stays alive without a broken pipe, and `exec.exit` remains the last notification for that `pid`.
+  `exec.kill` sends SIGKILL to the group; a process ended by a signal reports `128 + signal` (137 for `exec.kill`). Once the direct child exits, `exec.exit` waits for both output streams to reach EOF, or until they stayed quiet for 150 ms in all when a background descendant still holds stdout or stderr open (time spent sending to the host does not count; at most 2 MiB more is sent); any output written afterward is drained and discarded so the descendant stays alive without a broken pipe, and `exec.exit` remains the last notification for that `pid`.
 - `power.reboot` restarts Windows (`ExitWindowsEx` with `EWX_REBOOT | EWX_FORCEIFHUNG`) after the reply: a restart, so
   never a Fast Startup shutdown, and the QEMU process stays the same. The Linux Guest Service answers -32601: the host
   reboots a Linux guest by stopping it with ACPI and starting it again (`glov vm reboot`), which works whether or not its
