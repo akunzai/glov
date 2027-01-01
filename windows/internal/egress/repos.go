@@ -230,8 +230,8 @@ func segmentsNaming(path string, repo int, names [][]string) ([]string, bool) {
 // githubNames and gitlabNames are the paths below a repository that
 // segmentsNaming takes a name after.
 var (
-	githubNames = [][]string{{"labels"}, {"branches"}, {"commits"}, {"compare"}, {"contents"}, {"releases", "tags"}, {"git", "ref"}, {"git", "refs"}, {"git", "matching-refs"}, {"git", "trees"}}
-	gitlabNames = [][]string{{"labels"}, {"releases"}, {"protected_branches"}, {"protected_tags"}, {"repository", "files"}, {"repository", "branches"}, {"repository", "tags"}, {"repository", "commits"}}
+	githubNames = [][]string{{"labels"}, {"branches"}, {"commits"}, {"compare"}, {"contents"}, {"environments"}, {"rules", "branches"}, {"releases", "tags"}, {"git", "ref"}, {"git", "refs"}, {"git", "matching-refs"}, {"git", "trees"}}
+	gitlabNames = [][]string{{"labels"}, {"releases"}, {"jobs", "artifacts"}, {"protected_branches"}, {"protected_tags"}, {"repository", "files"}, {"repository", "branches"}, {"repository", "tags"}, {"repository", "commits"}}
 )
 
 var oddPath = unknownTarget("a path with an empty, dot or encoded-slash segment")

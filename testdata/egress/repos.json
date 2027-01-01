@@ -701,6 +701,36 @@
       "host": "api.github.com",
       "path": "/repos/o%2Flabels/r/labels/a",
       "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/environments/review%2Fx/secrets/A",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/rules/branches/feat%2Fx",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/rules%2Fbranches/x",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/jobs/artifacts/refs%2Fmerge-requests%2F1%2Fhead/download",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/jobs/1%2F2/trace",
+      "target": "unknown"
     }
   ],
   "refusals": {

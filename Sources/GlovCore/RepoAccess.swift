@@ -121,8 +121,8 @@ public enum RepoAccess {
     }
 
     /// The paths below a repository that `segments` takes a name after.
-    static let githubNames = [["labels"], ["branches"], ["commits"], ["compare"], ["contents"], ["releases", "tags"], ["git", "ref"], ["git", "refs"], ["git", "matching-refs"], ["git", "trees"]]
-    static let gitlabNames = [["labels"], ["releases"], ["protected_branches"], ["protected_tags"], ["repository", "files"], ["repository", "branches"], ["repository", "tags"], ["repository", "commits"]]
+    static let githubNames = [["labels"], ["branches"], ["commits"], ["compare"], ["contents"], ["environments"], ["rules", "branches"], ["releases", "tags"], ["git", "ref"], ["git", "refs"], ["git", "matching-refs"], ["git", "trees"]]
+    static let gitlabNames = [["labels"], ["releases"], ["jobs", "artifacts"], ["protected_branches"], ["protected_tags"], ["repository", "files"], ["repository", "branches"], ["repository", "tags"], ["repository", "commits"]]
 
     static let oddPath = RepoTarget.unknown("a path with an empty, dot or encoded-slash segment")
 
