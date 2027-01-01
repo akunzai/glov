@@ -143,15 +143,23 @@ actor SecretBroker {
         let (exited, exit) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { _ in exit.yield(); exit.finish() }
         do { try process.run() } catch { throw CommandFailure(description: "cannot run \(argv[0])") }
-        let timedOut = Atomic<Bool>(false)
+        // Whichever is first: its end, or the time limit. A child of the command that holds stdout open outlives it, and
+        // its thread waits on until that ends.
+        let (ended, end) = AsyncStream<Data?>.makeStream()
+        let reading = out.fileHandleForReading
+        Thread.detachNewThread { end.yield(reading.readDataToEndOfFile()) }
         let watchdog = Task {
-            try? await Task.sleep(for: timeout)
-            if process.isRunning { timedOut.store(true, ordering: .relaxed); process.terminate() }
+            try await Task.sleep(for: timeout)
+            end.yield(nil)
         }
-        let data = await Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
+        defer { watchdog.cancel() }
+        var output: Data?
+        for await data in ended { output = data; break }
+        guard let data = output else {
+            if process.isRunning { process.terminate() }
+            throw CommandFailure(description: "\(argv[0]) did not finish within \(timeout)")
+        }
         for await _ in exited {}
-        watchdog.cancel()
-        if timedOut.load(ordering: .relaxed) { throw CommandFailure(description: "\(argv[0]) did not finish within \(timeout)") }
         guard process.terminationStatus == 0 else { throw CommandFailure(description: "\(argv[0]) exited with status \(process.terminationStatus)") }
         var text = String(decoding: data, as: UTF8.self)
         while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
