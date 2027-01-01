@@ -251,6 +251,10 @@ func githubAPI(path string) RepoTarget {
 		if len(s) >= 6 && lower[3] == "issues" && slices.Contains([]string{"timeline", "sub_issues", "sub_issue", "parent", "dependencies"}, noFormat(lower[5])) {
 			return unknownTarget("GitHub's " + lower[5] + " of an issue reaches issues of other repositories")
 		}
+		// A fork's commit is in its upstream's pull requests.
+		if len(s) >= 6 && lower[3] == "commits" && noFormat(lower[len(lower)-1]) == "pulls" {
+			return unknownTarget("GitHub's pull requests of a commit may be another repository's")
+		}
 		// compare/main...owner:branch reads a fork's branch; no branch has a
 		// colon in its name.
 		if len(s) >= 5 && lower[3] == "compare" && strings.Contains(strings.Join(s[4:], "/"), ":") {

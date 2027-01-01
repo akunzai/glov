@@ -129,6 +129,8 @@ var (
 	// repository.
 	gqlElsewhere = gqlSet("forks", "canonical", "duplicate", "closer",
 		"repositories", "repository", "search", "network", "dependencyGraphManifests",
+		// of a fork's commit or branch: its upstream's pull requests
+		"associatedPullRequests", "matchingPullRequests",
 		// issues and pull requests that may sit in other repositories
 		"subIssues", "trackedIssues", "trackedInIssues", "blockedBy", "blocking", "closingIssuesReferences",
 		"closedByPullRequestsReferences", "subject", "fromRepository", "commitRepository", "referencedSubjects",
