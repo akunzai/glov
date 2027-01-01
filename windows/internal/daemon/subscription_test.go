@@ -200,6 +200,26 @@ func TestAPastedClaudeTokenIsStoredUnderTheVMAndTheGuestGetsItsPlaceholder(t *te
 	}
 }
 
+// A revert takes a harness added since its snapshot off the list, and keeps
+// the sign-in.
+func TestASignInOfAHarnessNoLongerListedCanBeEnded(t *testing.T) {
+	d, _ := subscriptionDaemon(t)
+	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude", Value: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.Store.Load(testOwner, "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Harnesses = slices.DeleteFunc(r.Harnesses, func(h string) bool { return h == "claude" })
+	if err := d.Store.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.secretLogout(testOwner, api.SecretLoginParams{VM: "box", Harness: "claude"}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestAHarnessTheVMLacksIsRefused(t *testing.T) {
 	d, _ := subscriptionDaemon(t)
 	if _, err := d.secretLogin(testOwner, api.SecretLoginParams{VM: "box", Harness: "antigravity"}); err == nil || !strings.HasPrefix(err.Error(), "VM box has no harness antigravity") {

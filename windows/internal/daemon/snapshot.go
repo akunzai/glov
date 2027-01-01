@@ -96,7 +96,7 @@ func (d *Daemon) snapshotCreate(caller string, p api.SnapshotParams) (api.Snapsh
 	if slices.ContainsFunc(r.Snapshots, func(s store.Snapshot) bool { return s.Name == p.Name }) {
 		return api.SnapshotList{}, proto.Errorf(proto.CodeInvalidParams, "VM %s already has a snapshot %q", r.Name, p.Name)
 	}
-	r, err = d.disks(r).take(store.Snapshot{Name: p.Name, Created: time.Now().UTC().Format(time.RFC3339), Egress: cloneEgress(r.Egress)})
+	r, err = d.disks(r).take(store.Snapshot{Name: p.Name, Created: time.Now().UTC().Format(time.RFC3339), Egress: cloneEgress(r.Egress), Harnesses: new(append([]string{}, r.Harnesses...))})
 	if err != nil {
 		return api.SnapshotList{}, err
 	}
@@ -123,6 +123,11 @@ func (d *Daemon) snapshotRevert(caller string, p api.SnapshotParams) (api.VMInfo
 			narrowForMCP(&e, r.Egress)
 		}
 		r.Egress = &e
+		// The disk loses what glov vm harness add did since; glov <harness>
+		// adds again what the list does not have.
+		if s.Harnesses != nil {
+			r.Harnesses = slices.Clone(*s.Harnesses)
+		}
 	}
 	if r, err = d.disks(r).startOver(s.Name); err != nil {
 		return api.VMInfo{}, err

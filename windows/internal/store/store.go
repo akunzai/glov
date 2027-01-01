@@ -131,6 +131,9 @@ type Snapshot struct {
 	// Created is when, in RFC 3339 UTC.
 	Created string `json:"created"`
 	Egress  Egress `json:"egress"`
+	// Harnesses are the VM's then, whose setup its disk holds; nil for a
+	// snapshot taken before glov kept them.
+	Harnesses *[]string `json:"harnesses,omitzero"`
 }
 
 // Egress is an isolated VM's egress settings, with macOS vm.json's keys.
