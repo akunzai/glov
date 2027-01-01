@@ -11,6 +11,8 @@ public struct ProjectRepo: Sendable {
     let log: @Sendable (String) -> Void
     /// Extra environment variables merged into `git` invocations (used by tests to isolate global git config).
     var gitEnvironment: [String: String] = [:]
+    /// How long a guest may take over a fetch, which `glov vm stop` waits for.
+    var fetchLimit: Duration = .seconds(300)
 
     public init(dir: String, vm: String, home: GlovHome, log: @escaping @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }) {
         self.dir = dir
@@ -33,14 +35,17 @@ public struct ProjectRepo: Sendable {
     /// git in the project, its output trimmed; throws with git's stderr when it fails. It waits through a termination
     /// handler and reads the pipes off the cooperative pool (`Blocking`).
     @discardableResult
-    public func git(_ arguments: [String]) async throws -> String {
+    public func git(_ arguments: [String]) async throws -> String { try await git(arguments, limit: nil) }
+
+    /// `git`, ended after `limit`.
+    private func git(_ arguments: [String], limit: Duration?) async throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: try Self.gitPath())
         p.arguments = ["-C", dir] + arguments
         var env = ProcessInfo.processInfo.environment
         for (key, value) in gitEnvironment { env[key] = value }
         // glov's ssh_config, so git reaches glov-<vm> whether or not ~/.ssh/config includes it.
-        env["GIT_SSH_COMMAND"] = "ssh -F " + ProjectAgent.shellQuote(sshConfigPath)
+        env["GIT_SSH_COMMAND"] = "ssh -F " + ProjectAgent.shellQuote(sshConfigPath) + " -o ConnectTimeout=20 -o ServerAliveInterval=15"
         env["GIT_TERMINAL_PROMPT"] = "0"
         p.environment = env
         let out = Pipe(), err = Pipe()
@@ -51,10 +56,28 @@ public struct ProjectRepo: Sendable {
         p.terminationHandler = { _ in exit.yield(); exit.finish() }
         try p.run()
         // Both pipes at once: one left unread can fill and stall git.
-        async let output = Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
-        async let errorOutput = Blocking.run { err.fileHandleForReading.readDataToEndOfFile() }
-        let (data, errors) = await (output, errorOutput)
-        for await _ in exited {}
+        // A task of its own: git's ssh may hold them open after git was ended.
+        let (ended, end) = AsyncStream<(Data, Data)?>.makeStream()
+        Task {
+            async let output = Blocking.run { out.fileHandleForReading.readDataToEndOfFile() }
+            async let errorOutput = Blocking.run { err.fileHandleForReading.readDataToEndOfFile() }
+            let both = await (output, errorOutput)
+            for await _ in exited {}
+            end.yield(both)
+        }
+        let watchdog = limit.map { limit in
+            Task {
+                try await Task.sleep(for: limit)
+                end.yield(nil)
+            }
+        }
+        defer { watchdog?.cancel() }
+        var result: (Data, Data)?
+        for await both in ended { result = both; break }
+        guard let (data, errors) = result else {
+            p.terminate()
+            throw Failure("git \(arguments.prefix(2).joined(separator: " ")) failed: the guest did not finish within \(limit ?? .zero)")
+        }
         guard p.terminationStatus == 0 else {
             let detail = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw Failure("git \(arguments.prefix(2).joined(separator: " ")) failed" + (detail.isEmpty ? "" : ": \(detail)"))
@@ -73,7 +96,33 @@ public struct ProjectRepo: Sendable {
     /// Fetches from the guest. The guest's branches land only under refs/remotes/glov-<vm>/*; git runs no hook of the
     /// guest's, and glov keeps it from following the guest's `.gitmodules` into submodule fetches.
     private func fetchGuest() async throws {
-        try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", remote])
+        let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", remote], limit: fetchLimit) }
+        do { try await fetch() } catch {
+            guard await moveReplaced() else { throw error }
+            try await fetch()
+        }
+    }
+
+    /// Renames the fetched branches the guest no longer has whose names keep git from fetching others: feature, once it is
+    /// feature/x. They stay, as they may hold the only copy of commits that were not landed. Whether there were any.
+    private func moveReplaced() async -> Bool {
+        let prefix = "refs/remotes/\(remote)/"
+        guard let listed = try? await git(["ls-remote", "--heads", remote], limit: fetchLimit),
+            let have = try? await git(["for-each-ref", "--format=%(objectname) %(refname)", prefix])
+        else { return false }
+        let heads = Set(listed.split(separator: "\n").compactMap { $0.split(separator: "\t").last.map { String($0.dropFirst("refs/heads/".count)) } })
+        var moved = false
+        for line in have.split(separator: "\n") {
+            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            let (id, branch) = (parts[0], String(parts[1].dropFirst(prefix.count)))
+            guard !heads.contains(branch), heads.contains(where: { $0.hasPrefix(branch + "/") || branch.hasPrefix($0 + "/") }) else { continue }
+            let kept = branch.replacingOccurrences(of: "/", with: "-") + "-glov-replaced-" + id.prefix(7)
+            guard await gitSucceeds(["update-ref", prefix + kept, id]), await gitSucceeds(["update-ref", "-d", parts[1], id]) else { continue }
+            moved = true
+            say("the guest replaced its branch \(branch) with others; what was fetched of it is now \(remote)/\(kept)")
+        }
+        return moved
     }
 
     /// Sets up git's way into the VM: its host in glov's ssh_config (and an Include in ~/.ssh/config once the owner
