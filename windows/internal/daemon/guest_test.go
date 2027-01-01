@@ -10,6 +10,7 @@ import (
 
 	"github.com/akunzai/glov/guest/proto"
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/store"
 )
 
@@ -164,5 +165,41 @@ func TestStats(t *testing.T) {
 func TestLaunchInstallLeavesTheServiceCgroupOnSystemd(t *testing.T) {
 	if got := launchInstall(store.Record{})[0]; got[0] != "systemd-run" || !slices.Contains(got, guestStaged) {
 		t.Errorf("launchInstall() = %q", got)
+	}
+}
+
+func TestGuestUpdateDoesNotSayToWaitForALiveShare(t *testing.T) {
+	f, call := lifecycle(t)
+	installed := "old guest"
+	f.execOut = fakeGuestFiles(f, &installed)
+	f.guestSync = (&fakeGuestSync{}).answer
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(call(api.MethodVMStart, api.VMParams{VM: "dev"}, nil))
+	must(call(api.MethodShareAdd, api.ShareAddParams{VM: "dev", Share: share.Share{Name: "src", HostPath: `C:\src\Live`, Mode: share.Live}}, nil))
+	must(call(api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: "dev", Name: "src", Agent: api.LiveAgent}, nil))
+
+	err := call(api.MethodGuestUpdate, api.GuestUpdateParams{VM: "dev"}, nil)
+	if want := "VM dev keeps live shares in step (src), which go on after the update: glov vm guest update dev --force"; err == nil || !strings.HasSuffix(err.Error(), ": "+want) {
+		t.Errorf("update with a live share = %v, want %q", err, want)
+	}
+	// A job does end: that is what to wait for.
+	f.mu.Lock()
+	f.jobs = 1
+	f.mu.Unlock()
+	err = call(api.MethodGuestUpdate, api.GuestUpdateParams{VM: "dev"}, nil)
+	if want := "VM dev is busy (1 exec job), which restarting the Guest Service cuts off: wait for it, or glov vm guest update dev --force; its live shares (src) need --force too, and go on after the update"; err == nil || !strings.HasSuffix(err.Error(), ": "+want) {
+		t.Errorf("update with a live share and a job = %v, want %q", err, want)
+	}
+	if installed != "old guest" {
+		t.Error("a refused update installed")
+	}
+	must(call(api.MethodGuestUpdate, api.GuestUpdateParams{VM: "dev", Force: true, Timeout: 5}, nil))
+	if installed != newGuest {
+		t.Errorf("installed %q", installed)
 	}
 }

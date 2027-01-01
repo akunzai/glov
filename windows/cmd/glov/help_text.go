@@ -461,7 +461,8 @@ SHA-256, without changing the VM`},
 wait until it answers (default 120 s), without a
 reboot; nothing changes when the SHA-256 matches; it
 is refused while exec jobs or a share sync run, which
---force cuts off`},
+--force cuts off, and while live shares are kept in
+step, which go on after an update with --force`},
 	}},
 	{path: "vm stats", summary: "Show the host's memory and each running VM's resource use", forms: []helpForm{
 		{"vm stats [<vm>] [--watch] [--json]", `Show the host's memory and each running VM's CPU use
