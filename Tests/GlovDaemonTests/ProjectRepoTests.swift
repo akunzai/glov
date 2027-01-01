@@ -530,6 +530,38 @@ import Testing
         #expect(try await Fixture.git(["-C", f.mac, "status", "--porcelain"]).isEmpty)
     }
 
+    /// The owner undid and redid what the guest then undid.
+    @Test func aGuestsChangeIsNotTakenForAnotherOfTheOwners() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["q.txt"])
+        try Data("dirty\n".utf8).write(to: URL(fileURLWithPath: f.guest + "/a.txt"))
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        try await Fixture.git(["-C", f.guest, "checkout", "-q", "a.txt"])
+        for dir in [f.mac, f.mac, f.guest] { try await Fixture.git(["-C", dir, "revert", "--no-edit", "HEAD"]) }
+        var asked = ""
+        try await f.repo.land(branch: nil) { q, _ in asked = q; return true }
+        #expect(asked.contains("make them again"))
+        for dir in [f.mac, f.guest] { #expect(!FileManager.default.fileExists(atPath: dir + "/q.txt")) }
+    }
+
+    @Test func theGuestsCommitsAreReplacedOnlyAfterAsking() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        _ = await f.repo.fetch(branch: nil)
+        try await f.commit(f.mac, "own.txt", "own\n")
+        try await Fixture.git(["-C", f.mac, "cherry-pick", "glov-t/main"])
+        let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
+        var asked = ""
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { q, _ in asked = q; return false } }
+        #expect(asked.contains("give the guest your main in place of it?"))
+        #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
+        try await f.commit(f.guest, "c.txt", "c\n")
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(f.log.text.contains("without 1 commit, whose changes main has already"))
+    }
+
     /// The first was landed, with its revert.
     @Test func aCommitMadeAgainAfterItsRevertWasLandedIsNotLost() async throws {
         let f = try await Fixture()

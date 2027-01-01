@@ -849,3 +849,61 @@ func TestABranchTheGuestRenamedIsNotLanded(t *testing.T) {
 	p.in(p.guest, "branch", "-m", "feature")
 	p.refused(p.Land("", agree), "no longer has a branch main")
 }
+
+// The owner undid and redid what the guest then undid, or another change than
+// the one the guest made again.
+func TestAGuestsChangeIsNotTakenForAnotherOfTheOwners(t *testing.T) {
+	t.Parallel()
+	for _, other := range []bool{false, true} {
+		p := newPair(t)
+		revert := func(dir, commit string) {
+			p.in(dir, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "revert", "--no-edit", commit)
+		}
+		p.guestCommits("q.txt")
+		if other {
+			revert(p.guest, "HEAD")
+			p.commit(p.guest, "w.txt", "w\n")
+		}
+		p.write(p.guest, "a.txt", "dirty\n")
+		p.refused(p.Land("", agree), "the guest did not take it back")
+		p.in(p.guest, "checkout", "-q", "a.txt")
+		revert(p.Dir, "HEAD")
+		revert(p.Dir, "HEAD")
+		if other {
+			revert(p.guest, "HEAD~1")
+		} else {
+			revert(p.guest, "HEAD")
+		}
+		p.log = nil
+		if err := p.Land("", agree); err != nil {
+			t.Fatal(err)
+		}
+		p.said("has 1 commit for main")
+		for _, dir := range []string{p.Dir, p.guest} {
+			if _, err := os.Stat(filepath.Join(dir, "q.txt")); (err == nil) != other {
+				t.Errorf("other %v: q.txt: %v", other, err)
+			}
+		}
+	}
+}
+
+func TestTheGuestsCommitsAreReplacedOnlyAfterAsking(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.commit(p.Dir, "own.txt", "own\n")
+	p.in(p.Dir, "cherry-pick", "glov-t/main")
+	before := p.in(p.guest, "rev-parse", "main")
+	p.refused(p.Land("", func(q, _ string) error { return errors.New(q) }), "give the guest your main in place of it?")
+	if got := p.in(p.guest, "rev-parse", "main"); got != before {
+		t.Errorf("the guest is at %s", got)
+	}
+	p.commit(p.guest, "c.txt", "c\n")
+	p.log = nil
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("has 1 commit for main")
+	p.said("without 1 commit, whose changes main has already")
+}
