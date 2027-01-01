@@ -142,12 +142,19 @@ func (d *Daemon) delete(ctx context.Context, caller string, p api.DeleteParams) 
 			slog.Warn("revoking the VM's access", "vm", r.Name, "err", err)
 		}
 	}
-	if err := removeDir(d.Store, r.Name); err != nil {
-		return api.VMDeleted{}, err
+	gone := removeDir(d.Store, r.Name)
+	if _, err := d.Store.Load(r.Owner, r.Name); gone != nil && err == nil {
+		return api.VMDeleted{}, gone // to be tried again
 	}
+	// Without its record the VM is gone and there is no other try, whatever
+	// else is left.
 	d.dropPeersOf(r)
 	res := api.VMDeleted{LeftStorage: left}
 	res.RemovedTokens, res.LeftTokens = d.dropTokensOf(r)
+	if gone != nil {
+		slog.Warn("files of a deleted VM stay", "vm", r.Name, "err", gone)
+		res.LeftFiles = fmt.Sprintf("%s: %v", d.Store.Dir(r.Name), gone)
+	}
 	slog.Info("VM deleted", "vm", r.Name)
 	return res, nil
 }
