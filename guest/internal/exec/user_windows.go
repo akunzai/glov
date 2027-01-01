@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf16"
 	"unsafe"
 
@@ -111,6 +112,10 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	desktop, _ := windows.UTF16PtrFromString(`winsta0\default`)
 	envBlock := envToBlock(env)
 
+	// The process gets every inheritable handle there is, so not while another
+	// start has its own: it would hold that one's output open.
+	startMu.Lock()
+	defer startMu.Unlock()
 	inR, inW, err := newPipe(false)
 	if err != nil {
 		return nil, nil, err
@@ -147,8 +152,7 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
 	// shortcut: inheritHandles=true passes every inheritable handle of the
-	// Guest Service; the only ones are the three pipe ends above and starts are
-	// serialised by the request loop.
+	// Guest Service; the only ones are the three pipe ends above (startMu).
 	if err := windows.CreateProcessAsUser(tok, exePtr, cmdPtr, nil, nil, true,
 		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED, &envBlock[0], dirPtr, &si, &pi); err != nil {
 		return fail(err)
@@ -187,6 +191,8 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	windows.CloseHandle(inW) // the child sees end-of-file at once
 	return c, nil, nil
 }
+
+var startMu sync.Mutex
 
 // newPipe makes a pipe whose child end is inheritable. The parent end is the
 // write end when parentReads is false.
