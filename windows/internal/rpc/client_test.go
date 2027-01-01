@@ -187,3 +187,43 @@ func TestCallStopsWhenContextEnds(t *testing.T) {
 		t.Fatalf("err = %v, want DeadlineExceeded", err)
 	}
 }
+
+func TestAPeerThatStopsReadingHoldsNoCallPastItsEnd(t *testing.T) {
+	defer func(d time.Duration) { writeGrace = d }(writeGrace)
+	writeGrace = 50 * time.Millisecond
+	host, guest := net.Pipe() // no buffer, and nobody reads
+	defer guest.Close()
+	c := New(host, nil)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			cctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			errs <- c.Call(cctx, "guest.info", nil, nil)
+		}()
+	}
+	for range 2 {
+		select {
+		case err := <-errs:
+			if err == nil {
+				t.Error("a call nobody read succeeded")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a call is still waiting")
+		}
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the connection is still up")
+	}
+}
+
+func TestACallThatEndedIsNotSent(t *testing.T) {
+	c := newPair(t, func(r fakeRequest) []any { t.Errorf("sent %s", r.Method); return nil }, nil)
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.Call(cctx, "vm.delete", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+}

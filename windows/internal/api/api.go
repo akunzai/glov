@@ -728,7 +728,10 @@ type VMDeleted struct {
 	LeftTokens    []string `json:"leftTokens,omitempty"`
 	// LeftStorage is the VM's folder outside glovd's data directory when it
 	// stays, without the VM's disks, for the files in it that are not glov's.
-	LeftStorage  string        `json:"leftStorage,omitempty"`
+	LeftStorage string `json:"leftStorage,omitempty"`
+	// LeftFiles says which of the VM's files could not be removed, and why.
+	// The VM is gone all the same.
+	LeftFiles    string        `json:"leftFiles,omitempty"`
 	PrunedImages []PrunedImage `json:"prunedImages,omitzero"`
 }
 

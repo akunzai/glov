@@ -139,6 +139,8 @@ func TestASignInWrittenIntoTheOriginStaysOnTheHost(t *testing.T) {
 		"https://me:ghp_x@github.com/o/r.git":       "https://github.com/o/r.git",
 		"https://oauth2@gitlab.example.com/o/r.git": "https://gitlab.example.com/o/r.git",
 		"https://github.com/o/r.git":                "https://github.com/o/r.git",
+		"https://me:pa^ss@github.com/o/r.git":       "https://github.com/o/r.git",
+		"HTTPS://me:p%ss@w@github.com/o/r.git":      "HTTPS://github.com/o/r.git",
 		"https://ghp_x@github.com/o/r.git":          "https://github.com/o/r.git",
 		"ssh://git@github.com/o/r.git":              "ssh://git@github.com/o/r.git",
 		"git@github.com:o/r.git":                    "git@github.com:o/r.git",

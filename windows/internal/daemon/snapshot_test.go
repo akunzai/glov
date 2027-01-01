@@ -112,12 +112,18 @@ func TestSnapshots(t *testing.T) {
 	// Revert: a fresh disk on the snapshot, its allowlist back.
 	write("three")
 	setAllow("a.example", "b.example", "c.example")
+	added, _ := f.st.Load(me, "dev")
+	added.Harnesses = []string{"codex"}
+	f.st.Save(added)
 	made = nil
 	var vm api.VMInfo
 	if err := call(api.MethodSnapshotRevert, api.SnapshotParams{VM: "dev", Name: "before"}, &vm); err != nil || vm.Name != "dev" {
 		t.Fatalf("revert = %+v, %v", vm, err)
 	}
 	r, _ := f.st.Load(me, "dev")
+	if len(r.Harnesses) != 0 {
+		t.Errorf("a harness the disk no longer has is still listed: %v", r.Harnesses)
+	}
 	if read(disk) != "" || !slices.Equal(made, []string{"next-1-before.vhdx<snapshots/before/disk.vhdx"}) || r.Head != "before" || r.Disk != 1 ||
 		!slices.Equal(r.Egress.Allow, []string{"a.example"}) {
 		t.Errorf("after revert: disk %q, made %v, head %q, disk count %d, allow %v", read(disk), made, r.Head, r.Disk, r.Egress.Allow)

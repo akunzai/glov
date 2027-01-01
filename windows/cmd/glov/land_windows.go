@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/project"
@@ -93,7 +94,10 @@ func fetchStopped(ctx context.Context, c caller, info api.VMInfo, yes bool) erro
 		err = projectFetch(ctx, c, info)
 	}
 	fmt.Fprintf(os.Stderr, "stopping %s\n", info.Name)
-	if stopErr := call(ctx, c, api.MethodVMStop, api.StopParams{VM: info.Name}, &info); err == nil {
+	// Ctrl+C during the wait must not leave it running.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if stopErr := call(stopCtx, c, api.MethodVMStop, api.StopParams{VM: info.Name}, &info); err == nil {
 		err = stopErr
 	}
 	if err != nil {
