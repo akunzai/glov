@@ -907,3 +907,23 @@ func TestTheGuestsCommitsAreReplacedOnlyAfterAsking(t *testing.T) {
 	p.said("has 1 commit for main")
 	p.said("without 1 commit, whose changes main has already")
 }
+
+// git's own comparison sees no change at all in either.
+func TestAnotherCommitOfAnIgnoredSubmoduleIsAnotherChange(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.write(p.Dir, ".gitmodules", "[submodule \"sub\"]\n\tpath = sub\n\turl = ../sub\n\tignore = all\n")
+	p.in(p.Dir, "add", ".gitmodules")
+	bump := func(dir, to string) {
+		p.in(dir, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat(to, 40)+",sub")
+		p.in(dir, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "sub "+to)
+	}
+	bump(p.Dir, "1")
+	p.guestCommits()
+	bump(p.guest, "2")
+	bump(p.Dir, "3")
+	p.Fetch("")
+	if got, err := p.Unlanded(); err != nil || !slices.Equal(got, []string{"glov-t/main: 1 commit main lacks"}) {
+		t.Errorf("Unlanded = %q, %v", got, err)
+	}
+}

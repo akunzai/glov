@@ -133,3 +133,14 @@ func TestFitter(t *testing.T) {
 		t.Error("a failure after a success is not the first")
 	}
 }
+
+// The hand moved between the two presses, not while the button was down.
+func TestADoubleClickNearTheFirstIsNoDrag(t *testing.T) {
+	var m Pointer
+	m.Press("left", image.Pt(100, 100), false, Ticket{})
+	m.Release("left", image.Pt(100, 100), Ticket{})
+	m.Press("left", image.Pt(106, 100), true, Ticket{})
+	if op, ok := m.Release("left", image.Pt(107, 100), Ticket{}); !ok || op.Method != api.MethodClick || op.X != 100 {
+		t.Errorf("second click = %+v, %v", op, ok)
+	}
+}

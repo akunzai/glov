@@ -407,7 +407,7 @@ public struct ProjectRepo: Sendable {
     /// Prints a line for each commit of the range `$2` on the side `$1` whose change the other side has too, with an ID of
     /// that change first.
     private static let patchIDs = #"!f() { git rev-list --no-merges --cherry-mark "$1" "$2" | sed -n 's/^=//p' |"#
-        + " git diff-tree --stdin -p --no-ext-diff --no-textconv | git patch-id --stable; }; f"
+        + " git diff-tree --stdin -p --no-ext-diff --no-textconv --ignore-submodules=none | git patch-id --stable; }; f"
 
     /// The commits of `theirs` that `ours` lacks, by hash, oldest first, after `limit` if set.
     private func commits(_ ours: String, _ theirs: String, limit: String) async -> [String] {

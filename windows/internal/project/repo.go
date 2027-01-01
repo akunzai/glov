@@ -553,7 +553,7 @@ func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
 // patchIDs prints a line for each commit of the range $2 on the side $1 whose
 // change the other side has too, with an ID of that change first.
 const patchIDs = `!f() { git rev-list --no-merges --cherry-mark "$1" "$2" | sed -n 's/^=//p' |` +
-	` git diff-tree --stdin -p --no-ext-diff --no-textconv | git patch-id --stable; }; f`
+	` git diff-tree --stdin -p --no-ext-diff --no-textconv --ignore-submodules=none | git patch-id --stable; }; f`
 
 // cherry is git cherry, which marks a commit of theirs "-" when branch has one
 // with its content. Unless both made each such change as often, none is taken to

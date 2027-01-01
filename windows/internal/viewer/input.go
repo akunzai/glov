@@ -88,6 +88,7 @@ const dragDistance = 4
 type Pointer struct {
 	button string // pressed, or empty
 	at     image.Point
+	from   image.Point // where the button went down, which at need not be
 	ticket Ticket
 	// clicked is the last click, whose place a double click keeps.
 	clicked image.Point
@@ -103,6 +104,7 @@ func (m *Pointer) Press(button string, p image.Point, double bool, t Ticket) {
 	if m.button != "" {
 		return
 	}
+	m.from = p
 	if by := p.Sub(m.clicked); double && max(by.X, -by.X)+max(by.Y, -by.Y) < 4*dragDistance {
 		p = m.clicked
 	}
@@ -119,7 +121,7 @@ func (m *Pointer) Release(button string, p image.Point, t Ticket) (op Op, ok boo
 	if m.ticket != t {
 		return op, false
 	}
-	if by := p.Sub(m.at); max(by.X, -by.X)+max(by.Y, -by.Y) >= dragDistance {
+	if by := p.Sub(m.from); max(by.X, -by.X)+max(by.Y, -by.Y) >= dragDistance {
 		return Op{Method: api.MethodDrag, X: m.at.X, Y: m.at.Y, ToX: p.X, ToY: p.Y, Button: button}, true
 	}
 	m.clicked = m.at

@@ -76,6 +76,8 @@ final class ScreenView: NSView {
     private static let noPointer = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: .zero)
     private var downButton = "left"
     private var clicked: (Int, Int)?
+    /// Where the button went down, which `dragStart` need not be.
+    private var pressed = (0, 0)
     private var wheel = WheelTurn()
 
     override var acceptsFirstResponder: Bool { true }
@@ -158,6 +160,7 @@ final class ScreenView: NSView {
         // The guest pairs two clicks itself: the second is another single one, at the very place of the first.
         var at = (p.x, p.y)
         if e.clickCount > 1, let c = clicked, abs(c.0 - at.0) + abs(c.1 - at.1) < 16 { at = c }
+        pressed = (p.x, p.y)
         dragStart = (at, ticket)
         downButton = button
     }
@@ -166,7 +169,7 @@ final class ScreenView: NSView {
     private func end(_ e: NSEvent) {
         guard let start = dragStart, start.ticket == inputTicket(), let p = point(e, clamping: true) else { dragStart = nil; return }
         let s = start.point
-        if abs(p.x - s.0) + abs(p.y - s.1) < 4 {
+        if abs(p.x - pressed.0) + abs(p.y - pressed.1) < 4 {
             clicked = s
             send(.click(x: s.0, y: s.1, button: downButton, count: 1))
         } else {
