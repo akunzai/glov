@@ -276,6 +276,9 @@ func run(cmd command) error {
 			repo.Forget()
 		}
 		fmt.Println("deleted", cmd.vm)
+		if res.LeftFiles != "" {
+			fmt.Printf("some of its files could not be removed and can go by hand: %s\n", printable(res.LeftFiles))
+		}
 		if res.LeftStorage != "" {
 			fmt.Printf("kept %s: it holds files that are not the VM's\n", res.LeftStorage)
 		}
@@ -408,6 +411,8 @@ const createWaitTimeout = 900
 
 // longCommands run without glov's 30 s limit.
 var longCommands = map[string]bool{"agent": true, "vm land": true, "vm create": true, "vm console": true, "vm stop": true, "vm reboot": true, "vm wait": true, "exec": true, "cp": true, "ssh": true, "share sync": true, "share status": true,
+	// These ask first, and delete may start the VM to fetch from it.
+	"vm delete": true, "vm configure": true, "secret grant": true, "secret set": true,
 	// allow asks first; remove waits for the commands it stops.
 	"peer allow": true, "peer remove": true,
 	"guest update": true, "stats": true, "snapshot delete": true, "harness install": true, "harness add": true,
