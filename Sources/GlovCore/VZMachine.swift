@@ -37,6 +37,26 @@ public enum VZConfiguration {
         try? fm.moveItem(atPath: config.consoleLogPath, toPath: config.previousConsoleLogPath)
     }
 
+    /// What one boot's console log may hold.
+    static let consoleLogLimit = 64 << 20
+
+    /// Makes the file `path` and returns what writes to it. Past `limit` the rest is dropped: the guest decides what it
+    /// writes to its console, and the file is outside the disk size it was given.
+    static func cappedLog(_ path: String, limit: Int = consoleLogLimit) throws -> FileHandle {
+        FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        let pipe = Pipe()
+        let reading = pipe.fileHandleForReading
+        Thread.detachNewThread {
+            var left = limit
+            while let data = try? reading.read(upToCount: 1 << 16), !data.isEmpty {
+                if left > 0 { try? file.write(contentsOf: data.prefix(left)) }
+                left -= min(left, data.count)
+            }
+        }
+        return pipe.fileHandleForWriting
+    }
+
     /// `config.cpus` within what VZ allows.
     static func cpuCount(_ cpus: Int) -> Int {
         min(max(cpus, VZVirtualMachineConfiguration.minimumAllowedCPUCount), VZVirtualMachineConfiguration.maximumAllowedCPUCount)
@@ -91,8 +111,7 @@ public enum VZConfiguration {
         }
 
         keepPreviousConsoleLog(config)
-        FileManager.default.createFile(atPath: config.consoleLogPath, contents: nil, attributes: [.posixPermissions: 0o600])
-        let log = try FileHandle(forWritingTo: URL(fileURLWithPath: config.consoleLogPath))
+        let log = try cappedLog(config.consoleLogPath)
         let console = VZVirtioConsoleDeviceSerialPortConfiguration()
         console.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: log)
         c.serialPorts = [console]
@@ -234,8 +253,8 @@ public actor VZMachine: Machine {
     }
 
     /// A live snapshot: pauses the guest, saves its machine state, clones the disk and the variable store, resumes it.
-    /// `egress` is the VM's policy now, which may have changed since this machine started.
-    public func createSnapshot(_ name: String, egress: VMConfig.Egress?) async throws {
+    /// `egress` and `harnesses` are the VM's now, which may have changed since this machine started.
+    public func createSnapshot(_ name: String, egress: VMConfig.Egress?, harnesses: [String]?) async throws {
         guard let vm, vm.state == .running else { throw GlovError.notRunning }
         let staging = try VZSnapshots.begin(config, name: name)
         let state = VZSnapshots.stagedStatePath(config, name)
@@ -247,7 +266,7 @@ public actor VZMachine: Machine {
                 vm.saveMachineStateTo(url: URL(fileURLWithPath: state)) { error in if let error { c.resume(throwing: error) } else { c.resume() } }
             }
             let size = (try FileManager.default.attributesOfItem(atPath: state)[.size] as? NSNumber)?.intValue ?? 0
-            try VZSnapshots.commit(config, name: name, staging: staging, stateSize: max(size, 1), egress: egress)
+            try VZSnapshots.commit(config, name: name, staging: staging, stateSize: max(size, 1), egress: egress, harnesses: harnesses)
         } catch {
             VZSnapshots.discard(config, name: name)
             if paused { try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in vm.resume { c.resume(with: $0) } } }

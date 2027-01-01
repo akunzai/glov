@@ -208,6 +208,7 @@ struct QEMUEngine: VMEngine {
         let known = try await Snapshots.listStopped(config)
         guard let found = known.first(where: { $0.name == snapshot }) else { throw SnapshotError.notFound(snapshot, known: known.map(\.name)) }
         if found.live {
+            try await Snapshots.requireLoadable(config, name: snapshot)
             try await Snapshots.requireMachine(config, name: snapshot)
             return .start(keepGuestService: false)
         }
@@ -279,7 +280,7 @@ struct VZEngine: VMEngine {
     }
 
     func createSnapshot(_ snapshot: String, of config: VMConfig, running machine: (any Machine)?) async throws {
-        if let vm = await running(machine) { return try await vm.createSnapshot(snapshot, egress: config.egress) }
+        if let vm = await running(machine) { return try await vm.createSnapshot(snapshot, egress: config.egress, harnesses: config.harnesses) }
         try VZSnapshots.createStopped(config, name: snapshot)
     }
 

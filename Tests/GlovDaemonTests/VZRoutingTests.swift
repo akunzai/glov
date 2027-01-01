@@ -102,8 +102,10 @@ private struct MixedFixture {
         // the sign-ins are today's, with their grants and hosts, whichever came first.
         #expect(try f.home.loadConfig("iso").egress == .init(
             allow: ["api.anthropic.com", "auth.openai.com", "chatgpt.com"], secrets: ["github", "iso.codex.access", "iso.codex.refresh"], subscriptions: ["codex"]))
-        try f.home.update("iso") { $0.egress?.secrets = nil; $0.egress?.subscriptions = nil }
+        try f.home.update("iso") { $0.egress?.secrets = nil; $0.egress?.subscriptions = nil; $0.harnesses = ["codex"] }
         _ = try await f.client.call(Method.snapshotRevert, ["vm": "iso", "name": "ready"])
+        // The setup of a harness added since is gone with the disk.
+        #expect(try f.home.loadConfig("iso").harnesses == nil)
         #expect(try f.home.loadConfig("iso").egress?.secrets == nil && f.home.loadConfig("iso").egress?.subscriptions == nil)
 
         // A snapshot from before snapshots kept the policy leaves the current one alone.

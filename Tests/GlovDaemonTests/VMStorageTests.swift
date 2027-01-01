@@ -77,7 +77,7 @@ import Testing
         try Data("before".utf8).write(to: URL(fileURLWithPath: disk))
         try VZSnapshots.createStopped(config, name: "s")
         #expect(try files(f.drive + "/ext/snapshots/s") == ["disk.img"])
-        #expect(try files(config.snapshotsDirectory + "/s") == ["efi-vars.fd", "egress.json", "snapshot.json"])
+        #expect(try files(config.snapshotsDirectory + "/s") == ["efi-vars.fd", "egress.json", "harnesses.json", "snapshot.json"])
         try Data("after".utf8).write(to: URL(fileURLWithPath: disk))
         try VZSnapshots.revertStopped(config, name: "s")
         #expect(FileManager.default.contents(atPath: disk) == Data("before".utf8))
