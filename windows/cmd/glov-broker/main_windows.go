@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -59,7 +58,7 @@ func main() {
 	r := &runner{data: *data, s: &broker.Server{
 		Owners: &broker.Owners{Path: filepath.Join(*data, "owners.json")}, HCS: broker.HCSSystems{}, Version: version,
 		Networks: &broker.NATNetworks{Host: broker.HCN{}}, Certificate: &broker.DisplayCertificate{Host: broker.MachineCerts{}},
-		SignedIn: broker.SignedIn,
+		SignedIn: broker.SignedIn, Left: broker.Left,
 	}}
 	if isService {
 		if err := svc.Run(broker.ServiceName, r); err != nil {
@@ -157,11 +156,8 @@ func (r *runner) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<-
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svc.SessionChange:
-				if c.EventType == windows.WTS_SESSION_LOGOFF && c.EventData != 0 {
-					// EventData points at a WTSSESSION_NOTIFICATION the
-					// service manager owns for the call.
-					session := (*windows.WTSSESSION_NOTIFICATION)(unsafe.Add(nil, c.EventData)).SessionID
-					go r.s.SignedOut(ctx, session)
+				if c.EventType == windows.WTS_SESSION_LOGOFF {
+					go r.s.LoggedOff(ctx)
 				}
 			case svc.PreShutdown:
 				if preShutdown {

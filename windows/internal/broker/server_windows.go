@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"sync"
 	"time"
@@ -90,6 +91,9 @@ type Server struct {
 	// SignedIn reports whether sid is signed in to a session other than
 	// except; nil counts only the sessions callers came from.
 	SignedIn func(sid string, except uint32) bool
+	// Left reports whether the user sid is no longer signed in to session;
+	// false when that cannot be told.
+	Left func(session uint32, sid string) bool
 }
 
 // Methods returns the handlers for one connection from c. The returned
@@ -565,6 +569,37 @@ func (s *Server) start(conn *connVMs, c Caller, id string) error {
 	}
 	slog.Info("VM started", "id", id, "user", c.SID)
 	return nil
+}
+
+// signOutWait is how long Windows may take to end a session it said is being
+// signed out.
+const signOutWait = 2 * time.Minute
+
+// LoggedOff is SignedOut for the sessions that end around now. Which one a
+// notice of Windows is about stands in memory that is its own only while the
+// handler runs, and x/sys calls us after that: so each session is looked at.
+// https://learn.microsoft.com/windows/win32/api/winsvc/nc-winsvc-lphandler_function_ex
+func (s *Server) LoggedOff(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, signOutWait)
+	defer cancel()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		s.mu.Lock()
+		sessions := maps.Clone(s.sessions)
+		s.mu.Unlock()
+		for session, sid := range sessions {
+			if s.Left(session, sid) {
+				// Not ctx: a guest may take longer to shut down.
+				go s.SignedOut(context.WithoutCancel(ctx), session)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // SignedOut stops the VMs of the user who called from session, unless

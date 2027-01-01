@@ -287,6 +287,25 @@ func TestReleaseRefusesARunningVMAndForgetsAStoppedOne(t *testing.T) {
 	}
 }
 
+func TestALogOffStopsTheVMsOfTheSessionThatEnded(t *testing.T) {
+	s, h := newServer(t)
+	a, _ := connect(t, s, alice, 1)
+	b, _ := connect(t, s, bob, 2)
+	ida, idb := newID(t, a), newID(t, b)
+	boot(t, a, ida, true)
+	boot(t, b, idb, true)
+	s.Left = func(session uint32, sid string) bool { return session == 1 && sid == alice }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go s.LoggedOff(ctx)
+	for deadline := time.Now().Add(10 * time.Second); h.state(ida) != "" && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if h.state(ida) != "" || h.state(idb) != Running {
+		t.Errorf("after alice left: hers %q, bob's %q", h.state(ida), h.state(idb))
+	}
+}
+
 func TestSignOutStopsTheUsersVMsOnceTheirLastSessionEnds(t *testing.T) {
 	s, h := newServer(t)
 	a1, _ := connect(t, s, alice, 1)
