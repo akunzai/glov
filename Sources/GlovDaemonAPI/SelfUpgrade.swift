@@ -108,6 +108,19 @@ public enum SelfUpgrade {
         return .releaseBundle(directory: (executablePath as NSString).deletingLastPathComponent)
     }
 
+    /// What a release's folder holds; package.sh makes it.
+    static let bundleContents: Set<String> = ["glov", "glovd", "glov-image", "guest-services", "LICENSE", "THIRD_PARTY_NOTICES.md", ".DS_Store"]
+
+    /// Refuses a folder that holds more than a release: an upgrade replaces it whole.
+    public static func requireOwnFolder(_ directory: String) throws {
+        let others = try FileManager.default.contentsOfDirectory(atPath: directory).filter { !bundleContents.contains($0) }.sorted()
+        guard others.isEmpty else {
+            throw SelfUpgradeError(
+                "an upgrade replaces \(directory) whole, and it holds other files too (\(others.prefix(3).joined(separator: ", "))\(others.count > 3 ? ", …" : "")). "
+                    + "Move glov's own files to a folder of their own, such as ~/.local/opt/glov, and link glov from there; then upgrade")
+        }
+    }
+
     public struct ReleaseAsset: Codable, Equatable, Sendable {
         public var name: String
         public var browserDownloadURL: String
@@ -357,6 +370,7 @@ public enum SelfUpgrade {
     public static func replaceBundle(
         in installDir: String, with archive: Archive, retry: String, installGlovd: GlovdInstaller?
     ) async throws -> GlovdInstall? {
+        try requireOwnFolder(installDir)
         let (workspace, lock) = try await Blocking.run {
             removeAbandoned(beside: installDir)
             return try stage(archive, beside: installDir)

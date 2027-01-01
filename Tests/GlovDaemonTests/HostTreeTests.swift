@@ -25,6 +25,16 @@ private func sha(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { 
 
     private func tree() throws -> Tree { Tree(base: try shortTempDir()) }
 
+    @Test func aVeryDeepFolderEndsTheScanNotTheDaemon() async throws {
+        let t = try tree()
+        defer { try? FileManager.default.removeItem(atPath: t.base) }
+        func deep(_ n: Int) -> String { Array(repeating: "d", count: n).joined(separator: "/") }
+        try t.put(deep(HostTree.maxDepth) + "/f", "x")
+        #expect(try await Blocking.run { try t.scan().files.count } == 1)
+        try t.put(deep(HostTree.maxDepth + 1) + "/f", "x")
+        await #expect(throws: HostTree.TooDeep.self) { _ = try await Blocking.run { try t.scan().files.count } }
+    }
+
     @Test func aScanListsFilesAndDirectoriesSkippingExcludedAndUnsyncablePaths() throws {
         let t = try tree()
         defer { try? FileManager.default.removeItem(atPath: t.base) }

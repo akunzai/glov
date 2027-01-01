@@ -76,6 +76,8 @@ let qemuImgAvailable = (try? VirtualMachine.find("qemu-img")) != nil
 
         await #expect(throws: SnapshotError.exists("first")) { try await Snapshots.createStopped(config, name: "first") }
         await #expect(throws: SnapshotError.invalidName("a b")) { try await Snapshots.createStopped(config, name: "a b") }
+        await #expect(throws: SnapshotError.exists("first")) { try await Snapshots.createStopped(config, name: "First") }
+        await #expect(throws: SnapshotError.self) { try await Snapshots.createStopped(config, name: "2") }
 
         try tpm("two")
         try await Snapshots.revertStopped(config, name: "first")
@@ -86,6 +88,37 @@ let qemuImgAvailable = (try? VirtualMachine.find("qemu-img")) != nil
         try await Snapshots.deleteStopped(config, name: "first")
         #expect(try await Snapshots.listStopped(config).isEmpty)
         #expect(!fm.fileExists(atPath: config.snapshotsDirectory + "/first"))
+    }
+
+    /// Names an older glov allowed: one that is another snapshot's ID, and two that differ only in case.
+    @Test(.enabled(if: qemuImgAvailable, "qemu-img is required"))
+    func anOlderSnapshotsNameIsNotTakenForAnother() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let disk = dir + "/d.qcow2", raw = dir + "/raw", img = try Snapshots.qemuImgPath()
+        let config = VMConfig(name: "t", directory: dir, disk: disk, firmwareCode: "/fw", tpm: false)
+        _ = try await Snapshots.run(img, ["create", "-f", "qcow2", disk, "1M"])
+        _ = try await Snapshots.run(img, ["snapshot", "-c", "before", disk])  // ID 1
+        try Data(repeating: 7, count: 1 << 20).write(to: URL(fileURLWithPath: raw))
+        _ = try await Snapshots.run(img, ["convert", "-n", "-O", "qcow2", raw, disk])
+        _ = try await Snapshots.run(img, ["snapshot", "-c", "1", disk])
+        func firstByte() async throws -> UInt8? {
+            _ = try await Snapshots.run(img, ["convert", "-O", "raw", disk, raw])
+            return FileManager.default.contents(atPath: raw)?.first
+        }
+        try await Snapshots.revertStopped(config, name: "before")
+        #expect(try await firstByte() == 0)
+        try await Snapshots.revertStopped(config, name: "1")
+        #expect(try await firstByte() == 7)
+        await #expect(throws: SnapshotError.self) { try await Snapshots.requireLoadable(config, name: "1") }
+        try await Snapshots.requireLoadable(config, name: "before")
+
+        for name in ["Clean", "clean"] { _ = try await Snapshots.run(img, ["snapshot", "-c", name, disk]) }
+        try FileManager.default.createDirectory(atPath: config.snapshotsDirectory + "/Clean/tpm", withIntermediateDirectories: true)
+        try await Snapshots.deleteStopped(config, name: "clean")
+        #expect(FileManager.default.fileExists(atPath: config.snapshotsDirectory + "/Clean/tpm"))
+        try await Snapshots.deleteStopped(config, name: "Clean")
+        #expect(!FileManager.default.fileExists(atPath: config.snapshotsDirectory + "/Clean"))
     }
 
     @Test func aSnapshotJobFailsAtOnceWhenQEMUGoesAwayMidJob() async throws {

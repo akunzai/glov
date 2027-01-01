@@ -72,8 +72,8 @@ struct UpgradeCommand: AsyncParsableCommand {
                 throw SelfUpgradeError("glov is running from a development build (\(path)); rebuild with tools/build.sh instead of upgrading in place")
             case .homebrew(let path):
                 throw SelfUpgradeError("Homebrew manages this copy of glov (\(path)); run 'brew upgrade glov' instead")
-            case .releaseBundle:
-                break
+            case .releaseBundle(let directory):
+                try SelfUpgrade.requireOwnFolder(directory)
             }
         }
 
