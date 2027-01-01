@@ -177,6 +177,10 @@ public enum RepoAccess {
             if rest.count >= 2, rest[0].lowercased() == "repository", noFormat(rest[1].lowercased()) == "compare" {
                 return .unknown("GitLab's repository/compare may read another project (from_project_id); compare with git")
             }
+            // Its answer holds the files the CI configuration includes, which may be another project's.
+            if rest.count >= 2, rest[0].lowercased() == "ci", noFormat(rest[1].lowercased()) == "lint" {
+                return .unknown("GitLab's ci/lint may read another project (include:project)")
+            }
             // So may one template (`source_template_project_id`); their list may not.
             if rest.count >= 3, rest[0].lowercased() == "templates" {
                 return .unknown("a GitLab template may be another project's (source_template_project_id); read it with git")

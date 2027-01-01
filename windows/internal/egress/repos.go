@@ -318,6 +318,11 @@ func gitlabAPI(path string) RepoTarget {
 		if len(rest) >= 2 && rest[0] == "repository" && noFormat(rest[1]) == "compare" {
 			return unknownTarget("GitLab's repository/compare may read another project (from_project_id); compare with git")
 		}
+		// Its answer holds the files the CI configuration includes, which may
+		// be another project's.
+		if len(rest) >= 2 && rest[0] == "ci" && noFormat(rest[1]) == "lint" {
+			return unknownTarget("GitLab's ci/lint may read another project (include:project)")
+		}
 		// So may one template (source_template_project_id); their list may not.
 		if len(rest) >= 3 && rest[0] == "templates" {
 			return unknownTarget("a GitLab template may be another project's (source_template_project_id); read it with git")
