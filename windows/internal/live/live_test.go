@@ -421,6 +421,29 @@ type reading struct {
 
 func (r *reading) Read(p string) { r.read = append(r.read, p) }
 
+// sync.apply makes the root, even to commit nothing.
+func TestAMissingGuestRootIsNotMadeByARound(t *testing.T) {
+	p := newPair(t)
+	p.host.files["a"] = "a"
+	p.round(true)
+	missing := true
+	p.e.Guest = NewGuest(func(method string, params, result any) error {
+		if method == "sync.apply" {
+			missing = false
+			return nil
+		}
+		return json.Unmarshal(fmt.Appendf(nil, `{"total":0,"entries":[],"rootMissing":%t}`, missing), result)
+	}, nil)
+	for _, full := range []bool{true, false} {
+		if _, err := p.e.Round(full, []string{"a"}); !errors.Is(err, ErrRootMissing) {
+			t.Errorf("full %v: %v, want ErrRootMissing", full, err)
+		}
+	}
+	if p.host.files["a"] != "a" {
+		t.Error("the host's file was deleted")
+	}
+}
+
 func TestEchoesOfMadeDirectoriesAreNotLookedInto(t *testing.T) {
 	p := newPair(t)
 	p.round(true)

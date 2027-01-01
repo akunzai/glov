@@ -204,11 +204,6 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	if e.Base == nil {
 		e.Base = Snapshot{}
 	}
-	if s, ok := e.Guest.(interface{ Settle() error }); ok {
-		if err := s.Settle(); err != nil {
-			return Result{}, err
-		}
-	}
 	host, guest := Snapshot{}, Snapshot{}
 	cands := map[string]bool{}
 	if full {
@@ -263,6 +258,13 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			if err := e.subtree(p, host, guest, cands); err != nil {
 				return Result{}, err
 			}
+		}
+	}
+	// Not before both were read: sync.apply makes a missing root, which would
+	// pass for a share whose files were all deleted.
+	if s, ok := e.Guest.(interface{ Settle() error }); ok && (full || len(cands) > 0) {
+		if err := s.Settle(); err != nil {
+			return Result{}, err
 		}
 	}
 	var res Result
