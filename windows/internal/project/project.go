@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,12 +76,28 @@ func Session(harness string, existing []string, fresh bool) string {
 // it running argv in dir. Each harness has a tmux server (-L) of its own,
 // which takes the environment of the sign-in that starts it.
 func TmuxCommand(server, session, dir string, argv []string) string {
-	words := append([]string{"exec", "tmux", "-L", server, "new-session", "-A", "-s", session, "-c", dir, "--"}, argv...)
+	words := append([]string{"exec", "tmux", "-L", server, "new-session", "-A", "-s", session, "-c", tmuxLiteral(dir), "--"}, argv...)
 	for i, w := range words {
+		if s, ok := strings.CutSuffix(w, ";"); ok {
+			w = s + `\;` // tmux would end its command there
+		}
 		words[i] = ShellQuote(w)
 	}
 	return strings.Join(words, " ")
 }
+
+// tmuxLiteral escapes what tmux would expand in s as a format, such as #P:
+// each # is doubled, but those before a [, which tmux takes as they are.
+func tmuxLiteral(s string) string {
+	return hashes.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasSuffix(m, "[") {
+			return m
+		}
+		return m + m
+	})
+}
+
+var hashes = regexp.MustCompile(`#+\[?`)
 
 // ShellQuote quotes s for a POSIX shell.
 func ShellQuote(s string) string {

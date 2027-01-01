@@ -90,7 +90,15 @@ public enum ProjectAgent {
     /// has a tmux server (`-L`) of its own, which takes the environment of the sign-in that starts it: a harness added to
     /// the VM later gets its variables even while another harness's sessions run.
     public static func tmuxCommand(server: String, session: String, directory: String, argv: [String]) -> String {
-        (["exec", "tmux", "-L", server, "new-session", "-A", "-s", session, "-c", directory, "--"] + argv).map(shellQuote).joined(separator: " ")
+        (["exec", "tmux", "-L", server, "new-session", "-A", "-s", session, "-c", tmuxLiteral(directory), "--"] + argv)
+            .map { shellQuote($0.hasSuffix(";") ? $0.dropLast() + "\\;" : $0) }  // tmux would end its command there
+            .joined(separator: " ")
+    }
+
+    /// Escapes what tmux would expand in `s` as a format, such as `#P`: each # is doubled, but those before a [, which
+    /// tmux takes as they are.
+    private static func tmuxLiteral(_ s: String) -> String {
+        s.replacing(/#+\[?/) { $0.output.last == "[" ? String($0.output) : String($0.output + $0.output) }
     }
 
     public static func shellQuote(_ s: String) -> String {

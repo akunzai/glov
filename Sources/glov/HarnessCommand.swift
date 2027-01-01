@@ -60,6 +60,7 @@ struct HarnessCommand: AsyncParsableCommand {
                 } catch let e as RPCError where e.code == RPCError.noUser {
                     throw Failure("nobody signed in to the console of \(name) within \(Self.signInTimeout); a harness VM signs in by itself, so look at its console with glov view \(name)")
                 }
+                guard try await runAsUser(client, name, InstallMark.begin(profiles.map(\.name))) == 0 else { throw Failure("could not write to the guest user's home in \(name)") }
                 let before = try await client.call(Method.egressList, Params.Egress(vm: name), as: Results.Egress.self).allow
                 var hosts: [String] = []
                 for host in profiles.flatMap(\.install) + tools.flatMap(\.hosts) where !before.contains(host) && !hosts.contains(host) { hosts.append(host) }
@@ -111,6 +112,7 @@ struct HarnessCommand: AsyncParsableCommand {
                         _ = try await runAsUser(client, name, ["/bin/sh", "-c", HarnessSessions.unlinkScript(dir: dir)])
                     }
                 }
+                guard try await runAsUser(client, name, InstallMark.end(profiles.map(\.name))) == 0 else { throw Failure("could not write to the guest user's home in \(name)") }
                 // A project's VM (`glov <harness>`) is never reverted, so it takes no template snapshot.
                 if !config.isProjectVM {
                     say("next: glov snapshot create \(name) ready; start each task with glov snapshot revert \(name) ready")

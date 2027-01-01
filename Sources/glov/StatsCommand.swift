@@ -58,18 +58,13 @@ struct StatsCommand: AsyncParsableCommand {
                 row += ["-", "-", "-"]
             }
             rows.append(row)
-            notes[vm.name] = (vm.macProblem.map { ["mac: " + printable($0)] } ?? []) + (vm.guestProblem.map { ["guest: unavailable (" + printable($0) + ")"] } ?? [])
+            notes[vm.name] = (vm.macProblem.map { ["mac: " + printableLines($0)] } ?? []) + (vm.guestProblem.map { ["guest: unavailable (" + printableLines($0) + ")"] } ?? [])
         }
         for (row, line) in zip(rows, TextTable.lines(rows)) {
             out += line + "\n"
             for note in notes[row[0]] ?? [] { out += "  " + note + "\n" }
         }
         return out
-    }
-
-    /// A problem can quote the guest's own error text: drop control characters so it cannot drive the terminal.
-    static func printable(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
     }
 
     private static func size(_ bytes: UInt64) -> String { String(format: "%.1fG", Double(bytes) / Double(1 << 30)) }
