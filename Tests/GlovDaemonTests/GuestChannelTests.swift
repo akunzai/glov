@@ -52,6 +52,45 @@ private func channel(_ path: String) -> GuestChannel {
         await eventually { await c.isReady }
     }
 
+    @Test func aSenderFasterThanItsReaderWaits() async throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let (ours, theirs) = (fds[0], fds[1])
+        defer { close(ours) }
+        let frames = GuestFraming.frames(fd: theirs, backlog: 256 << 10, onEnd: { close(theirs) })
+        _ = fcntl(ours, F_SETFL, O_NONBLOCK)
+        let frame = [UInt8](GuestFraming.encode(Data(count: 64 << 10)))
+        // Nobody takes a frame yet: what the reader holds and the socket's buffers fill, then no byte more goes in.
+        var sent = 0, idle = 0
+        while idle < 50, sent < 64 << 20 {
+            let at = sent % frame.count
+            let n = frame[at...].withUnsafeBytes { write(ours, $0.baseAddress, $0.count) }
+            if n > 0 { sent += n; idle = 0 } else { idle += 1; try await Task.sleep(for: .milliseconds(10)) }
+        }
+        #expect(sent < 4 << 20)
+        shutdown(ours, SHUT_WR)
+        var got = 0
+        for await f in frames { got += f.count + 4 }
+        #expect(got == sent / frame.count * frame.count)
+    }
+
+    @Test func outputNobodyTakesEndsTheSessionNotTheDaemon() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let fake = try FakeGuestService(socketPath: dir + "/guest.sock")
+        defer { fake.stop() }
+        let lines = ProjectRepoTests.Lines()
+        let c = GuestChannel(socketPath: fake.path, retryInterval: .milliseconds(20), probeInterval: .milliseconds(100), log: { lines.add($0) })
+        await c.start()
+        defer { Task { await c.stop() } }
+        await eventually { await c.isReady }
+        let events = await c.events()
+        let chunk = JSONValue.string(Data(count: 512 << 10).base64EncodedString())
+        for _ in 0..<150 { fake.notify("exec.output", ["pid": 7, "stream": "stdout", "data": chunk]) }
+        await eventually { lines.text.contains("faster than it is taken") }
+        withExtendedLifetime(events) {}
+    }
+
     @Test func requestsFailBeforeAndAfterTheSession() async throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -72,6 +111,7 @@ private func channel(_ path: String) -> GuestChannel {
         async let slow = c.request("test.delay", ["ms": 300, "value": "slow"])
         async let quick = c.request("test.delay", ["ms": 0, "value": "quick"])
         try await Task.sleep(for: .milliseconds(100))
+        fake.notify("exec.output", ["pid": 7, "stream": "neither", "data": ""])  // dropped
         fake.notify("exec.output", ["pid": 7, "stream": "stdout", "data": .string(Data("hi".utf8).base64EncodedString())])
         fake.notify("exec.exit", ["pid": 7, "code": 3])
         #expect(try await quick["value"] == "quick")

@@ -109,6 +109,9 @@ public actor VMGuestService {
     private var nextJob: Int
     /// Output that arrived for a pid before `exec.start` returned it, while a start is in flight.
     private var orphans: [Int: [GuestEvent]] = [:]
+    /// What `orphans` holds, in bytes: a command that runs already has its answer on the way, so more is a hostile guest.
+    private var orphaned = 0
+    static let maxOrphaned = 16 << 20
     private var startsInFlight = 0
     private var pump: Task<Void, Never>?
     /// Shares being synced now, with the task syncing each: one sync per share at a time.
@@ -545,18 +548,27 @@ public actor VMGuestService {
         case .session:
             break
         case .output(let pid, _, let data):
-            if let job = running[pid] { append(data, to: job) } else if startsInFlight > 0 { orphans[pid, default: []].append(event) }
+            if let job = running[pid] { append(data, to: job) } else { keep(event, pid: pid, size: data.count) }
         case .exit(let pid, let code):
             if let job = running[pid] {
                 running[pid] = nil
                 if job.lost { return }  // `stopPeerJobs` ended it: the code is not the command's own
                 job.code = code
                 finish(job, lost: false)
-            } else if startsInFlight > 0 {
-                orphans[pid, default: []].append(event)
+            } else {
+                keep(event, pid: pid, size: 0)
             }
         }
     }
+
+    /// Keeps an event that came before the answer to its `exec.start`.
+    private func keep(_ event: GuestEvent, pid: Int, size: Int) {
+        guard startsInFlight > 0, orphaned <= Self.maxOrphaned else { return }
+        orphaned += 256 + size
+        orphans[pid, default: []].append(event)
+    }
+
+    var orphanedForTesting: Int { orphaned }
 
     private func append(_ data: Data, to job: Job) {
         if job.kind == .peer, jobs[job.id] != nil, job.total + data.count > maxPeerOutput {
@@ -599,7 +611,7 @@ public actor VMGuestService {
         let start = GuestServiceClient.ExecStart(argv: p.argv, stdin: p.stdin != nil, cwd: p.cwd, env: env, as: p.as, lease: lease)
 
         startsInFlight += 1
-        defer { startsInFlight -= 1; if startsInFlight == 0 { orphans = [:] } }
+        defer { startsInFlight -= 1; if startsInFlight == 0 { orphans = [:]; orphaned = 0 } }
         let started = try await client.execStart(start)
         let pid = started.pid
 

@@ -191,12 +191,13 @@ public enum ProjectGit {
     /// alone as the user), which must not reach the guest. An SSH URL's user (`ssh://git@` or scp-like `git@host:path`)
     /// is the account, not a secret, and is kept.
     public static func withoutCredentials(_ url: String) -> String {
-        guard var parts = URLComponents(string: url), ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
-            parts.user != nil || parts.password != nil
-        else { return url }
-        parts.user = nil
-        parts.password = nil
-        return parts.string ?? ""
+        // By hand: URLComponents refuses some URLs (a "#" in the password, say), which would then keep their token.
+        let text = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let scheme = ["https://", "http://"].first(where: { text.lowercased().hasPrefix($0) }) else { return url }
+        let rest = text.dropFirst(scheme.count)
+        let end = rest.firstIndex(of: "/") ?? rest.endIndex
+        guard let at = rest[..<end].lastIndex(of: "@") else { return url }
+        return String(text.prefix(scheme.count)) + rest[rest.index(after: at)...]
     }
 
     /// The commits `git cherry <upstream> <head>` lists as missing from upstream (its `+` lines), oldest first.

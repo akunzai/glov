@@ -75,6 +75,26 @@ private struct Rig {
         await r.cleanup()
     }
 
+    @Test func outputOfNoKnownCommandIsKeptUpToALimit() async throws {
+        let r = try await Rig()
+        let sent = DispatchSemaphore(value: 0)
+        r.fake.script = { [fake = r.fake] _ in
+            // Before the start is answered, as a hostile guest may for as long as it likes.
+            let data = JSONValue.string(Data(count: 512 << 10).base64EncodedString())
+            for _ in 0..<60 { fake.notify("exec.output", ["pid": 9999, "stream": "stdout", "data": data]) }
+            sent.wait()
+            return [.exit(0)]
+        }
+        async let job = r.agent.execStart(Params.Exec(vm: "h", argv: ["x"]))
+        await eventually { await r.agent.orphanedForTesting > VMGuestService.maxOrphaned }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await r.agent.orphanedForTesting < VMGuestService.maxOrphaned + (1 << 20))
+        sent.signal()
+        _ = try await job
+        #expect(await r.agent.orphanedForTesting == 0)
+        await r.agent.channel.stop()
+    }
+
     @Test func recoveringFromTheSameBootKeepsJobsAndTheSession() async throws {
         let r = try await Rig()
         r.fake.script = { _ in [.hold] }

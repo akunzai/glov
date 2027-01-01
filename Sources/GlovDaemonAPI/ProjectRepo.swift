@@ -325,14 +325,16 @@ public struct ProjectRepo: Sendable {
     /// same name (else HEAD): what `glov vm delete` would lose. Only what was fetched; empty without the remote. A
     /// branch that cannot be compared is listed too.
     public func unlanded() async throws -> [String] {
-        let refs = try await git(["for-each-ref", "--format=%(refname:short)", "refs/remotes/\(remote)/"])
+        // Whole names: git writes the short one longer when a local branch has it too.
+        let prefix = "refs/remotes/\(remote)/"
+        let refs = try await git(["for-each-ref", "--format=%(refname)", prefix])
         var lines: [String] = []
-        for ref in refs.split(whereSeparator: \.isWhitespace).map(String.init) {
-            guard ref.hasPrefix(remote + "/") else { continue }
-            var base = String(ref.dropFirst(remote.count + 1))
+        for full in refs.split(whereSeparator: \.isWhitespace).map(String.init) where full.hasPrefix(prefix) {
+            var base = String(full.dropFirst(prefix.count))
+            let ref = "\(remote)/\(base)"
             if base == "HEAD" { continue }  // the remote's HEAD names one of its branches
             if await !gitSucceeds(["rev-parse", "--verify", "-q", "refs/heads/" + base]) { base = "HEAD" }
-            guard let cherries = try? await git(["cherry", base, ref]) else {
+            guard let cherries = try? await git(["cherry", base == "HEAD" ? base : "refs/heads/" + base, full]) else {
                 lines.append("\(ref): could not be compared with \(base)")  // HEAD has no commit yet, say
                 continue
             }
@@ -376,7 +378,7 @@ public struct ProjectRepo: Sendable {
         while flock(lock, LOCK_EX) != 0 {
             guard errno == EINTR else { throw Failure("locking \(sshConfigPath).lock: \(String(cString: strerror(errno)))") }
         }
-        let old = (try? String(contentsOfFile: sshConfigPath, encoding: .utf8)) ?? ""
+        let old = try Self.text(at: sshConfigPath)
         let text = change(old)
         if text != old { try Self.writePrivate(text, to: sshConfigPath) }
     }
@@ -386,7 +388,8 @@ public struct ProjectRepo: Sendable {
     public func offerInclude() {
         let user = NSHomeDirectory()
         let file = user + "/.ssh/config"
-        let text = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+        // One glov cannot read is not offered a line: writing it back would lose what is in it.
+        guard let text = try? Self.text(at: file) else { return }
         let declined = sshConfigPath + ".declined"
         guard isatty(STDIN_FILENO) == 1, !ProjectGit.hasInclude(text, path: sshConfigPath, home: user),
               !FileManager.default.fileExists(atPath: declined) else { return }
@@ -397,14 +400,22 @@ public struct ProjectRepo: Sendable {
             say("not added; glov still pushes and fetches itself")
             return
         }
-        do {
-            try FileManager.default.createDirectory(atPath: user + "/.ssh", withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            // Through a link (a dotfile manager's), so the file it points at changes, not the link.
-            let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: file)).map {
-                $0.hasPrefix("/") ? $0 : (file as NSString).deletingLastPathComponent + "/" + $0
-            } ?? file
-            try Self.writePrivate(ProjectGit.withInclude(text, path: sshConfigPath, home: user), to: target)
-        } catch { say("warning: \(file) was not changed: \(error)") }
+        do { try include(in: file, home: user) } catch { say("warning: \(file) was not changed: \(error)") }
+    }
+
+    /// Puts the Include of glov's ssh_config at the top of `file`, the ssh config of the user with home folder `home`.
+    func include(in file: String, home: String) throws {
+        let text = try Self.text(at: file)
+        let directory = (file as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Through a link (a dotfile manager's), so the file it points at changes, not the link.
+        let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: file)).map { $0.hasPrefix("/") ? $0 : directory + "/" + $0 } ?? file
+        try Self.writePrivate(ProjectGit.withInclude(text, path: sshConfigPath, home: home), to: target)
+    }
+
+    /// The text of the file at `path`, "" only when there is none: one that cannot be read, or is not UTF-8, throws.
+    static func text(at path: String) throws -> String {
+        do { return try String(contentsOfFile: path, encoding: .utf8) } catch CocoaError.fileReadNoSuchFile { return "" }
     }
 
     static func writePrivate(_ text: String, to path: String) throws {

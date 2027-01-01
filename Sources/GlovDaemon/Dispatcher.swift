@@ -269,12 +269,27 @@ public actor Dispatcher {
         case Method.secretRemove:
             let p = try params.decode(Params.Secret.self)
             guard let name = p.name else { throw RPCError(code: RPCError.invalidParams, message: "name: name the secret") }
-            let deleted = try await secrets.definition(name)
-            guard try await secrets.remove(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
-            let holders = home.vmNames().filter { (try? home.loadConfig($0))?.egress?.secrets?.contains(name) == true }
+            guard let deleted = try await secrets.definition(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
+            // Taken from every VM first and deleted last: one that fails halfway can be run again, and no VM keeps a
+            // grant that a later secret of the same name would fill.
+            var holders: [String] = []
+            for vm in home.vmNames() {
+                do { if try home.loadConfig(vm).egress?.secrets?.contains(name) == true { holders.append(vm) } } catch {
+                    throw RPCError(code: RPCError.failed, message: "the secret was kept: cannot tell whether VM \(vm) has it: \(error)")
+                }
+            }
             var saved: [SavedSettings] = []
-            for vm in holders {
-                saved.append(try await editEgress(vm, .forget(name: name), linux: true, deleted: deleted))
+            do {
+                for vm in holders {
+                    do { saved.append(try await editEgress(vm, .forget(name: name), linux: true, deleted: deleted)) } catch {
+                        throw RPCError(code: RPCError.failed, message: "the secret was kept: taking it from VM \(vm): \(error)")
+                    }
+                }
+                _ = try await secrets.remove(name)
+            } catch {
+                // A guest already without the grant must not go on holding the value.
+                _ = try? await guestFollows(saved)
+                throw error
             }
             try await guestFollows(saved)
             return .object([:])
@@ -369,7 +384,7 @@ public actor Dispatcher {
             guard p.state == "running" || p.state == "guest-ready" else {
                 throw RPCError(code: RPCError.invalidParams, message: "state must be \"running\" or \"guest-ready\"")
             }
-            let deadline = ContinuousClock.now + .seconds(p.timeout ?? 60)
+            let deadline = ContinuousClock.now + .seconds(try Self.seconds(p.timeout ?? 60))
             if p.state == "guest-ready" {
                 // Looked up each time: a VM created isolated restarts at the end of its install, with a new one.
                 var (name, agent) = try await agent(p.vm, control: false)
@@ -452,14 +467,17 @@ public actor Dispatcher {
             return try JSONValue(encoding: Results.ShareStatus(syncs: await agent.shareStatus(p.share.map { try ShareReference.parse($0).0 })))
         case Method.click:
             let p = try params.decode(Params.Click.self)
+            try Self.checkInput(points: [p.x, p.y], clicks: p.count ?? 1)
             try await console(p.vm).click(x: p.x, y: p.y, button: p.button ?? "left", count: p.count ?? 1)
             return try ok()
         case Method.move:
             let p = try params.decode(Params.Move.self)
+            try Self.checkInput(points: [p.x, p.y])
             try await console(p.vm).move(x: p.x, y: p.y)
             return try ok()
         case Method.drag:
             let p = try params.decode(Params.Drag.self)
+            try Self.checkInput(points: [p.fromX, p.fromY, p.toX, p.toY])
             try await console(p.vm).drag(fromX: p.fromX, fromY: p.fromY, toX: p.toX, toY: p.toY, button: p.button ?? "left")
             return try ok()
         case Method.type:
@@ -472,6 +490,7 @@ public actor Dispatcher {
             return try ok()
         case Method.scroll:
             let p = try params.decode(Params.Scroll.self)
+            try Self.checkInput(points: [p.x, p.y], ticks: [p.dx ?? 0, p.dy ?? 0])
             try await console(p.vm).scroll(x: p.x, y: p.y, dx: p.dx ?? 0, dy: p.dy ?? 0)
             return try ok()
         default:
@@ -706,7 +725,7 @@ public actor Dispatcher {
             try await agent.requestReboot()
             return (previous, watch)
         }
-        let deadline = ContinuousClock.now + .seconds(timeout)
+        let deadline = ContinuousClock.now + .seconds(try Self.seconds(timeout))
         while true {
             guard await machineIfRunning(name) != nil else {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) stopped while rebooting; start it with 'glov vm start \(name)'")
@@ -942,6 +961,19 @@ public actor Dispatcher {
     /// re-reads vm.json for every connection, so this applies to the next one; the guest follows with `guestFollows`.
     /// What the edit takes away ends the project setup step that gives it, in the same write (`VMConfig.Project.endSteps`);
     /// `deleted` is a secret whose definition is gone already.
+    /// `timeout` in seconds, refused when no Duration holds it: converting it would end glovd, and its VZ VMs.
+    static func seconds(_ timeout: Double) throws -> Double {
+        guard timeout.magnitude <= 1e9 else { throw RPCError(code: RPCError.invalidParams, message: "timeout: \(timeout) seconds is too long") }
+        return timeout
+    }
+
+    /// Refuses input whose arithmetic would overflow, which would end glovd too, or that would keep it busy for good.
+    static func checkInput(points: [Int], clicks: Int = 1, ticks: [Int] = []) throws {
+        guard points.allSatisfy({ $0.magnitude <= 1_000_000 }) else { throw RPCError(code: RPCError.invalidParams, message: "coordinates must be pixels of the screen") }
+        guard (0...1000).contains(clicks) else { throw RPCError(code: RPCError.invalidParams, message: "count must be 0 to 1000") }
+        guard ticks.allSatisfy({ $0.magnitude <= 1000 }) else { throw RPCError(code: RPCError.invalidParams, message: "a scroll is at most 1000 ticks each way") }
+    }
+
     private func editEgress(
         _ name: String, _ edit: VMConfig.Egress.Edit, linux: Bool = false, requests: Set<GuestSettingChange.Request> = [],
         deleted: SecretDefinition? = nil

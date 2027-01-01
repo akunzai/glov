@@ -328,12 +328,12 @@ struct AgentCommand: AsyncParsableCommand {
         }
     }
 
-    /// `exec --as user` exits 75 until the console sign-in, a few seconds after the Guest Service is ready.
+    /// `exec --as user` fails with `noUser` until the console sign-in, a few seconds after the Guest Service is ready.
     private func waitForUser(_ client: DaemonClient, _ vm: String) async throws {
-        let deadline = Date().addingTimeInterval(HarnessCommand.Install.signInTimeout.seconds)
-        while try await run(client, vm, ["true"], as: "user").code != 0 {
-            guard Date() < deadline else { throw Failure("\(vm): the guest user is not signed in on the console yet; try again shortly") }
-            try await Task.sleep(for: .seconds(2))
+        do {
+            _ = try await retryingWhileNoUser(timeout: HarnessCommand.Install.signInTimeout) { try await run(client, vm, ["true"], as: "user") }
+        } catch let e as RPCError where e.code == RPCError.noUser {
+            throw Failure("\(vm): the guest user is not signed in on the console yet; try again shortly")
         }
     }
 
@@ -360,8 +360,4 @@ struct AgentCommand: AsyncParsableCommand {
         let description: String
         init(_ d: String) { description = d }
     }
-}
-
-extension Duration {
-    fileprivate var seconds: Double { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
 }

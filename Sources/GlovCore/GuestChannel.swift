@@ -79,8 +79,12 @@ enum GuestFraming {
     /// Frames from `fd`; ends on EOF, error, or a frame over 1 MiB (the fd is shut down then: the sender is broken).
     /// `onEnd` runs on the reader thread after its last `read`, so it is the one safe place to close the fd:
     /// a consumer that stops iterating (for example when its task is cancelled) does not stop the thread.
-    static func frames(fd: Int32, onEnd: @escaping @Sendable () -> Void = {}) -> AsyncStream<Data> {
-        AsyncStream { cont in
+    /// The thread reads on only while less than `backlog` bytes wait for the consumer, so a guest that sends faster than
+    /// they are handled fills its own buffers, not glovd's memory.
+    static func frames(fd: Int32, backlog: Int = 8 << 20, onEnd: @escaping @Sendable () -> Void = {}) -> Metered<Data> {
+        let meter = Meter()
+        return Metered(meter: meter, size: \.count, stream: AsyncStream { cont in
+            cont.onTermination = { _ in meter.close() }
             Thread.detachNewThread {
                 defer { onEnd() }
                 func readExactly(_ n: Int) -> [UInt8]? {
@@ -100,12 +104,50 @@ enum GuestFraming {
                     let length = header.reduce(0) { Int($0) << 8 | Int($1) }
                     if length > maxFrame { shutdown(fd, SHUT_RDWR); break }
                     guard let body = readExactly(length) else { break }
+                    meter.add(body.count)
                     cont.yield(Data(body))
+                    meter.wait(below: backlog)
                 }
                 cont.finish()
             }
+        })
+    }
+}
+
+/// How many bytes wait in a stream for its consumer.
+final class Meter: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var bytes = 0
+    private var closed = false
+
+    @discardableResult func add(_ n: Int) -> Int { condition.withLock { bytes += n; return bytes } }
+    func remove(_ n: Int) { condition.withLock { bytes -= n; condition.broadcast() } }
+    /// Nobody consumes any more: lets every wait go.
+    func close() { condition.withLock { closed = true; condition.broadcast() } }
+    func wait(below limit: Int) { condition.withLock { while bytes >= limit, !closed { condition.wait() } } }
+}
+
+/// A stream whose elements count in `meter` until the consumer has handled them, that is, asks for the next one.
+public struct Metered<Element: Sendable>: AsyncSequence, Sendable {
+    let meter: Meter
+    let size: @Sendable (Element) -> Int
+    let stream: AsyncStream<Element>
+
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        let meter: Meter
+        let size: @Sendable (Element) -> Int
+        var base: AsyncStream<Element>.AsyncIterator
+        var handling = 0
+
+        public mutating func next() async -> Element? {
+            if handling > 0 { meter.remove(handling) }
+            let element = await base.next()
+            handling = element.map(size) ?? 0
+            return element
         }
     }
+
+    public func makeAsyncIterator() -> AsyncIterator { .init(meter: meter, size: size, base: stream.makeAsyncIterator()) }
 }
 
 /// The host end of the Guest Service channel: connects through its `Connector` (the QEMU chardev socket `guest.sock`,
@@ -144,7 +186,11 @@ public actor GuestChannel {
     /// The method of each request still waiting, but heartbeats, so that an answer arriving after its request gave up
     /// can be logged by name; a late heartbeat answer is routine under load and is not.
     private var methods: [Int: String] = [:]
-    private var subscribers: [UUID: AsyncStream<GuestEvent>.Continuation] = [:]
+    private var subscribers: [UUID: (events: AsyncStream<GuestEvent>.Continuation, meter: Meter)] = [:]
+    /// The most bytes of command output that may wait for a subscriber; past it the session ends.
+    static let maxEventBacklog = 64 << 20
+    /// This session went past it.
+    private var flooded = false
     private var stopped = false
     private let retryInterval: Duration
     private let maxRetryInterval: Duration
@@ -216,13 +262,21 @@ public actor GuestChannel {
     }
 
     /// Events received after this call. The stream ends when the channel stops.
-    public func events() -> AsyncStream<GuestEvent> {
+    public func events() -> Metered<GuestEvent> {
         let (stream, cont) = AsyncStream<GuestEvent>.makeStream(bufferingPolicy: .unbounded)
-        if stopped { cont.finish(); return stream }
+        let meter = Meter()
+        let events = Metered(meter: meter, size: Self.size, stream: stream)
+        if stopped { cont.finish(); return events }
         let key = UUID()
-        subscribers[key] = cont
+        subscribers[key] = (cont, meter)
         cont.onTermination = { [weak self] _ in Task { await self?.unsubscribe(key) } }
-        return stream
+        return events
+    }
+
+    /// What `event` counts for: its output, and something for itself, as a guest may send many empty ones.
+    @Sendable private static func size(_ event: GuestEvent) -> Int {
+        if case .output(_, let stream, let data) = event { return 256 + stream.utf8.count + data.count }
+        return 256
     }
 
     /// A request to the established session; throws `notConnected` before the first `guest.info` answer
@@ -247,7 +301,18 @@ public actor GuestChannel {
 
     private func unsubscribe(_ key: UUID) { subscribers[key] = nil }
 
-    private func emit(_ event: GuestEvent) { for s in subscribers.values { s.yield(event) } }
+    private func emit(_ event: GuestEvent) {
+        if flooded { return }  // what was read before the connection closed
+        for s in subscribers.values {
+            let waiting = s.meter.add(Self.size(event))
+            s.events.yield(event)
+            if waiting > Self.maxEventBacklog, !flooded {
+                flooded = true
+                log("the Guest Service sends output faster than it is taken; closing its connection")
+                writer?.shutdown()
+            }
+        }
+    }
 
     private func send(_ method: String, _ params: JSONValue?, timeout: Duration) async throws -> JSONValue {
         let id = nextID
@@ -307,13 +372,14 @@ public actor GuestChannel {
                 delay = min(delay * 2, maxRetryInterval)
             }
         }
-        for s in subscribers.values { s.finish() }
+        for s in subscribers.values { s.events.finish() }
         subscribers = [:]
     }
 
     private func session(_ fd: Int32) async {
         let owner = UnixSocket.Handle(fd: fd)
         writer = owner
+        flooded = false
         let probing = Task {
             for _ in 0..<6 where !Task.isCancelled {
                 if isReady { return }
@@ -426,6 +492,7 @@ public actor GuestChannel {
                 Task { try? await self.establish() }
             case "exec.output":
                 if case .int(let pid)? = params["pid"], case .string(let stream)? = params["stream"], case .string(let b64)? = params["data"],
+                    ["stdout", "stderr"].contains(stream),
                     let data = Data(base64Encoded: b64)
                 {
                     emit(.output(pid: pid, stream: stream, data: data))
