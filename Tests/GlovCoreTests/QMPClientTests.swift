@@ -4,6 +4,16 @@ import Testing
 @testable import GlovCore
 
 @Suite struct QMPClientTests {
+    /// `glov view` and an agent may capture at once.
+    @Test func eachCaptureHasAFileOfItsOwn() async throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let server = try FakeQMPServer(dir: dir)
+        let screen = QMPScreen(qmp: try await QMPClient.connect(socketPath: server.path), scratchPath: dir + "/screen.ppm")
+        for _ in 0..<2 { _ = try? await screen.capture() }
+        #expect(Set(server.dumps).count == 2)
+    }
+
     @Test func negotiatesCapabilitiesAndReturnsResult() async throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }
