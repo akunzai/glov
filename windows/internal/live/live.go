@@ -132,6 +132,10 @@ type Engine struct {
 	// held are the lock files in GitDirs the last round saw: a round that
 	// only looks at changed paths looks at them again, until they go.
 	held map[string]bool
+	// respelling are the renames the host could not follow yet (respell), from
+	// old to new name: a round that only looks at changed paths, and not at
+	// these, would take the old name for deleted.
+	respelling map[string]string
 }
 
 // gitLocks are the lock files git holds in its directory's top level
@@ -199,6 +203,9 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			cands[p] = true
 		}
 	} else {
+		for from, to := range e.respelling {
+			paths = append(paths, from, to)
+		}
 		paths = cleanPaths(paths)
 		if err := e.stat(paths, host, guest); err != nil {
 			return Result{}, err

@@ -698,7 +698,8 @@ func TestAFolderRenamedOnlyInCaseIsRenamedOnTheHost(t *testing.T) {
 			t.Fatalf("full %v: while in use: host %v, guest %v, retry %v", full, h.files, g.files, r.Retry)
 		}
 		delete(h.held, "Src/a")
-		r = round(full, "Src", "src")
+		h.files["Src/Lib/b"], h.mtimes["Src/Lib/b"] = "b2", 9
+		r = round(full, "Src", "Src/Lib/b") // what Windows tells of that change
 		for range 2 {
 			if !maps.Equal(h.files, g.files) || !maps.Equal(h.dirs, g.dirs) || !h.hidden["src/node_modules"] || len(r.Retry) != 0 || len(r.Conflicts) != 0 {
 				t.Fatalf("full %v: host %v %v, guest %v %v, %+v", full, h.files, h.dirs, g.files, g.dirs, r)

@@ -25,6 +25,7 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 	if !ok {
 		return nil
 	}
+	e.respelling = nil
 	var made []string // only in the guest
 	for p := range guest {
 		if host.at(p) == nil && e.Base.at(p) == nil {
@@ -74,6 +75,10 @@ func (e *Engine) respell(host, guest Snapshot, cands, busy map[string]bool) erro
 			done, err = r.Respell(from, p)
 		}
 		if err != nil {
+			if e.respelling == nil {
+				e.respelling = map[string]string{}
+			}
+			e.respelling[from] = p
 			held := State{Other: true, Held: true}
 			host[from], host[p] = held, held
 			cands[from] = true
