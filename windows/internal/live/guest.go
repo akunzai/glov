@@ -39,6 +39,7 @@ type Guest struct {
 	// commit puts them on the guest's disk: until then a power cut in the
 	// guest could undo them, and the base must not have them.
 	uncommitted []string
+	owed        bool // see Settle
 	failures    map[string]error
 }
 
@@ -47,7 +48,7 @@ func NewGuest(call Call, rules []share.Rule) *Guest {
 	if rules == nil {
 		rules = []share.Rule{}
 	}
-	return &Guest{call: call, rules: rules, failures: map[string]error{}}
+	return &Guest{call: call, rules: rules, owed: true, failures: map[string]error{}}
 }
 
 func (g *Guest) Name() string { return "guest" }
@@ -183,6 +184,17 @@ type failure struct {
 	Conflict bool   `json:"conflict"`
 }
 
+// Settle has the guest commit what it may hold since a commit that failed, or
+// one before this Guest: a round takes a path both sides hold alike for done.
+func (g *Guest) Settle() error {
+	if !g.owed {
+		return nil
+	}
+	err := g.send(true)
+	clear(g.failures)
+	return err
+}
+
 func (g *Guest) send(commit bool) error {
 	var res struct {
 		Failures []failure `json:"failures"`
@@ -201,11 +213,11 @@ func (g *Guest) send(commit bool) error {
 		for _, p := range g.uncommitted {
 			g.failures[p] = err
 		}
-		g.uncommitted = nil
+		g.uncommitted, g.owed = nil, true
 		return err
 	}
 	if commit {
-		g.uncommitted = nil
+		g.uncommitted, g.owed = nil, false
 	}
 	for _, f := range res.Failures {
 		switch {

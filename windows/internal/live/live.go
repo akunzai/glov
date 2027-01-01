@@ -204,6 +204,11 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	if e.Base == nil {
 		e.Base = Snapshot{}
 	}
+	if s, ok := e.Guest.(interface{ Settle() error }); ok {
+		if err := s.Settle(); err != nil {
+			return Result{}, err
+		}
+	}
 	host, guest := Snapshot{}, Snapshot{}
 	cands := map[string]bool{}
 	if full {

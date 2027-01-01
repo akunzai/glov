@@ -500,6 +500,13 @@ func TestTheBaseWaitsForTheGuestsCommit(t *testing.T) {
 	if failed := g.Flush(); failed["a"] == nil || failed["b"] == nil {
 		t.Errorf("failed = %v, want a and b", failed)
 	}
+	if g.Settle() == nil {
+		t.Error("settled while the guest cannot commit")
+	}
+	fail = nil
+	if commits = 0; g.Settle() != nil || g.Settle() != nil || commits != 1 {
+		t.Errorf("%d commits to settle, want 1", commits)
+	}
 }
 
 func TestAFullRoundSeesAnyLockInTheGitDirectory(t *testing.T) {
