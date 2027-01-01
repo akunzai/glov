@@ -111,6 +111,7 @@ func startShareAgentOf(exe, vm, name string) error {
 	start := func(flags uint32) error {
 		cmd := exec.Command(exe, "share", "agent", vm, name)
 		cmd.Stdout, cmd.Stderr = out, out
+		cmd.Dir = filepath.Dir(exe) // not the shell's, which it would keep from being deleted
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 		if err := cmd.Start(); err != nil {
 			return err

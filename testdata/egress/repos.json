@@ -569,6 +569,138 @@
       "host": "api.github.com",
       "path": "/repos/o/r/issues/1/%2F%CC%81",
       "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/labels/area%2Fui",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/releases/tags/v1%2Fx",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/Git/Refs/heads/feature%2Fx",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/compare/main...feature%2Fx",
+      "target": "repo:o/r"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/compare/main...other:feature%2Fx",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/commits/feature%2Fx%2Fpulls",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/commits/a%2F..%2F..%2Fx",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/labels/a%2F%2Fb",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/labels/a%2F",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/labels/a%2F%5Cb",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/labels%2Fa",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1%2Ftimeline",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/issues/1%2F2/timeline",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/releases%2Ftags/a%2Fb",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/releases/v1%2Fx",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/files/src%2Fmain.go/raw",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/branches/feature%2Fx",
+      "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/files/..%2Fx",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/issues/1%2Flinks",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/repository/compare%2Fx",
+      "target": "unknown"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/merge_requests/1%2F2/blocks",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o%2Flabels/r/labels/a",
+      "target": "unknown"
     }
   ],
   "refusals": {
