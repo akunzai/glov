@@ -322,13 +322,20 @@ func (m *Manager) track(spec Spec, id guid.GUID, sys brokerVM, ports []hostPort)
 	go func() {
 		t := time.NewTicker(pollInterval)
 		defer t.Stop()
+		unknown := false
 	watch:
 		for {
-			// A broker restarting for an upgrade fails a call or two; the
-			// VM runs on meanwhile.
-			if state, err := sys.State(); (err == nil && state != broker.Running) || (err != nil && !brokerDown(err)) {
+			// Only an answer ends the watch, as the VM is turned off after
+			// it. A broker restarting for an upgrade fails a call or two,
+			// and HCS may fail one; the VM runs on meanwhile.
+			state, err := sys.State()
+			if err == nil && state != broker.Running {
 				break
 			}
+			if err != nil && !unknown {
+				slog.Warn("cannot tell whether the VM still runs; asking again", "vm", spec.Name, "err", err)
+			}
+			unknown = err != nil
 			select {
 			case <-ctx.Done():
 				break watch
@@ -508,12 +515,6 @@ func (m *Manager) Release(spec Spec) error {
 	ctx, cancel := callContext()
 	defer cancel()
 	return errors.Join(revoked, m.host.ReleaseID(ctx, spec.ID))
-}
-
-// brokerDown reports an error from a broker that is not answering, as
-// while it restarts.
-func brokerDown(err error) bool {
-	return errors.Is(err, broker.ErrNotInstalled) || errors.Is(err, rpc.ErrClosed) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // WaitGuest waits until the VM's Guest Service answers.

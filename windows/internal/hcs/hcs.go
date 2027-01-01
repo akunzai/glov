@@ -67,6 +67,13 @@ const (
 	SystemNotFoundOld = 0xC037010E
 )
 
+// SystemAlreadyStopped is HCS_E_SYSTEM_ALREADY_STOPPED, for one that has
+// ended, SystemAlreadyStoppedOld the same from the older table.
+const (
+	SystemAlreadyStopped    = 0x80370110
+	SystemAlreadyStoppedOld = 0xC0370110
+)
+
 // Error carries the HRESULT and the result document HCS returned.
 type Error struct {
 	Op     string

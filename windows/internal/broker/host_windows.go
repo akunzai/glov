@@ -42,7 +42,7 @@ func (HCSSystems) Create(id string, vm VM) (System, error) {
 
 func (HCSSystems) Open(id string) (System, error) {
 	sys, err := hcs.Open(id)
-	if e, ok := errors.AsType[*hcs.Error](err); ok && (e.HR == hcs.SystemNotFound || e.HR == hcs.SystemNotFoundOld) {
+	if e, ok := errors.AsType[*hcs.Error](err); ok && (e.HR == hcs.SystemNotFound || e.HR == hcs.SystemNotFoundOld) || ended(err) {
 		return nil, ErrNoSystem
 	}
 	if err != nil {
@@ -52,6 +52,21 @@ func (HCSSystems) Open(id string) (System, error) {
 }
 
 type hcsSystem struct{ *hcs.System }
+
+// State is "", as for a system that has just ended, too when HCS says so with
+// an error.
+func (s hcsSystem) State() (string, error) {
+	state, err := s.System.State()
+	if ended(err) {
+		return "", nil
+	}
+	return state, err
+}
+
+func ended(err error) bool {
+	e, ok := errors.AsType[*hcs.Error](err)
+	return ok && (e.HR == hcs.SystemAlreadyStopped || e.HR == hcs.SystemAlreadyStoppedOld)
+}
 
 func (s hcsSystem) Stats() (Stats, error) {
 	doc, err := s.Properties(`{"PropertyTypes":["Statistics"]}`)
