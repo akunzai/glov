@@ -619,3 +619,50 @@ func TestAFetchEndsWithAGuestThatDoesNotAnswer(t *testing.T) {
 		t.Errorf("fetched, or took %s: %v", time.Since(started), p.log)
 	}
 }
+
+func TestATagNamedAsTheBranchChangesNothing(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.in(p.Dir, "tag", "main")
+	p.commit(p.Dir, "m.txt", "m\n")
+	p.guestCommits("b.txt")
+	p.said("pushed main to the guest")
+	p.Fetch("main")
+	p.said("glov-t/main is 1 commit ahead of main")
+	if err := p.Land("main", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("has 1 commit for main")
+	p.log = nil
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	p.said("has nothing main lacks")
+}
+
+func TestUnlandedSeesABranchWhoseNameALocalOneHasToo(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.in(p.Dir, "branch", "glov-t/main", "main")
+	if got, err := p.Unlanded(); err != nil || !slices.Equal(got, []string{"glov-t/main: 1 commit main lacks"}) {
+		t.Errorf("Unlanded = %q, %v", got, err)
+	}
+}
+
+// A submodule's commit that is on none of its remotes fails a push that checks.
+func TestPushesToTheGuestLeaveSubmodulesAlone(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	sub := t.TempDir()
+	p.in(sub, "init", "-q")
+	p.commit(sub, "s.txt", "s\n")
+	p.in(p.Dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", filepath.ToSlash(sub), "sub")
+	p.commit(filepath.Join(p.Dir, "sub"), "t.txt", "t\n")
+	p.in(p.Dir, "add", "sub")
+	p.commit(p.Dir, "b.txt", "two\n") // with the submodule's new commit
+	p.in(p.Dir, "config", "push.recurseSubmodules", "check")
+	p.push()
+	p.said("pushed main to the guest")
+}

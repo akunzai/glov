@@ -137,6 +137,38 @@ import Testing
         #expect(ContinuousClock.now - started < .seconds(15))
     }
 
+    @Test func aTagNamedAsTheBranchChangesNothing() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await Fixture.git(["-C", f.mac, "tag", "main"])
+        try await f.commit(f.mac, "m.txt", "m\n")
+        #expect(await f.repo.push(guest: f.guest, run: f.run) == "main")
+        #expect(f.log.text.contains("pushed main to the guest"))
+        try await f.commit(f.guest, "b.txt", "two\n")
+        _ = await f.repo.fetch(branch: "main")
+        #expect(f.log.text.contains("glov-t/main is 1 commit ahead of main"))
+        try await f.repo.land(branch: "main") { _, _ in true }
+        #expect(f.log.text.contains("has 1 commit for main"))
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(f.log.text.contains("has nothing main lacks"))
+    }
+
+    /// A submodule's commit that is on none of its remotes fails a push that checks.
+    @Test func thePushToTheGuestLeavesSubmodulesAlone() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        let sub = f.root + "/sub"
+        try await Fixture.git(["init", "-q", "-b", "main", sub])
+        try await f.commit(sub, "s.txt", "s\n")
+        try await Fixture.git(["-C", f.mac, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "sub"])
+        try await f.commit(f.mac + "/sub", "t.txt", "t\n")
+        try await Fixture.git(["-C", f.mac, "add", "sub"])
+        try await f.commit(f.mac, "b.txt", "two\n")
+        try await Fixture.git(["-C", f.mac, "config", "push.recurseSubmodules", "check"])
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        #expect(f.log.text.contains("pushed main to the guest"))
+    }
+
     /// A pre-push hook of the Mac's is for its forges: git-lfs's would try to upload to the guest and fail the push.
     @Test func thePushToTheGuestRunsNoPrePushHook() async throws {
         let f = try await Fixture()

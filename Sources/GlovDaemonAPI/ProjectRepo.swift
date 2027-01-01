@@ -90,7 +90,9 @@ public struct ProjectRepo: Sendable {
 
     /// The checked-out branch; nil for a detached HEAD.
     public func currentBranch() async -> String? {
-        (try? await git(["symbolic-ref", "--short", "-q", "HEAD"])).flatMap { $0.isEmpty ? nil : $0 }
+        // Whole: git writes the short one longer when a tag has it too.
+        let prefix = "refs/heads/"
+        return (try? await git(["symbolic-ref", "-q", "HEAD"])).flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
     }
 
     /// Fetches from the guest. The guest's branches land only under refs/remotes/glov-<vm>/*; git runs no hook of the
@@ -184,8 +186,9 @@ public struct ProjectRepo: Sendable {
                 return await checkout(guest: guest, branch: branch, run: run)
             }
         }
-        // --no-verify: this Mac's pre-push hooks are for its forges (git-lfs's would try to upload to the guest).
-        do { try await git(["push", "-q", "--no-verify", remote, ref + ":" + ref]) } catch {
+        // --no-verify: this Mac's pre-push hooks are for its forges (git-lfs's would try to upload to the guest). Nor its
+        // submodules, whatever the owner's git config says: they have no such remote.
+        do { try await git(["push", "-q", "--no-verify", "--no-recurse-submodules", remote, ref + ":" + ref]) } catch {
             say("warning: \(branch) was not pushed to the guest, which keeps its own state: \(error)")
             return branch
         }
@@ -207,7 +210,7 @@ public struct ProjectRepo: Sendable {
             say("warning: fetching from the guest failed: \(error)")
             return false
         }
-        if let branch, let n = try? await git(["rev-list", "--count", "\(branch)..\(remote)/\(branch)"]), n != "0" {
+        if let branch, let n = try? await git(["rev-list", "--count", "refs/heads/\(branch)..refs/remotes/\(remote)/\(branch)"]), n != "0" {
             say("\(remote)/\(branch) is \(n) commit\(n == "1" ? "" : "s") ahead of \(branch); review with git log \(branch)..\(remote)/\(branch)")
         }
         return true
@@ -236,7 +239,8 @@ public struct ProjectRepo: Sendable {
         if await pickInProgress() {
             throw Failure("a cherry-pick is under way in \(dir): resolve it and git cherry-pick --continue (or --abort), then glov vm land \(vm) again")
         }
-        let theirs = "refs/remotes/\(remote)/\(branch)", pending = landRef(branch)
+        // Whole, as git takes a tag of the same name first.
+        let ours = "refs/heads/\(branch)", theirs = "refs/remotes/\(remote)/\(branch)", pending = landRef(branch)
 
         // A land that stopped at a conflict, now finished: only the push back is left. The guest loses a commit that
         // was not landed only if the owner says so; with none landed (an abort, or commits made again in another way), the
@@ -263,14 +267,14 @@ public struct ProjectRepo: Sendable {
         guard await fetch(branch: nil) else { throw Failure("fetching from \(vm) failed") }
         guard let sha = try? await git(["rev-parse", "--verify", "-q", theirs]) else { throw Failure("the guest has no branch \(branch)") }
         let limit = await landLimit(branch, sha)
-        let merges = (try? await git(["rev-list", "--merges", sha, "^" + branch, "^" + (limit.isEmpty ? branch : limit)])) ?? ""
+        let merges = (try? await git(["rev-list", "--merges", sha, "^" + ours, "^" + (limit.isEmpty ? ours : limit)])) ?? ""
         guard merges.isEmpty else {
             throw Failure("\(remote)/\(branch) has merge commits that \(branch) lacks: land them by hand (git log \(branch)..\(theirs))")
         }
         // By content: a commit landed before under another hash is not one of them.
-        let picks = ProjectGit.cherryPicks(try await git(["cherry", branch, sha] + (limit.isEmpty ? [] : [limit])))
+        let picks = ProjectGit.cherryPicks(try await git(["cherry", ours, sha] + (limit.isEmpty ? [] : [limit])))
         if picks.isEmpty {
-            if await gitSucceeds(["merge-base", "--is-ancestor", sha, branch]) {
+            if await gitSucceeds(["merge-base", "--is-ancestor", sha, ours]) {
                 say("\(remote)/\(branch) has nothing \(branch) lacks")
                 return
             }
@@ -363,7 +367,7 @@ public struct ProjectRepo: Sendable {
     private func pushBack(_ branch: String, _ sha: String) async throws {
         let ref = "refs/heads/" + branch
         var refused: Error?
-        do { try await git(["push", "-q", "--no-verify", "--force-with-lease=\(ref):\(sha)", remote, "\(ref):\(ref)"]) } catch { refused = error }
+        do { try await git(["push", "-q", "--no-verify", "--no-recurse-submodules", "--force-with-lease=\(ref):\(sha)", remote, "\(ref):\(ref)"]) } catch { refused = error }
         await dropLandRefs(branch)
         if let refused {
             _ = try? await git(["update-ref", landedRef(branch), sha])

@@ -158,8 +158,10 @@ func (r *Repo) moveReplaced() (moved bool) {
 
 // pushGuest pushes branch ref to the guest, without this PC's pre-push
 // hooks: they are for its forges (git-lfs's would try to upload to the guest).
+// Nor its submodules, whatever the owner's git config says: they have no such
+// remote.
 func (r *Repo) pushGuest(ref string, options ...string) error {
-	args := append([]string{"push", "-q", "--no-verify"}, options...)
+	args := append([]string{"push", "-q", "--no-verify", "--no-recurse-submodules"}, options...)
 	_, err := r.git(append(args, Remote(r.VM), ref+":"+ref)...)
 	return err
 }
@@ -179,7 +181,9 @@ func (r *Repo) RemoteURLs() []string {
 
 // Branch is the checked-out branch, "" for a detached HEAD.
 func (r *Repo) Branch() string {
-	branch, _ := r.git("symbolic-ref", "--short", "-q", "HEAD")
+	// Whole: git writes the short one longer when a tag has it too.
+	ref, _ := r.git("symbolic-ref", "-q", "HEAD")
+	branch, _ := strings.CutPrefix(ref, "refs/heads/")
 	return branch
 }
 
@@ -323,7 +327,7 @@ func (r *Repo) Fetch(branch string) bool {
 	if branch == "" {
 		return true
 	}
-	if n, err := r.git("rev-list", "--count", branch+".."+remote+"/"+branch); err == nil && n != "0" {
+	if n, err := r.git("rev-list", "--count", "refs/heads/"+branch+"..refs/remotes/"+remote+"/"+branch); err == nil && n != "0" {
 		commits := "commits"
 		if n == "1" {
 			commits = "commit"
@@ -371,7 +375,8 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return fmt.Errorf("a cherry-pick is under way in %s: resolve it and git cherry-pick --continue (or --abort), then glov vm land %s again", r.Dir, vm)
 	}
 	remote := Remote(r.VM)
-	theirs, pending := "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
+	// Whole, as git takes a tag of the same name first.
+	ours, theirs, pending := "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
 
 	// A land that stopped at a conflict, now finished: only the push back
 	// is left. The guest loses a commit that was not landed only if the
@@ -409,19 +414,19 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return fmt.Errorf("the guest has no branch %s", branch)
 	}
 	limit := r.landLimit(branch, sha)
-	exclude := "^" + branch
+	exclude := "^" + ours
 	if limit != "" {
 		exclude = "^" + limit
 	}
-	if merges, _ := r.git("rev-list", "--merges", sha, "^"+branch, exclude); merges != "" {
+	if merges, _ := r.git("rev-list", "--merges", sha, "^"+ours, exclude); merges != "" {
 		return fmt.Errorf("%s/%s has merge commits that %s lacks: land them by hand (git log %s..%s)", remote, branch, branch, branch, theirs)
 	}
-	picks, err := r.unlanded(branch, sha, limit)
+	picks, err := r.unlanded(ours, sha, limit)
 	if err != nil {
 		return err
 	}
 	if len(picks) == 0 {
-		if _, err := r.git("merge-base", "--is-ancestor", sha, branch); err == nil {
+		if _, err := r.git("merge-base", "--is-ancestor", sha, ours); err == nil {
 			r.say("%s/%s has nothing %s lacks", remote, branch, branch)
 			return nil
 		}
@@ -611,20 +616,23 @@ func (r *Repo) pushBack(branch, sha string) error {
 // lacks, or that cannot be compared.
 func (r *Repo) Unlanded() ([]string, error) {
 	remote := Remote(r.VM)
-	refs, err := r.git("for-each-ref", "--format=%(refname:short)", "refs/remotes/"+remote+"/")
+	// Whole names: git writes the short one longer when a local branch has it too.
+	prefix := "refs/remotes/" + remote + "/"
+	refs, err := r.git("for-each-ref", "--format=%(refname)", prefix)
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
-	for _, ref := range strings.Fields(refs) {
-		base, ok := strings.CutPrefix(ref, remote+"/")
+	for _, full := range strings.Fields(refs) {
+		base, ok := strings.CutPrefix(full, prefix)
 		if !ok || base == "HEAD" {
 			continue // the remote's HEAD names one of its branches
 		}
-		if _, err := r.git("rev-parse", "--verify", "-q", "refs/heads/"+base); err != nil {
-			base = "HEAD"
+		ref, local := remote+"/"+base, "refs/heads/"+base
+		if _, err := r.git("rev-parse", "--verify", "-q", local); err != nil {
+			base, local = "HEAD", "HEAD"
 		}
-		if picks, err := r.unlanded(base, ref, ""); err != nil {
+		if picks, err := r.unlanded(local, full, ""); err != nil {
 			lines = append(lines, fmt.Sprintf("%s: could not be compared with %s", ref, base)) // HEAD has no commit yet, say
 		} else if len(picks) > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %s %s lacks", ref, count(len(picks), "commit"), base))
