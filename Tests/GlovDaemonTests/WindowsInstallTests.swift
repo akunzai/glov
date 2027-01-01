@@ -405,6 +405,14 @@ private struct LaunchedQEMU: VMEngine {
         #expect(f.fake.requests("exec.start").contains { "\($0)".contains("PasswordNeverExpires") })
     }
 
+    /// A daemon that starts before the boot line was typed has to know.
+    @Test func vmJSONKeepsThatTheBootLineIsToBeTyped() throws {
+        var install = VMConfig.Install(drives: ["/a.iso"], started: Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(try JSONDecoder().decode(VMConfig.Install.self, from: JSONEncoder().encode(install)) == install)
+        install.awaitsBoot = true
+        #expect(try JSONDecoder().decode(VMConfig.Install.self, from: JSONEncoder().encode(install)) == install)
+    }
+
     /// The end of an install waits for the VM's lock, and by then the VM can be another one of the same name.
     @Test(.timeLimit(.minutes(1)))
     func theEndOfAnInstallLeavesALaterVMOfTheNameAlone() async throws {

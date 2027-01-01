@@ -138,6 +138,8 @@ public struct VMConfig: Codable, Sendable, Equatable {
         public var started: Date?
         /// Why the install failed. A failed or interrupted install is not resumed: the VM is deleted and created again.
         public var failure: String?
+        /// The installer's boot line is still to be typed: a daemon that attaches now types it.
+        public var awaitsBoot: Bool?
 
         public init(drives: [String], started: Date? = nil, failure: String? = nil) {
             self.drives = drives
@@ -145,13 +147,14 @@ public struct VMConfig: Codable, Sendable, Equatable {
             self.failure = failure
         }
 
-        enum CodingKeys: String, CodingKey { case drives, started, failure }
+        enum CodingKeys: String, CodingKey { case drives, started, failure, awaitsBoot }
 
         /// `started` is an ISO 8601 string, readable in vm.json whatever date strategy the coder uses.
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             drives = try c.decode([String].self, forKey: .drives)
             failure = try c.decodeIfPresent(String.self, forKey: .failure)
+            awaitsBoot = try c.decodeIfPresent(Bool.self, forKey: .awaitsBoot)
             started = try c.decodeIfPresent(String.self, forKey: .started).map { text in
                 guard let date = try? Date(text, strategy: .iso8601) else {
                     throw DecodingError.dataCorruptedError(forKey: .started, in: c, debugDescription: "not an ISO 8601 date: \(text)")
@@ -165,6 +168,7 @@ public struct VMConfig: Codable, Sendable, Equatable {
             try c.encode(drives, forKey: .drives)
             try c.encodeIfPresent(started?.formatted(.iso8601), forKey: .started)
             try c.encodeIfPresent(failure, forKey: .failure)
+            try c.encodeIfPresent(awaitsBoot, forKey: .awaitsBoot)
         }
     }
 

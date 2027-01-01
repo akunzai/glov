@@ -140,7 +140,7 @@ struct QEMUEngine: VMEngine {
         if config.install != nil {
             // Whole seconds: vm.json keeps them, and the 60-minute limit runs from here.
             let started = Date(timeIntervalSince1970: clock.date.timeIntervalSince1970.rounded(.down))
-            do { _ = try home.update(config.name) { config in config.install?.started = started } } catch {
+            do { _ = try home.update(config.name) { config in config.install?.started = started; config.install?.awaitsBoot = true } } catch {
                 await vm.stop(timeout: .zero)
                 throw error
             }
