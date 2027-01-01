@@ -66,6 +66,9 @@ var (
 	// ErrName: the path is not one a Windows folder can hold as itself (see
 	// checkName), so the host refuses it untouched; it is not retried.
 	ErrName = errors.New("not a name a Windows folder can hold as itself")
+	// ErrSpelling: the host's folder holds the path's name in another case, or
+	// as a short name, and cannot hold both.
+	ErrSpelling = errors.New("the Windows folder holds this name spelled another way, and cannot hold both")
 	// ErrExcluded: the path, or a directory above it, is one of the
 	// share's --exclude paths, which stay out of the sync on both sides, so
 	// the host refuses it untouched; it is not retried.
@@ -129,6 +132,10 @@ type Engine struct {
 	// held are the lock files in GitDirs the last round saw: a round that
 	// only looks at changed paths looks at them again, until they go.
 	held map[string]bool
+	// respelling are the renames the host could not follow yet (respell), from
+	// old to new name: a round that only looks at changed paths, and not at
+	// these, would take the old name for deleted.
+	respelling map[string]string
 }
 
 // gitLocks are the lock files git holds in its directory's top level
@@ -196,6 +203,9 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			cands[p] = true
 		}
 	} else {
+		for from, to := range e.respelling {
+			paths = append(paths, from, to)
+		}
 		paths = cleanPaths(paths)
 		if err := e.stat(paths, host, guest); err != nil {
 			return Result{}, err
@@ -211,16 +221,19 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			}
 		}
 	}
+	var res Result
+	busy, locks, err := e.busyGitDirs(full, host, guest)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := e.respell(host, guest, cands, busy); err != nil {
+		return Result{}, err
+	}
 	for p := range host {
 		cands[p] = true
 	}
 	for p := range guest {
 		cands[p] = true
-	}
-	var res Result
-	busy, locks, err := e.busyGitDirs(full, host, guest)
-	if err != nil {
-		return Result{}, err
 	}
 	res.Locks = locks
 	var acts []action
