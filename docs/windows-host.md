@@ -255,7 +255,7 @@ A live share's guest copy is ext4, so `git status` and builds in the guest run a
   control character. The agent's log lists them.
 - A Windows folder holds one of two names that differ only in upper and lower case. When the guest has both, the
   second stays in the guest only, and the agent's log names it. A rename that changes only the case is carried over,
-  but not that of a git directory or of a folder above one: that one waits until it has its old name again, or the new
+  but in a project's live share not that of its `.git`: that one waits until it has its old name again, or the new
   one on Windows too.
 - A git repository in the share may be used from both sides, one at a time: while git holds a `*.lock` in its `.git`,
   nothing in there is copied, and a branch both sides moved keeps the other one as `<branch>-glov-conflict-<side>`.

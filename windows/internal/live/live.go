@@ -267,12 +267,13 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			}
 		}
 	}
+	var unsettled error
 	// Not before both were read: sync.apply makes a missing root, which would
 	// pass for a share whose files were all deleted.
 	if s, ok := e.Guest.(interface{ Settle() error }); ok && (full || len(cands) > 0) {
-		if err := s.Settle(); err != nil {
-			return Result{}, err
-		}
+		// The round goes on without: a deletion may be what gives a full
+		// guest disk room again.
+		unsettled = s.Settle()
 	}
 	var res Result
 	busy, locks, err := e.busyGitDirs(full, cands, host, guest)
@@ -318,6 +319,13 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			continue
 		}
 		if same(h, g) {
+			if unsettled != nil && !same(h, b) {
+				if res.Retry == nil {
+					res.Retry = map[string]error{}
+				}
+				res.Retry[p] = unsettled
+				continue
+			}
 			e.setBase(p, h)
 			continue
 		}
@@ -413,6 +421,22 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 		return false, nil
 	}
 	top := within(gd, "worktrees")
+	if p != top && !strings.HasPrefix(p, top+"/") {
+		return false, nil
+	}
+	if gd != "" { // the whole repository deleted or moved takes them along
+		gone, seen := pruned[gd]
+		if !seen {
+			if err := e.stat([]string{gd}, host, guest); err != nil {
+				return false, err
+			}
+			gone = guest.at(gd) == nil && !covered(guest, gd, isHeld)
+			pruned[gd] = gone
+		}
+		if gone {
+			return false, nil
+		}
+	}
 	if p == top {
 		return true, nil // git needs no empty one gone
 	}

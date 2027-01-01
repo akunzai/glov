@@ -447,6 +447,49 @@ func TestEveryGitDirectoryIsProtected(t *testing.T) {
 	p.inStep()
 }
 
+func TestARepositoryDeletedInTheGuestIsGoneWithItsWorktrees(t *testing.T) {
+	p := newPair(t)
+	for _, d := range []string{"repo", "repo/.git", "repo/.git/worktrees", "repo/.git/worktrees/a"} {
+		p.host.dirs[d] = true
+	}
+	p.host.files["repo/.git/HEAD"] = "ref"
+	p.host.files["repo/.git/worktrees/a/gitdir"] = `C:/src/a/.git`
+	p.round(true)
+	clear(p.guest.dirs)
+	clear(p.guest.files)
+	p.round(true)
+	if len(p.host.files)+len(p.host.dirs)+len(p.guest.files)+len(p.guest.dirs) != 0 {
+		t.Errorf("left: host %v %v, guest %v %v", p.host.files, p.host.dirs, p.guest.files, p.guest.dirs)
+	}
+}
+
+type unsettled struct {
+	*memSide
+	err error
+}
+
+func (u *unsettled) Settle() error { return u.err }
+
+// A full disk in the guest: what was sent before may not be on it, and a
+// deletion is what gives it room.
+func TestARoundGoesOnWhileTheGuestCannotCommit(t *testing.T) {
+	p := newPair(t)
+	p.host.files["old"] = "old"
+	p.round(true)
+	u := &unsettled{p.guest, errors.New("no space left on device")}
+	p.e.Guest = u
+	p.host.files["sent"], p.guest.files["sent"] = "x", "x"
+	delete(p.host.files, "old")
+	res, err := p.e.Round(true, nil)
+	if err != nil || res.Retry["sent"] == nil || p.e.Base.at("sent") != nil || p.guest.files["old"] != "" {
+		t.Errorf("%+v, %v; base %v, guest %v", res, err, p.e.Base, p.guest.files)
+	}
+	u.err = nil
+	if p.round(true); p.e.Base.at("sent") == nil {
+		t.Error("not in the base once committed")
+	}
+}
+
 func TestAMissingGuestRootIsNotMadeByARound(t *testing.T) {
 	p := newPair(t)
 	p.host.files["a"] = "a"
@@ -603,6 +646,9 @@ func worktrees(t *testing.T, gitDir string) (p *pair, in func(string) string) {
 	p = newPair(t)
 	p.e.GitDirs = []string{gitDir}
 	in = func(q string) string { return within(gitDir, q) }
+	if gitDir != "" {
+		p.host.dirs[gitDir] = true
+	}
 	p.host.dirs[in("worktrees")] = true
 	for name, gitdir := range map[string]string{"a": "C:/src/a/.git\n", "b": "../../../b/.git\n", "guests": "/home/glov/w/.git\n"} {
 		d := in("worktrees/" + name)
