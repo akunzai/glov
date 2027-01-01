@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf16"
 	"unsafe"
 
@@ -112,10 +111,6 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	desktop, _ := windows.UTF16PtrFromString(`winsta0\default`)
 	envBlock := envToBlock(env)
 
-	// The process gets every inheritable handle there is, so not while another
-	// start has its own: it would hold that one's output open.
-	startMu.Lock()
-	defer startMu.Unlock()
 	inR, inW, err := newPipe(false)
 	if err != nil {
 		return nil, nil, err
@@ -142,7 +137,18 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 		return nil, nil, err
 	}
 
-	si := windows.StartupInfo{
+	// Only these: another program that starts now has inheritable handles too,
+	// and one of SYSTEM's must not reach the user.
+	attrs, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		return fail(err)
+	}
+	defer attrs.Delete()
+	if err := attrs.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&childEnds[0]), uintptr(len(childEnds))*unsafe.Sizeof(childEnds[0])); err != nil {
+		return fail(err)
+	}
+	si := windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
+	si.StartupInfo = windows.StartupInfo{
 		Desktop:   desktop,
 		Flags:     windows.STARTF_USESTDHANDLES,
 		StdInput:  inR,
@@ -151,10 +157,9 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	}
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
-	// shortcut: inheritHandles=true passes every inheritable handle of the
-	// Guest Service; the only ones are the three pipe ends above (startMu).
 	if err := windows.CreateProcessAsUser(tok, exePtr, cmdPtr, nil, nil, true,
-		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED, &envBlock[0], dirPtr, &si, &pi); err != nil {
+		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED|windows.EXTENDED_STARTUPINFO_PRESENT,
+		&envBlock[0], dirPtr, &si.StartupInfo, &pi); err != nil {
 		return fail(err)
 	}
 	defer windows.CloseHandle(pi.Thread)
@@ -191,8 +196,6 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 	windows.CloseHandle(inW) // the child sees end-of-file at once
 	return c, nil, nil
 }
-
-var startMu sync.Mutex
 
 // newPipe makes a pipe whose child end is inheritable. The parent end is the
 // write end when parentReads is false.
