@@ -309,7 +309,7 @@ func (d *Daemon) methods(ctx context.Context, caller string, notify func(method 
 	s.HandleAsync(api.MethodShareSyncCall, func(p api.ShareSyncCallParams) (jsontext.Value, error) {
 		return d.syncCall(ctx, conn, caller, p)
 	})
-	s.Handle(api.MethodShareLiveBegin, func(p api.ShareParams) (api.ShareSyncBegun, error) {
+	s.Handle(api.MethodShareLiveBegin, func(p api.ShareLiveBeginParams) (api.ShareSyncBegun, error) {
 		return d.liveBegin(conn, notify, caller, p)
 	})
 	s.Handle(api.MethodShareLiveConflict, func(p api.ShareLiveConflictParams) (struct{}, error) {

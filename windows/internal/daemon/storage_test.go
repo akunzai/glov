@@ -514,7 +514,7 @@ func TestAnUnreadableVMRefusesEveryShare(t *testing.T) {
 	}
 	for method, p := range map[string]any{
 		api.MethodShareSyncBegin: api.ShareSyncBeginParams{VM: "dev", Name: "copy"},
-		api.MethodShareLiveBegin: api.ShareParams{VM: "dev", Name: "live"},
+		api.MethodShareLiveBegin: api.ShareLiveBeginParams{VM: "dev", Name: "live", Agent: api.LiveAgent},
 	} {
 		if err := call(method, p, nil); err == nil || !strings.Contains(err.Error(), "VM broken") {
 			t.Errorf("%s = %v, want a refusal that names the VM", method, err)

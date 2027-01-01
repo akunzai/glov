@@ -48,6 +48,17 @@ main() {
   local name="glov-${version#v}-macos-arm64"
   local archive="$name.tar.gz" base="https://github.com/$repo/releases/download/$version"
   if [ -e "$bin/glov" ] && [ ! -L "$bin/glov" ]; then die "$bin/glov is not a link this script made: move it away first"; fi
+  # It is replaced whole. What a release holds: SelfUpgrade.bundleContents.
+  if [ -d "$opt/glov" ]; then
+    local file others=""
+    for file in "$opt/glov"/* "$opt/glov"/.[!.]*; do
+      case "${file##*/}" in
+        glov | glovd | glov-image | guest-services | LICENSE | THIRD_PARTY_NOTICES.md | .DS_Store) ;;
+        *) if [ -e "$file" ] || [ -L "$file" ]; then others="$others ${file##*/}"; fi ;;
+      esac
+    done
+    [ -z "$others" ] || die "$opt/glov is replaced whole, and it holds other files too:$others. Move them away first"
+  fi
   mkdir -p "$opt" "$bin"
   # Beside the install, so putting it in place is a rename.
   stage="$(mktemp -d "$opt/.glov-install.XXXXXX")"

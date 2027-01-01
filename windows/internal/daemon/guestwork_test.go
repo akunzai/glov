@@ -39,7 +39,7 @@ func TestNoWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 		}
 	}
 	// Its agent watches again when the new Guest Service answers.
-	must(call(api.MethodShareLiveBegin, api.ShareParams{VM: "dev", Name: "live"}, nil))
+	must(call(api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: "dev", Name: "live", Agent: api.LiveAgent}, nil))
 	r, err := d.Store.Load(testOwner, "dev")
 	must(err)
 	// glovd's own commands are what an update is made of.

@@ -134,7 +134,7 @@ func (g *fakeGlovd) serve(conn *proto.Conn) {
 		}
 		return list, nil
 	})
-	s.Handle(api.MethodShareLiveBegin, func(api.ShareParams) (api.ShareSyncBegun, error) {
+	s.Handle(api.MethodShareLiveBegin, func(api.ShareLiveBeginParams) (api.ShareSyncBegun, error) {
 		g.set(func() { g.begins++ })
 		if err := hook(api.MethodShareLiveBegin); err != nil {
 			return api.ShareSyncBegun{}, err

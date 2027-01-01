@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import pty
+import re
 import subprocess
 import sys
 import tarfile
@@ -112,10 +113,26 @@ class InstallTests(unittest.TestCase):
     def test_replaces_the_previous_release(self):
         old = self.home / ".local/opt/glov"
         old.mkdir(parents=True)
-        (old / "stale").touch()
+        (old / "glovd").touch()
         result = self.install("--version", "1.2.3")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(os.listdir(old), ["glov"])
+
+    def test_keeps_files_that_are_not_glovs(self):
+        old = self.home / ".local/opt/glov"
+        old.mkdir(parents=True)
+        (old / "my notes").touch()
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("my notes", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(os.listdir(old), ["my notes"])
+
+    def test_knows_what_a_release_holds(self):
+        swift = (INSTALL.parent / "Sources/GlovDaemonAPI/SelfUpgrade.swift").read_text()
+        names = re.search(r"bundleContents: Set<String> = \[(.*?)\]", swift)[1]
+        known = re.search(r"\n +(glov \| .*?)\) ;;", INSTALL.read_text())[1].split(" | ")
+        self.assertEqual(sorted(known), sorted(re.findall(r'"(.*?)"', names)))
 
     def test_yes_reaches_glov(self):
         self.assertEqual(self.install("--yes").returncode, 0)
@@ -178,11 +195,11 @@ class InstallTests(unittest.TestCase):
     def test_a_declined_host_install_keeps_the_previous_release(self):
         old = self.home / ".local/opt/glov"
         old.mkdir(parents=True)
-        (old / "previous").touch()
+        (old / "glovd").touch()
         result = self.install(TEST_GLOV_EXIT="1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not installed", result.stderr)
-        self.assertEqual(os.listdir(old), ["previous"])
+        self.assertEqual(os.listdir(old), ["glovd"])
         self.assertEqual(os.listdir(old.parent), ["glov"])
 
     def test_a_vm_that_did_not_come_back_keeps_the_new_release(self):

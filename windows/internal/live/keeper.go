@@ -275,7 +275,7 @@ func (k *Keeper) session(ctx context.Context) (began bool, _ *end) {
 		cancel(&end{lost, c.Err()})
 	}()
 	var begun api.ShareSyncBegun
-	if err := c.Call(ctx, api.MethodShareLiveBegin, api.ShareParams{VM: k.VM, Name: name}, &begun); err != nil {
+	if err := c.Call(ctx, api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: k.VM, Name: name, Agent: api.LiveAgent}, &begun); err != nil {
 		if pe, ok := errors.AsType[*proto.Error](err); ok {
 			// glovd has no code for a share that is held, so what is not
 			// known to be over counts as refused.

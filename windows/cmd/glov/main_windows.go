@@ -93,7 +93,13 @@ func run(cmd command) error {
 		if isConsole(os.Stdin) && isConsole(os.Stderr) {
 			elevate = service.InstallBrokerElevated
 		}
-		return service.Install(filepath.Dir(self), cache, elevate, os.Stdout)
+		if err := service.Install(filepath.Dir(self), cache, elevate, os.Stdout); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		renewShareAgents(ctx)
+		return nil
 	case "service uninstall":
 		return service.Uninstall(os.Stdout)
 	case "service install-broker":

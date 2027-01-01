@@ -82,7 +82,7 @@ type job struct {
 	code    *int
 	lease   string // of the connection that told of the exit
 	lost    bool
-	read    time.Time // when a reader came to the end of the finished job
+	read    int // jobs.reads when a reader last came to the end of the finished job
 	changed time.Time
 	// internal: glovd's own, or a spooled one, which its caller accounts for.
 	internal bool
@@ -124,6 +124,8 @@ type jobs struct {
 	pending map[int]*job // notifications ahead of exec.start's answer
 	// starting counts the exec.start calls that wait for an answer.
 	starting int
+	// reads counts the reads that found a finished job's end.
+	reads int
 }
 
 func newJobs() *jobs {
@@ -296,7 +298,8 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 	r.Data = append([]byte(nil), jb.buf[cursor-jb.base:min(end, cursor+max)-jb.base]...)
 	r.Cursor = cursor + len(r.Data)
 	if (jb.exited || jb.lost) && len(r.Data) == 0 {
-		jb.read = time.Now()
+		j.reads++ // not the time, which Windows may tell alike for two
+		jb.read = j.reads
 		j.dropRead()
 	}
 	return r, nil
@@ -306,11 +309,11 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 func (j *jobs) dropRead() {
 	var read []*job
 	for _, jb := range j.byID {
-		if !jb.read.IsZero() {
+		if jb.read > 0 {
 			read = append(read, jb)
 		}
 	}
-	slices.SortFunc(read, func(a, b *job) int { return b.read.Compare(a.read) })
+	slices.SortFunc(read, func(a, b *job) int { return b.read - a.read })
 	for _, jb := range read[min(len(read), keptRead):] {
 		delete(j.byID, jb.id)
 	}
