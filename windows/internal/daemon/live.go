@@ -90,8 +90,31 @@ func (d *Daemon) guestNotify(vm, method string, params jsontext.Value) {
 	if c.Error != "" {
 		slog.Warn("live share watch", "vm", vm, "share", c.ID, "err", c.Error)
 	}
-	go st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Ended: c.Ended, Error: c.Error})
+	d.syncMu.Lock()
+	if st.telling >= maxTelling && !c.Ended {
+		st.lost = true
+		d.syncMu.Unlock()
+		return
+	}
+	st.telling++
+	d.syncMu.Unlock()
+	go func() {
+		st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Ended: c.Ended, Error: c.Error})
+		d.syncMu.Lock()
+		st.telling--
+		lost := st.lost && st.telling == 0
+		if lost {
+			st.lost = false
+		}
+		d.syncMu.Unlock()
+		if lost {
+			st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Overflow: true})
+		}
+	}()
 }
+
+// maxTelling is how many changes a live share's agent may be behind.
+const maxTelling = 64
 
 // liveReady tells the agents of vm's live shares that the Guest Service
 // (re)connected: its watches are gone.

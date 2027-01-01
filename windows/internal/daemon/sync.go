@@ -40,8 +40,13 @@ type syncState struct {
 	// through notify; conflicts are the latest it reported.
 	live bool
 	// disk is the VM's disk (store.Record.Disk) a live share was taken on.
-	disk      int
-	notify    func(method string, params any) error
+	disk   int
+	notify func(method string, params any) error
+	// telling are the sync.changed being passed on, guarded by syncMu: the
+	// guest decides how many come. Past maxTelling they are dropped, and lost
+	// makes the next one an overflow.
+	telling   int
+	lost      bool
 	conflicts []api.ShareLiveConflictParams
 	locks     []string
 	inStep    bool
