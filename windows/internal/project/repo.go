@@ -430,6 +430,9 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if err != nil {
 		return fmt.Errorf("the guest has no branch %s", branch)
 	}
+	if heads, err := r.gitWithin(r.fetchLimit(), "ls-remote", remote, ours); err == nil && heads == "" {
+		return fmt.Errorf("the guest no longer has a branch %s; what was last fetched of it is %s/%s", branch, remote, branch)
+	}
 	limit := r.landLimit(branch, sha)
 	exclude := "^" + ours
 	if limit != "" {
@@ -488,9 +491,12 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	// signs as commit.gpgsign says; one already applied is dropped, one that
 	// was empty from the start is not.
 	if _, err := r.git(append([]string{"cherry-pick", "--allow-empty", "--empty=drop"}, picks...)...); err != nil {
-		if r.pickInProgress() {
+		if r.pickStopped() {
 			return fmt.Errorf("%v\nthe cherry-pick stopped: fix that in %s and git cherry-pick --continue (or --abort), then glov vm land %s again to give the guest the branch", err, r.Dir, vm)
 		}
+		// It could not start a commit, over an untracked file, say: git would
+		// refuse the next one.
+		r.git("cherry-pick", "--quit")
 		r.git("update-ref", "-d", pending)
 		r.git("update-ref", "-d", r.landBase(branch))
 		return err
@@ -517,11 +523,7 @@ func Reviewed(reviewed, commit string) error {
 // first, after limit if set: a commit landed before under another hash is
 // not one of them.
 func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
-	args := []string{"cherry", branch, theirs}
-	if limit != "" {
-		args = append(args, limit)
-	}
-	out, err := r.git(args...)
+	out, err := r.cherry(branch, theirs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +534,33 @@ func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
 		}
 	}
 	return picks, nil
+}
+
+// cherry is git cherry, which marks a commit of theirs "-" when branch has one
+// with its content. One of branch's stands for one of theirs only: with more
+// of theirs than that, as when a commit was reverted and made again and only
+// the first was landed, none is taken to be there.
+func (r *Repo) cherry(branch, theirs, limit string) (string, error) {
+	args := []string{"cherry", branch, theirs}
+	if limit != "" {
+		args = append(args, limit)
+	}
+	out, err := r.git(args...)
+	if err != nil {
+		return "", err
+	}
+	var same [2]int
+	for i, side := range []string{"--left-only", "--right-only"} {
+		marked, err := r.git("rev-list", "--no-merges", "--cherry-mark", side, branch+"..."+theirs)
+		if err != nil {
+			return "", err
+		}
+		same[i] = strings.Count(marked, "=")
+	}
+	if same[1] > same[0] {
+		out = strings.ReplaceAll(out, "- ", "+ ")
+	}
+	return out, nil
 }
 
 // landLimit is the commit of the guest's branch at sha up to which it was
@@ -579,11 +608,7 @@ func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err
 		}
 		return i >= 0
 	}
-	args := []string{"cherry", "HEAD", sha}
-	if limit != "" {
-		args = append(args, limit)
-	}
-	if out, err = r.git(args...); err != nil {
+	if out, err = r.cherry("HEAD", sha, limit); err != nil {
 		return false, nil, err
 	}
 	type commit struct {
@@ -625,8 +650,18 @@ func (r *Repo) describe(commits []string) string {
 	return indent(strings.ReplaceAll(log, "\n\n", "\n"))
 }
 
-// pickInProgress reports a cherry-pick stopped at a conflict.
+// pickInProgress reports a cherry-pick that stopped at a conflict, or whose
+// conflict was committed with commits still to pick.
 func (r *Repo) pickInProgress() bool {
+	todo, err := r.git("rev-parse", "--path-format=absolute", "--git-path", "sequencer/todo")
+	if err == nil {
+		_, err = os.Stat(todo)
+	}
+	return err == nil || r.pickStopped()
+}
+
+// pickStopped reports a cherry-pick stopped at a conflict.
+func (r *Repo) pickStopped() bool {
 	_, err := r.git("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
 	return err == nil
 }

@@ -278,13 +278,16 @@ public struct ProjectRepo: Sendable {
 
         guard await fetch(branch: nil) else { throw Failure("fetching from \(vm) failed") }
         guard let sha = try? await git(["rev-parse", "--verify", "-q", theirs]) else { throw Failure("the guest has no branch \(branch)") }
+        if let heads = try? await git(["ls-remote", remote, ours], limit: fetchLimit), heads.isEmpty {
+            throw Failure("the guest no longer has a branch \(branch); what was last fetched of it is \(remote)/\(branch)")
+        }
         let limit = await landLimit(branch, sha)
         let merges = (try? await git(["rev-list", "--merges", sha, "^" + ours, "^" + (limit.isEmpty ? ours : limit)])) ?? ""
         guard merges.isEmpty else {
             throw Failure("\(remote)/\(branch) has merge commits that \(branch) lacks: land them by hand (git log \(branch)..\(theirs))")
         }
         // By content: a commit landed before under another hash is not one of them.
-        var picks = ProjectGit.cherryPicks(try await git(["cherry", ours, sha] + (limit.isEmpty ? [] : [limit])))
+        var picks = ProjectGit.cherryPicks(try await cherry(ours, sha, limit: limit))
         if let first = picks.first {
             // All from the first on: a later one whose content is there already may make again what one before it reverts.
             picks = [first] + (try await git(["rev-list", "--reverse", "--topo-order", first + ".." + sha, "^" + ours])).split(separator: "\n").map(String.init)
@@ -313,9 +316,11 @@ public struct ProjectRepo: Sendable {
         // cherry-pick keeps each author, makes the owner the committer and signs as commit.gpgsign says; one already
         // applied is dropped, one that was empty from the start is not.
         do { try await git(["cherry-pick", "--allow-empty", "--empty=drop"] + picks) } catch {
-            if await pickInProgress() {
+            if await pickStopped() {
                 throw Failure("\(error)\nthe cherry-pick stopped: fix that in \(dir) and git cherry-pick --continue (or --abort), then glov vm land \(vm) again to give the guest the branch")
             }
+            // It could not start a commit, over an untracked file, say: git would refuse the next one.
+            _ = try? await git(["cherry-pick", "--quit"])
             await dropLandRefs(branch)
             throw error
         }
@@ -348,7 +353,7 @@ public struct ProjectRepo: Sendable {
         let format = "--format=%an%x09%ae%x09%at%x00%s"
         var made = try await git(["log", format, base + "..HEAD"]).split(separator: "\n").map(String.init)
         var commits: [(sha: String, key: String, there: Bool, done: Bool)] = []  // there: by content
-        for line in try await git(["cherry", "HEAD", sha] + (limit.isEmpty ? [] : [limit])).split(separator: "\n") {
+        for line in try await cherry("HEAD", sha, limit: limit).split(separator: "\n") {
             let parts = line.split(separator: " ").map(String.init)
             guard parts.count == 2 else { continue }
             commits.append((parts[1], try await git(["log", "-1", format, parts[1]]), parts[0] == "-", false))
@@ -376,8 +381,26 @@ public struct ProjectRepo: Sendable {
         return log.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n")
     }
 
+    /// `git cherry`, which marks a commit of `theirs` "-" when `branch` has one with its content. One of `branch`'s stands
+    /// for one of `theirs` only: with more of `theirs` than that, as when a commit was reverted and made again and only
+    /// the first was landed, none is taken to be there.
+    private func cherry(_ branch: String, _ theirs: String, limit: String = "") async throws -> String {
+        let out = try await git(["cherry", branch, theirs] + (limit.isEmpty ? [] : [limit]))
+        func same(_ side: String) async throws -> Int {
+            try await git(["rev-list", "--no-merges", "--cherry-mark", side, branch + "..." + theirs]).count { $0 == "=" }
+        }
+        return try await same("--right-only") > same("--left-only") ? out.replacingOccurrences(of: "- ", with: "+ ") : out
+    }
+
+    /// A cherry-pick that stopped at a conflict, or whose conflict was committed with commits still to pick.
+    func pickInProgress() async -> Bool {
+        if let todo = try? await git(["rev-parse", "--path-format=absolute", "--git-path", "sequencer/todo"]),
+           FileManager.default.fileExists(atPath: todo) { return true }
+        return await pickStopped()
+    }
+
     /// A cherry-pick stopped at a conflict.
-    func pickInProgress() async -> Bool { await gitSucceeds(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"]) }
+    private func pickStopped() async -> Bool { await gitSucceeds(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"]) }
 
     private func dropLandRefs(_ branch: String) async {
         _ = try? await git(["update-ref", "-d", landRef(branch)])
@@ -415,7 +438,7 @@ public struct ProjectRepo: Sendable {
             let ref = "\(remote)/\(base)"
             if base == "HEAD" { continue }  // the remote's HEAD names one of its branches
             if await !gitSucceeds(["rev-parse", "--verify", "-q", "refs/heads/" + base]) { base = "HEAD" }
-            guard let cherries = try? await git(["cherry", base == "HEAD" ? base : "refs/heads/" + base, full]) else {
+            guard let cherries = try? await cherry(base == "HEAD" ? base : "refs/heads/" + base, full) else {
                 lines.append("\(ref): could not be compared with \(base)")  // HEAD has no commit yet, say
                 continue
             }

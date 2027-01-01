@@ -773,3 +773,79 @@ func TestAShallowOrSHA256ProjectReachesTheGuest(t *testing.T) {
 		}
 	}
 }
+
+// The first was landed, with its revert, and a later commit by hand.
+func TestACommitMadeAgainAfterItsRevertWasLandedIsNotLost(t *testing.T) {
+	t.Parallel()
+	for _, later := range []bool{false, true} {
+		p := newPair(t)
+		revert := func() {
+			p.in(p.guest, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "revert", "--no-edit", "HEAD")
+		}
+		p.guestCommits("b.txt")
+		revert()
+		p.write(p.guest, "a.txt", "dirty\n")
+		p.refused(p.Land("", agree), "the guest did not take it back")
+		p.in(p.guest, "checkout", "-q", "a.txt")
+		revert()
+		if later {
+			p.commit(p.guest, "c.txt", "c\n")
+		}
+		p.Fetch("")
+		if later {
+			p.in(p.Dir, "cherry-pick", "glov-t/main")
+		}
+		if lines, err := p.Unlanded(); err != nil || len(lines) != 1 {
+			t.Errorf("Unlanded = %q, %v", lines, err)
+		}
+		if err := p.Land("", agree); err != nil {
+			t.Fatal(err)
+		}
+		if p.read(p.Dir, "b.txt") == "" || p.read(p.guest, "b.txt") == "" {
+			t.Errorf("later %v: b.txt is gone", later)
+		}
+	}
+}
+
+func TestALandAnUntrackedFileStoppedCanGoOn(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt", "c.txt", "d.txt")
+	p.write(p.Dir, "c.txt", "mine\n")
+	p.refused(p.Land("", agree), "overwritten")
+	os.Remove(filepath.Join(p.Dir, "c.txt"))
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.in(p.Dir, "log", "--format=%s", "main"); got != "d.txt\nc.txt\nb.txt\na.txt" {
+		t.Errorf("main has %q", got)
+	}
+}
+
+func TestAConflictCommittedByHandLeavesTheRestToPick(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits()
+	p.commit(p.guest, "a.txt", "guest\n")
+	p.commit(p.guest, "b.txt", "b\n")
+	p.commit(p.guest, "c.txt", "c\n")
+	p.commit(p.Dir, "a.txt", "owner\n")
+	p.refused(p.Land("", agree), "the cherry-pick stopped")
+	p.write(p.Dir, "a.txt", "both\n")
+	p.in(p.Dir, "add", "a.txt")
+	p.in(p.Dir, "commit", "-q", "--no-edit")
+	p.refused(p.Land("", agree), "a cherry-pick is under way")
+	p.in(p.Dir, "cherry-pick", "--continue")
+	if err := p.Land("", p.unasked); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABranchTheGuestRenamedIsNotLanded(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt")
+	p.Fetch("")
+	p.in(p.guest, "branch", "-m", "feature")
+	p.refused(p.Land("", agree), "no longer has a branch main")
+}

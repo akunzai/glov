@@ -530,6 +530,36 @@ import Testing
         #expect(try await Fixture.git(["-C", f.mac, "status", "--porcelain"]).isEmpty)
     }
 
+    /// The first was landed, with its revert.
+    @Test func aCommitMadeAgainAfterItsRevertWasLandedIsNotLost() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        try await Fixture.git(["-C", f.guest, "revert", "--no-edit", "HEAD"])
+        try Data("dirty\n".utf8).write(to: URL(fileURLWithPath: f.guest + "/a.txt"))
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        try await Fixture.git(["-C", f.guest, "checkout", "-q", "a.txt"])
+        try await Fixture.git(["-C", f.guest, "revert", "--no-edit", "HEAD"])
+        _ = await f.repo.fetch(branch: nil)
+        #expect(try await f.repo.unlanded().count == 1)
+        try await f.repo.land(branch: nil) { _, _ in true }
+        for dir in [f.mac, f.guest] { #expect(FileManager.default.fileExists(atPath: dir + "/b.txt")) }
+    }
+
+    @Test func aLandThatAnUntrackedFileStoppedCanGoOnAndARenamedBranchIsNamed() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt", "c.txt", "d.txt"])
+        try Data("mine\n".utf8).write(to: URL(fileURLWithPath: f.mac + "/c.txt"))
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        try FileManager.default.removeItem(atPath: f.mac + "/c.txt")
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "d.txt\nc.txt\nb.txt\na.txt")
+        try await Fixture.git(["-C", f.guest, "branch", "-m", "feature"])
+        let refused = await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        #expect(refused?.description.contains("no longer has a branch main") == true)
+    }
+
     // MARK: glov vm delete
 
     /// What delete would lose: per fetched guest branch, its commits no local branch has by content, so a landed commit
