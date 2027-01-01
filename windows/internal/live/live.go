@@ -125,8 +125,8 @@ type Engine struct {
 	Host, Guest Side
 	// Base is what both held after the last round; Save persists it.
 	Base Snapshot
-	// GitDirs are git directories in the share ("" for the root, ".git"),
-	// which two sides' git must not change at once: their *.lock files are
+	// GitDirs are git directories in the share of another name than .git (""
+	// for the root), which, like every .git, two sides' git must not change at once: their *.lock files are
 	// never copied, and while either side holds one, the rest of that
 	// directory waits (ErrBusy). A branch ref both sides changed keeps the
 	// loser's as another branch (Conflict.Kept).
@@ -157,12 +157,19 @@ const maxLooks = 8
 // looks at changed paths might not see.
 var gitLocks = []string{"index.lock", "HEAD.lock", "packed-refs.lock", "config.lock", "shallow.lock", "ORIG_HEAD.lock"}
 
-// gitDir is the GitDirs entry p is in, if any.
+// gitDir is the git directory p is in, if any: one of GitDirs, or a .git.
 func (e *Engine) gitDir(p string) (string, bool) {
 	for _, g := range e.GitDirs {
 		if g == "" || p == g || strings.HasPrefix(p, g+"/") {
 			return g, true
 		}
+	}
+	// Any other repository in the share, by git's own name for it.
+	if p == ".git" || strings.HasPrefix(p, ".git/") {
+		return ".git", true
+	}
+	if i := strings.Index(p+"/", "/.git/"); i >= 0 {
+		return p[:i+len("/.git")], true
 	}
 	return "", false
 }
@@ -268,7 +275,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		}
 	}
 	var res Result
-	busy, locks, err := e.busyGitDirs(full, host, guest)
+	busy, locks, err := e.busyGitDirs(full, cands, host, guest)
 	if err != nil {
 		return Result{}, err
 	}
@@ -444,21 +451,29 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 	return first[0] != '/', nil
 }
 
-// busyGitDirs are the GitDirs with a *.lock file on either side, and
+// busyGitDirs are the git directories with a *.lock file on either side, and
 // those files.
-func (e *Engine) busyGitDirs(full bool, host, guest Snapshot) (map[string]bool, []string, error) {
-	if len(e.GitDirs) == 0 {
-		return nil, nil, nil
-	}
+func (e *Engine) busyGitDirs(full bool, cands map[string]bool, host, guest Snapshot) (map[string]bool, []string, error) {
 	if !full {
-		paths := slices.Collect(maps.Keys(e.held))
+		dirs := map[string]bool{}
 		for _, g := range e.GitDirs {
+			dirs[g] = true
+		}
+		for p := range cands {
+			if g, ok := e.gitDir(p); ok {
+				dirs[g] = true
+			}
+		}
+		paths := slices.Collect(maps.Keys(e.held))
+		for g := range dirs {
 			for _, l := range gitLocks {
 				paths = append(paths, within(g, l))
 			}
 		}
-		if err := e.stat(paths, host, guest); err != nil {
-			return nil, nil, err
+		if len(paths) > 0 {
+			if err := e.stat(paths, host, guest); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	busy, held := map[string]bool{}, map[string]bool{}

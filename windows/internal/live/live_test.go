@@ -422,6 +422,31 @@ type reading struct {
 func (r *reading) Read(p string) { r.read = append(r.read, p) }
 
 // sync.apply makes the root, even to commit nothing.
+func TestEveryGitDirectoryIsProtected(t *testing.T) {
+	e := &Engine{GitDirs: []string{"bare"}}
+	for p, want := range map[string]string{
+		".git": ".git", ".git/index": ".git", "a/b/.git/refs/heads/x": "a/b/.git", "bare/HEAD": "bare",
+		".git/modules/m/.git/x": ".git", ".gitignore": "-", "a/.github/x": "-", "a.git/x": "-", "a": "-",
+	} {
+		if g, ok := e.gitDir(p); ok != (want != "-") || ok && g != want {
+			t.Errorf("gitDir(%q) = %q, %v, want %q", p, g, ok, want)
+		}
+	}
+	// git holds a repository the share's owner never named.
+	p := newPair(t)
+	p.host.files["sub/.git/HEAD"] = "a"
+	p.round(true)
+	p.host.files["sub/.git/index.lock"], p.host.files["sub/.git/HEAD"] = "", "b"
+	for _, full := range []bool{false, true} {
+		if p.round(full, "sub/.git/HEAD"); p.guest.files["sub/.git/HEAD"] != "a" {
+			t.Errorf("full %v: copied while git was at work", full)
+		}
+	}
+	delete(p.host.files, "sub/.git/index.lock")
+	p.round(false, "sub/.git/HEAD")
+	p.inStep()
+}
+
 func TestAMissingGuestRootIsNotMadeByARound(t *testing.T) {
 	p := newPair(t)
 	p.host.files["a"] = "a"
