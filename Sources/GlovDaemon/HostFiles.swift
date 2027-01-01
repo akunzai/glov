@@ -43,6 +43,15 @@ struct HostPathPolicy {
         return resolved
     }
 
+    /// `resolved`, which `resolve` gave, as an allowlisted directory and the path below it. To open it by these, without
+    /// following links: in a live share the guest may put one in the way at any time.
+    func below(_ resolved: String) throws -> (root: String, path: String) {
+        guard let root = roots.first(where: { resolved == $0 || resolved.hasPrefix($0 + "/") }) else {
+            throw refusal("host path \(String(reflecting: resolved)) is outside the allowlist")
+        }
+        return (root, String(resolved.dropFirst(root.count).drop { $0 == "/" }))
+    }
+
     private func refusal(_ m: String) -> RPCError { RPCError(code: RPCError.failed, message: m) }
 }
 
@@ -142,8 +151,8 @@ extension VMGuestService {
                 }
             case .typeRegular:
                 // Re-resolve per file: the tree may have changed since the root was checked.
-                _ = try policy.resolve(host)
-                let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: host))
+                let file = try policy.below(try policy.resolve(host))
+                let handle = FileHandle(fileDescriptor: try HostTree.openBelow(root: file.root, file.path, directory: false), closeOnDealloc: true)
                 defer { try? handle.close() }
                 var offset = 0
                 repeat {
@@ -176,16 +185,17 @@ extension VMGuestService {
             if fm.fileExists(atPath: target, isDirectory: &existing), existing.boolValue {
                 throw RPCError(code: RPCError.failed, message: "\(host) is a directory on the host")
             }
-            try fm.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let folder = try policy.below((target as NSString).deletingLastPathComponent), name = (target as NSString).lastPathComponent
+            let directory = try HostTree.makeBelow(root: folder.root, folder.path)
+            defer { close(directory) }
             // Keep the destination intact until every chunk arrives; stage on the same filesystem for rename.
-            var template = Array(((target as NSString).deletingLastPathComponent + "/.glov-copy-XXXXXX").utf8CString)
-            let fd = mkstemp(&template)
+            let staging = ".glov-copy-" + UUID().uuidString
+            let fd = openat(directory, staging, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            let staging = String(decoding: template.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer {
                 try? handle.close()
-                try? fm.removeItem(atPath: staging)
+                unlinkat(directory, staging, 0)
             }
             var offset = 0
             while true {
@@ -196,14 +206,15 @@ extension VMGuestService {
             }
             try handle.close()
             _ = try policy.resolve(host)
-            guard rename(staging, target) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard renameat(directory, staging, directory, name) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             summary.files += 1
             summary.bytes += offset
         }
 
         func fetchTree(_ guest: String, _ host: String, depth: Int) async throws {
             guard depth <= Self.maxDepth else { throw RPCError(code: RPCError.failed, message: "directory tree deeper than \(Self.maxDepth) levels at \(guest)") }
-            try fm.createDirectory(atPath: try policy.resolve(host), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let folder = try policy.below(try policy.resolve(host))
+            close(try HostTree.makeBelow(root: folder.root, folder.path))
             for entry in try await client.fileList(guest) {
                 let name = entry.name
                 // The names come from the guest: one that is a path would write outside the destination.

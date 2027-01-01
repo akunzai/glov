@@ -76,6 +76,21 @@ private func pattern(_ count: Int, seed: UInt8) -> Data { Data((0..<count).map {
         #expect(f.fake.files.count == 4)
     }
 
+    /// The guest of a live share may put a link in the place of a folder after its path was checked.
+    @Test func aFolderSwappedForALinkIsNotFollowed() throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let root = try #require(HostPath.realpath(dir)) + "/share", outside = dir + "/outside"
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        let made = try HostTree.makeBelow(root: try #require(HostPath.realpath(dir)), "share/a/b")
+        close(made)
+        #expect(FileManager.default.fileExists(atPath: root + "/a/b"))
+        try FileManager.default.createSymbolicLink(atPath: root + "/link", withDestinationPath: outside)
+        #expect(throws: HostTree.OutsideShare.self) { try HostTree.makeBelow(root: root, "link/new") }
+        #expect(throws: HostTree.OutsideShare.self) { try HostTree.makeBelow(root: root, "../outside") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside).isEmpty)
+    }
+
     @Test func copyToVMOfASingleFileUsesTheGuestPathAsTheFileName() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }

@@ -138,7 +138,7 @@ struct HostTree {
         guard fd >= 0 else { throw posixError(root) }
         for (i, part) in (rel.isEmpty ? [] : parts).enumerated() {
             let last = i == parts.count - 1
-            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (last && !directory ? 0 : O_DIRECTORY)
+            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (last && !directory ? O_NONBLOCK : O_DIRECTORY)
             let next = openat(fd, part, flags)
             close(fd)
             guard next >= 0 else {
@@ -151,6 +151,24 @@ struct HostTree {
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG) else {
             close(fd)
             throw OutsideShare(path: rel)
+        }
+        return fd
+    }
+
+    /// Opens the directory `rel` below `root` as `openBelow` does, making what is missing of it.
+    static func makeBelow(root: String, _ rel: String) throws -> Int32 {
+        var fd = try openBelow(root: root, "", directory: true)
+        for part in rel.split(separator: "/").map(String.init) {
+            guard part != ".", part != ".." else { close(fd); throw OutsideShare(path: rel) }
+            let made = mkdirat(fd, part, 0o700) == 0 || errno == EEXIST
+            let next = made ? openat(fd, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY) : -1
+            let error = errno
+            close(fd)
+            guard next >= 0 else {
+                if error == ELOOP || error == ENOTDIR { throw OutsideShare(path: rel) }
+                throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+            }
+            fd = next
         }
         return fd
     }
