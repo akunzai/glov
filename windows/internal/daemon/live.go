@@ -20,10 +20,13 @@ const maxConflicts = 20
 // that keeps it in step, until that connection ends. glovd passes the
 // guest's changes on to it (guestNotify) and tells it when the Guest
 // Service reconnects (liveReady).
-func (d *Daemon) liveBegin(conn *syncConn, notify func(string, any) error, caller string, p api.ShareParams) (api.ShareSyncBegun, error) {
+func (d *Daemon) liveBegin(conn *syncConn, notify func(string, any) error, caller string, p api.ShareLiveBeginParams) (api.ShareSyncBegun, error) {
 	r, err := d.load(caller, p.VM)
 	if err != nil {
 		return api.ShareSyncBegun{}, err
+	}
+	if p.Agent < api.LiveAgent {
+		return api.ShareSyncBegun{}, fmt.Errorf("this glov share agent is from before the upgrade: run glov share sync %s %s, or glov vm start %s, for a new one", r.Name, p.Name, r.Name)
 	}
 	s, err := share.Find(r.Shares, p.Name)
 	if err != nil {

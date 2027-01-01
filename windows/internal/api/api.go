@@ -817,6 +817,19 @@ type ShareParams struct {
 	Name string `json:"name"`
 }
 
+// LiveAgent is the revision of what keeps a live share in step. Raise it with
+// a fix that an agent still running from before an upgrade must not go without:
+// glovd then refuses that agent, and glov host install starts new ones.
+const LiveAgent = 1
+
+// ShareLiveBeginParams take a live share for the agent of a revision, which
+// one of v0.11.0 or before does not tell.
+type ShareLiveBeginParams struct {
+	VM    string `json:"vm"`
+	Name  string `json:"name"`
+	Agent int    `json:"agent"`
+}
+
 // ShareInfo is a share as share.add and share.list return it.
 type ShareInfo struct {
 	share.Share `json:",inline"`

@@ -455,8 +455,8 @@ private final class SSHStandIn {
         if \(first) <= run < \(first + count): \(failing)
         elif command.startswith('echo glov-os/'): say('glov-os/%OS%//:OS'); say('Darwin')
         elif '-L' in sys.argv:
-            os.symlink('\(home)/glovd.sock', sys.argv[sys.argv.index('-L') + 1].split(':', 1)[0])
             open('\(directory)/tunnel', 'w').write(str(os.getpid()))
+            os.symlink('\(home)/glovd.sock', sys.argv[sys.argv.index('-L') + 1].split(':', 1)[0])
             sys.stdin.read()
         else: say('/Users/x/Library/Application Support/glov')
         """.write(toFile: path, atomically: true, encoding: .utf8)

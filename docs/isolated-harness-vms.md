@@ -136,6 +136,8 @@ the modes existed shares the project live, and each run reminds you of it. In gi
     names the missing ones and asks, in a terminal, whether the guest gets the branch without them. After an abort, no
     starts the land anew.
   - If the guest committed in the meantime it keeps its branch; the next land takes only what it added.
+  - Guest commits whose changes your branch has already are named, and not made again; when there are no others, glov
+    asks before the guest gets your branch in place of them.
   - A branch with merge commits from the guest is landed by hand.
 - `glov vm delete` of a project's VM first lists the guest's commits that no local branch has, by content, and asks
   (`--yes` without a terminal), then removes the `glov-<vm>` remote, its land state and its SSH host too. It lists
@@ -196,6 +198,8 @@ the mode. A setup left unfinished is finished by the next run, as on the Mac. In
     names the missing ones and asks, in a terminal, whether the guest gets the branch without them. After an abort, no
     starts the land anew.
   - If the guest committed in the meantime it keeps its branch; the next land takes only what it added.
+  - Guest commits whose changes your branch has already are named, and not made again; when there are no others, glov
+    asks before the guest gets your branch in place of them.
   - A branch with merge commits from the guest is landed by hand.
 - `glov vm delete` of a project's VM first lists the guest's commits that no local branch has, by content, and asks
   (`--yes` without a terminal), then removes the `glov-<vm>` remote and its SSH host too. It lists only what was

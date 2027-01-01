@@ -146,7 +146,7 @@ func TestInputArrivesInOrderWithItsConnection(t *testing.T) {
 	run(t, Options{}, func(v *Viewer, c *fakeConn, _ *logBuffer) {
 		c.set(func() { c.slow = 50 * time.Millisecond })
 		v.Forward(v.View().Ticket, Op{Method: api.MethodClick, X: 1, Y: 2, Button: "right"}, false)
-		v.Forward(v.View().Ticket, Op{Method: api.MethodMove, X: 9, Y: 9}, true) // dropped: a click is on its way
+		v.Forward(v.View().Ticket, Op{Method: api.MethodMove, X: 9, Y: 9}, true) // after the click
 		v.Forward(v.View().Ticket, Op{Method: api.MethodDrag, X: 1, Y: 2, ToX: 3, ToY: 4, Button: "left"}, false)
 		v.Forward(v.View().Ticket, Op{Method: api.MethodScroll, X: 1, Y: 2, DY: -1}, false)
 		v.Forward(v.View().Ticket, typed("a"), false)
@@ -154,14 +154,19 @@ func TestInputArrivesInOrderWithItsConnection(t *testing.T) {
 		v.Forward(v.View().Ticket, Op{Method: api.MethodKey, Text: "enter"}, false)
 		time.Sleep(time.Second)
 		v.Forward(v.View().Ticket, Op{Method: api.MethodMove, X: 5, Y: 6}, true)
+		synctest.Wait()
+		v.Forward(v.View().Ticket, Op{Method: api.MethodMove, X: 7, Y: 7}, true)
+		v.Forward(v.View().Ticket, Op{Method: api.MethodMove, X: 8, Y: 8}, true) // the last one
 		time.Sleep(time.Second)
 		want := []string{
 			`input.click {"vm":"win","x":1,"y":2,"button":"right","frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
+			`input.move {"vm":"win","x":9,"y":9,"frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
 			`input.drag {"vm":"win","fromX":1,"fromY":2,"toX":3,"toY":4,"button":"left","frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
 			`input.scroll {"vm":"win","x":1,"y":2,"dy":-1,"frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
 			`input.type {"vm":"win","text":"a","connectionID":"a"}`,
 			`input.key {"vm":"win","key":"enter","connectionID":"a"}`,
 			`input.move {"vm":"win","x":5,"y":6,"frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
+			`input.move {"vm":"win","x":8,"y":8,"frameWidth":64,"frameHeight":40,"connectionID":"a"}`,
 		}
 		if !slices.Equal(c.sent, want) {
 			t.Errorf("sent\n%s\nwant\n%s", strings.Join(c.sent, "\n"), strings.Join(want, "\n"))

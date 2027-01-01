@@ -223,6 +223,15 @@ import Testing
         #expect(backlog.add("move 4", isMove: true) == ["move 4"])
     }
 
+    @Test func slowTurnsOfTheWheelAddUp() {
+        var wheel = WheelTurn()
+        let ticks = (0..<20).map { _ in wheel.add(dx: 0, dy: 0.25).dy }
+        #expect(ticks.reduce(0, +) == 5)
+        #expect(wheel.add(dx: 0, dy: 0.75).dy == 0)
+        #expect(wheel.add(dx: 0, dy: -1).dy == -1)  // the other way, at once
+        #expect(wheel.add(dx: 2.5, dy: 0) == (2, 0))
+    }
+
     @Test func aWaitingMoveGoesBeforeTheInputAfterIt() {
         var backlog = InputBacklog<String>()
         #expect(backlog.add("click", isMove: false) == ["click"])

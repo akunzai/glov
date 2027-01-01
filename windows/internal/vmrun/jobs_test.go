@@ -27,8 +27,17 @@ func TestJobOutputBeforeStartAndCollection(t *testing.T) {
 	if !r.Exited || *r.Code != 3 || len(r.Data) != 0 {
 		t.Fatalf("final read = %+v", r)
 	}
-	if _, err := j.read(id, 10, 100); !errors.Is(err, ErrNoJob) {
-		t.Fatalf("read after collection err = %v", err)
+	// Again from the start, as MCP's exec_read does; later jobs take its place.
+	if r, err := j.read(id, 0, 100); err != nil || string(r.Data) != "early late" {
+		t.Fatalf("second read = %+v, %v", r, err)
+	}
+	for pid := range keptRead {
+		next := j.started(100+pid, "b1", false, nil)
+		j.exit(100+pid, 0, "")
+		j.read(next, 0, 100)
+	}
+	if _, err := j.read(id, 0, 100); !errors.Is(err, ErrNoJob) {
+		t.Fatalf("read after %d later jobs: %v", keptRead, err)
 	}
 }
 

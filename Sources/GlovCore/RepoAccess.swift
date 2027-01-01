@@ -100,18 +100,29 @@ public enum RepoAccess {
 
     /// The decoded segments of `path`, or nil when one could name a different path once decoded or normalized
     /// upstream: `.` or `..`, an empty segment inside the path, a decoded `/`.
-    static func segments(_ path: String) -> [String]? {
+    ///
+    /// Below one of `names` after its first `repo` segments the path ends in a name that may hold an encoded slash, as gh
+    /// and glab send a label or a branch: that counts as the segments it decodes to.
+    static func segments(_ path: String, repo: Int = 0, names: [[String]] = []) -> [String]? {
         // By bytes: a slash with an accent after it is another Character.
         var raw = path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { String(Substring($0)) }
         if raw.first == "" { raw.removeFirst() }
         if raw.last == "" { raw.removeLast() }
         var out: [String] = []
         for r in raw {
-            guard let d = r.removingPercentEncoding, !d.isEmpty, d != ".", d != "..", !d.utf8.contains(UInt8(ascii: "/")), !d.utf8.contains(UInt8(ascii: "\\")) else { return nil }
-            out.append(d)
+            guard let d = r.removingPercentEncoding else { return nil }
+            let parts = d.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map { String(Substring($0)) }
+            guard parts.count == 1 || names.contains(where: { n in out.count >= repo + n.count && out[repo..<(repo + n.count)].map { $0.lowercased() } == n }),
+                  parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(UInt8(ascii: "\\")) })
+            else { return nil }
+            out += parts
         }
         return out
     }
+
+    /// The paths below a repository that `segments` takes a name after.
+    static let githubNames = [["labels"], ["branches"], ["commits"], ["compare"], ["contents"], ["environments"], ["rules", "branches"], ["releases", "tags"], ["git", "ref"], ["git", "refs"], ["git", "matching-refs"], ["git", "trees"]]
+    static let gitlabNames = [["labels"], ["releases"], ["jobs", "artifacts"], ["protected_branches"], ["protected_tags"], ["repository", "files"], ["repository", "branches"], ["repository", "tags"], ["repository", "commits"]]
 
     static let oddPath = RepoTarget.unknown("a path with an empty, dot or encoded-slash segment")
 
@@ -120,7 +131,8 @@ public enum RepoAccess {
     static let githubFree: Set<[String]> = [[], ["user"], ["user", "emails"], ["rate_limit"], ["meta"], ["octocat"], ["zen"], ["versions"]]
 
     private static func githubAPI(_ path: String) -> RepoTarget {
-        guard let s = segments(path) else { return oddPath }
+        let inRepo = path.lowercased().hasPrefix("/repos/")
+        guard let s = segments(path, repo: 3, names: inRepo ? githubNames : []) else { return oddPath }
         let lower = s.map { $0.lowercased() }
         if githubFree.contains(lower) || (lower.count == 2 && ["users", "orgs"].contains(lower[0])) { return .none }
         switch lower[0] {
@@ -165,7 +177,7 @@ public enum RepoAccess {
         if raw.first == "" { raw.removeFirst() }
         if raw.count >= 2, raw[0].lowercased() == "projects" {
             guard let id = raw[1].removingPercentEncoding, let parts = segments(id), parts.count >= 2,
-                  let rest = segments("/" + raw.dropFirst(2).joined(separator: "/"))
+                  let rest = segments("/" + raw.dropFirst(2).joined(separator: "/"), names: gitlabNames)
             else {
                 if raw[1].allSatisfy(\.isNumber) { return .unknown("a project named by its number; name it by its path (group%2Fproject)") }
                 return oddPath

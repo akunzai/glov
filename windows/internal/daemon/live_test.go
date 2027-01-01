@@ -60,17 +60,21 @@ func TestALiveShareIsHeldByItsAgentWhichGlovdTellsOfChanges(t *testing.T) {
 		t.Errorf("a mirror sync of a live share = %v", err)
 	}
 	agent, got, closeAgent := liveAgent(t, f)
-	if err := agent(api.MethodShareLiveBegin, api.ShareParams{VM: "dev", Name: "proj"}, nil); err == nil || !strings.Contains(err.Error(), "is not live") {
+	if err := agent(api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: "dev", Name: "proj", Agent: api.LiveAgent}, nil); err == nil || !strings.Contains(err.Error(), "is not live") {
 		t.Errorf("liveBegin of a mirror share = %v", err)
 	}
 	var begun api.ShareSyncBegun
-	if err := agent(api.MethodShareLiveBegin, api.ShareParams{VM: "de", Name: "live"}, &begun); err != nil {
+	// An agent that outlived an upgrade.
+	if err := agent(api.MethodShareLiveBegin, api.ShareParams{VM: "dev", Name: "live"}, nil); err == nil || !strings.Contains(err.Error(), "from before the upgrade") {
+		t.Fatalf("begin by an old agent: %v", err)
+	}
+	if err := agent(api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: "de", Name: "live", Agent: api.LiveAgent}, &begun); err != nil {
 		t.Fatal(err)
 	}
 	if begun.VM != "dev" || begun.Share.Mode != share.Live {
 		t.Errorf("begun = %+v", begun)
 	}
-	if err := call(api.MethodShareLiveBegin, api.ShareParams{VM: "dev", Name: "live"}, nil); err == nil || !strings.Contains(err.Error(), "another glov share agent") {
+	if err := call(api.MethodShareLiveBegin, api.ShareLiveBeginParams{VM: "dev", Name: "live", Agent: api.LiveAgent}, nil); err == nil || !strings.Contains(err.Error(), "another glov share agent") {
 		t.Errorf("a second agent = %v", err)
 	}
 	if err := call(api.MethodShareSyncBegin, api.ShareSyncBeginParams{VM: "dev", Name: "live"}, nil); err == nil {

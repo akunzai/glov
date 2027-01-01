@@ -143,6 +143,11 @@ func Install(srcDir, cache string, elevate func(glov string) error, out io.Write
 	if err := copyBinaries(srcDir, BinDir(), names); err != nil {
 		return err
 	}
+	// Any glov, such as a live share's agent, may have started the old one again
+	// while the files were copied.
+	if err := quitGlovd(me); err != nil {
+		return err
+	}
 	exe := filepath.Join(BinDir(), "glovd.exe")
 	if err := setRunCommand(commandLine(exe, cache, keepAwake)); err != nil {
 		return err

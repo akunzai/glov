@@ -296,13 +296,23 @@ public struct ProjectRepo: Sendable {
                 say("\(remote)/\(branch) has nothing \(branch) lacks")
                 return
             }
-            // Landed before, under other hashes: give the guest the local ones.
+            // Landed before, under other hashes: give the guest the local ones. The owner may have taken the same change for
+            // another reason, so without asking only right after a land.
+            let replaced = sha == limit ? [] : await commits(ours, sha, limit: limit)
+            if !replaced.isEmpty {
+                say("\(branch) has the changes of \(replaced.count) commit\(replaced.count == 1 ? "" : "s") of \(remote)/\(branch) already:\n\(await describe(replaced))")
+                guard try await confirm("give the guest your \(branch) in place of \(replaced.count == 1 ? "it" : "them")? [y/N] ", sha) else { throw Failure("not landed") }
+            }
             return try await pushBack(branch, sha)
         }
         if let status = try? await git(["status", "--porcelain", "--untracked-files=no"]), !status.isEmpty {
             throw Failure("\(dir) has changes not committed: commit or stash them first")
         }
         say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(await describe(picks))")
+        let left = await commits(ours, sha, limit: limit).filter { !picks.contains($0) }
+        if !left.isEmpty {
+            say("without \(left.count) commit\(left.count == 1 ? "" : "s"), whose changes \(branch) has already:\n\(await describe(left))")
+        }
         let files = await lfsFiles(ours: ours, theirs: sha)
         if !files.isEmpty {
             say("with \(files.count) LFS file\(files.count == 1 ? "" : "s") (\(LFSFile.mib(files.reduce(0) { $0 + $1.size }))), copied from the guest before the commits are made")
@@ -381,15 +391,27 @@ public struct ProjectRepo: Sendable {
         return log.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n")
     }
 
-    /// `git cherry`, which marks a commit of `theirs` "-" when `branch` has one with its content. One of `branch`'s stands
-    /// for one of `theirs` only: with more of `theirs` than that, as when a commit was reverted and made again and only
-    /// the first was landed, none is taken to be there.
+    /// `git cherry`, which marks a commit of `theirs` "-" when `branch` has one with its content. Unless both made
+    /// each such change as often, none is taken to be there: one was reverted, and maybe made again, on one side only.
     private func cherry(_ branch: String, _ theirs: String, limit: String = "") async throws -> String {
         let out = try await git(["cherry", branch, theirs] + (limit.isEmpty ? [] : [limit]))
-        func same(_ side: String) async throws -> Int {
-            try await git(["rev-list", "--no-merges", "--cherry-mark", side, branch + "..." + theirs]).count { $0 == "=" }
+        guard out.contains("- ") else { return out }
+        var more: [Substring: Int] = [:]  // of theirs than of branch's, by change
+        for (side, by) in [("--left-only", -1), ("--right-only", 1)] {
+            let ids = try await git(["-c", "alias.glov-patch-ids=" + Self.patchIDs, "glov-patch-ids", side, branch + "..." + theirs])
+            for line in ids.split(separator: "\n") { more[line.prefix { $0 != " " }, default: 0] += by }
         }
-        return try await same("--right-only") > same("--left-only") ? out.replacingOccurrences(of: "- ", with: "+ ") : out
+        return more.values.contains { $0 != 0 } ? out.replacingOccurrences(of: "- ", with: "+ ") : out
+    }
+
+    /// Prints a line for each commit of the range `$2` on the side `$1` whose change the other side has too, with an ID of
+    /// that change first.
+    private static let patchIDs = #"!f() { git rev-list --no-merges --cherry-mark "$1" "$2" | sed -n 's/^=//p' |"#
+        + " git diff-tree --stdin -p --no-ext-diff --no-textconv --ignore-submodules=none | git patch-id --stable; }; f"
+
+    /// The commits of `theirs` that `ours` lacks, by hash, oldest first, after `limit` if set.
+    private func commits(_ ours: String, _ theirs: String, limit: String) async -> [String] {
+        ((try? await git(["rev-list", "--reverse", "--topo-order", theirs, "^" + ours] + (limit.isEmpty ? [] : ["^" + limit]))) ?? "").split(separator: "\n").map(String.init)
     }
 
     /// A cherry-pick that stopped at a conflict, or whose conflict was committed with commits still to pick.

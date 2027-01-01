@@ -15,6 +15,7 @@ import (
 
 	"github.com/akunzai/glov/windows/internal/api"
 	"github.com/akunzai/glov/windows/internal/live"
+	"github.com/akunzai/glov/windows/internal/service"
 	"github.com/akunzai/glov/windows/internal/share"
 	"golang.org/x/sys/windows"
 )
@@ -87,6 +88,11 @@ func startShareAgent(vm, name string) error {
 	if err != nil {
 		return err
 	}
+	return startShareAgentOf(exe, vm, name)
+}
+
+// startShareAgentOf is startShareAgent with the glov at exe.
+func startShareAgentOf(exe, vm, name string) error {
 	_, logFile, err := liveFiles(vm, name)
 	if err != nil {
 		return err
@@ -105,6 +111,7 @@ func startShareAgent(vm, name string) error {
 	start := func(flags uint32) error {
 		cmd := exec.Command(exe, "share", "agent", vm, name)
 		cmd.Stdout, cmd.Stderr = out, out
+		cmd.Dir = filepath.Dir(exe) // not the shell's, which it would keep from being deleted
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags}
 		if err := cmd.Start(); err != nil {
 			return err
@@ -123,8 +130,40 @@ func startShareAgent(vm, name string) error {
 	return nil
 }
 
+// renewShareAgents starts the installed glov's agents for the live shares of
+// the running VMs, after an install: glovd refuses those of an older revision
+// (api.LiveAgent), and one that it takes back keeps its share.
+func renewShareAgents(ctx context.Context) {
+	c, err := dialGlovd(ctx, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "note: live shares may not be kept in step until their VMs are restarted: %v\n", err)
+		return
+	}
+	defer c.Close()
+	var vms []api.VMInfo
+	if err := call(ctx, c, api.MethodVMList, nil, &vms); err != nil {
+		fmt.Fprintf(os.Stderr, "note: live shares may not be kept in step until their VMs are restarted: %v\n", err)
+		return
+	}
+	exe := filepath.Join(service.BinDir(), "glov.exe") // not the unpacked one, whose folder goes away
+	for _, vm := range vms {
+		if vm.State != "stopped" && vm.State != api.StateStorageUnavailable {
+			ensureShareAgentsOf(ctx, c, exe, vm.Name)
+		}
+	}
+}
+
 // ensureShareAgents starts the agents of vm's live shares that run none.
 func ensureShareAgents(ctx context.Context, c caller, vm string) {
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "live shares not kept in step: %v\n", err)
+		return
+	}
+	ensureShareAgentsOf(ctx, c, exe, vm)
+}
+
+func ensureShareAgentsOf(ctx context.Context, c caller, exe, vm string) {
 	var list []api.ShareInfo
 	var running []api.SyncProgress
 	if call(ctx, c, api.MethodShareList, api.VMParams{VM: vm}, &list) != nil ||
@@ -135,7 +174,7 @@ func ensureShareAgents(ctx context.Context, c caller, vm string) {
 		if s.Mode != share.Live || slices.ContainsFunc(running, func(p api.SyncProgress) bool { return p.Share == s.Name && p.Stage == api.StageLive }) {
 			continue
 		}
-		if err := startShareAgent(vm, s.Name); err != nil {
+		if err := startShareAgentOf(exe, vm, s.Name); err != nil {
 			fmt.Fprintf(os.Stderr, "live share %s not kept in step: %v\n", s.Name, err)
 		}
 	}

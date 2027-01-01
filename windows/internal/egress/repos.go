@@ -199,17 +199,40 @@ func rawSegments(path string) []string {
 // segments is the decoded segments of path, or false when one could name a
 // different path once decoded or normalized upstream: . or .., an empty
 // segment inside the path, a decoded / or \.
-func segments(path string) ([]string, bool) {
+func segments(path string) ([]string, bool) { return segmentsNaming(path, 0, nil) }
+
+// segmentsNaming is segments of a path that, below one of names after its first
+// repo segments, ends in a name that may hold an encoded slash, as gh and glab
+// send a label or a branch: that counts as the segments it decodes to.
+func segmentsNaming(path string, repo int, names [][]string) ([]string, bool) {
 	out := []string{}
 	for _, r := range rawSegments(path) {
 		d, ok := unescape(r)
-		if !ok || d == "" || d == "." || d == ".." || strings.ContainsAny(d, `/\`) {
+		if !ok {
 			return nil, false
 		}
-		out = append(out, d)
+		parts := strings.Split(d, "/")
+		if len(parts) > 1 && !slices.ContainsFunc(names, func(n []string) bool {
+			return len(out) >= repo+len(n) && slices.Equal(lowerAll(out[repo:repo+len(n)]), n)
+		}) {
+			return nil, false
+		}
+		for _, p := range parts {
+			if p == "" || p == "." || p == ".." || strings.Contains(p, `\`) {
+				return nil, false
+			}
+		}
+		out = append(out, parts...)
 	}
 	return out, true
 }
+
+// githubNames and gitlabNames are the paths below a repository that
+// segmentsNaming takes a name after.
+var (
+	githubNames = [][]string{{"labels"}, {"branches"}, {"commits"}, {"compare"}, {"contents"}, {"environments"}, {"rules", "branches"}, {"releases", "tags"}, {"git", "ref"}, {"git", "refs"}, {"git", "matching-refs"}, {"git", "trees"}}
+	gitlabNames = [][]string{{"labels"}, {"releases"}, {"jobs", "artifacts"}, {"protected_branches"}, {"protected_tags"}, {"repository", "files"}, {"repository", "branches"}, {"repository", "tags"}, {"repository", "commits"}}
+)
 
 var oddPath = unknownTarget("a path with an empty, dot or encoded-slash segment")
 
@@ -232,7 +255,11 @@ func containsPath(set [][]string, s []string) bool {
 var githubFree = [][]string{{}, {"user"}, {"user", "emails"}, {"rate_limit"}, {"meta"}, {"octocat"}, {"zen"}, {"versions"}}
 
 func githubAPI(path string) RepoTarget {
-	s, ok := segments(path)
+	var names [][]string
+	if raw := rawSegments(path); len(raw) > 3 && strings.EqualFold(raw[0], "repos") {
+		names = githubNames
+	}
+	s, ok := segmentsNaming(path, 3, names)
 	if !ok {
 		return oddPath
 	}
@@ -301,7 +328,7 @@ func gitlabAPI(path string) RepoTarget {
 			parts, ok = segments(id)
 		}
 		if ok && len(parts) >= 2 {
-			rest, ok = segments("/" + strings.Join(raw[2:], "/"))
+			rest, ok = segmentsNaming("/"+strings.Join(raw[2:], "/"), 0, gitlabNames)
 		} else {
 			ok = false
 		}

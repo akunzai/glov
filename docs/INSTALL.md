@@ -129,6 +129,7 @@ background. `GLOV_SKIP_UPDATE_CHECK=1` mutes it.
 
 After an upgrade, `glov vm guest update <vm>` updates the Guest Service of a VM that `glov vm status <vm>` marks
 `update available` ([Updates](operations.md#update-the-guest-service)).
+On Windows, live shares of running VMs go on under the new release by themselves.
 
 ### On a Mac
 

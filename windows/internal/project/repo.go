@@ -459,13 +459,27 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 			r.say("%s/%s has nothing %s lacks", remote, branch, branch)
 			return nil
 		}
-		// Landed before, under other hashes: give the guest the local ones.
+		// Landed before, under other hashes: give the guest the local ones. The
+		// owner may have taken the same change for another reason, so without
+		// asking only right after a land.
+		if sha != limit {
+			if replaced := r.commits(ours, sha, limit); len(replaced) > 0 {
+				r.say("%s has the changes of %s of %s/%s already:\n%s", branch, count(len(replaced), "commit"), remote, branch, r.describe(replaced))
+				if err := confirm(fmt.Sprintf("give the guest your %s in place of %s? [y/N] ", branch, them(len(replaced))), sha); err != nil {
+					return err
+				}
+			}
+		}
 		return r.pushBack(branch, sha)
 	}
 	if status, _ := r.git("status", "--porcelain", "--untracked-files=no"); status != "" {
 		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
 	}
 	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, r.describe(picks))
+	if all := r.commits(ours, sha, limit); len(all) > len(picks) {
+		left := slices.DeleteFunc(all, func(c string) bool { return slices.Contains(picks, c) })
+		r.say("without %s, whose changes %s has already:\n%s", count(len(left), "commit"), branch, r.describe(left))
+	}
 	files := r.lfsFiles(ours, sha)
 	if len(files) > 0 {
 		r.say("with %s (%s), copied from the guest before the commits are made", count(len(files), "LFS file"), mib(lfsSize(files)))
@@ -536,10 +550,14 @@ func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
 	return picks, nil
 }
 
+// patchIDs prints a line for each commit of the range $2 on the side $1 whose
+// change the other side has too, with an ID of that change first.
+const patchIDs = `!f() { git rev-list --no-merges --cherry-mark "$1" "$2" | sed -n 's/^=//p' |` +
+	` git diff-tree --stdin -p --no-ext-diff --no-textconv --ignore-submodules=none | git patch-id --stable; }; f`
+
 // cherry is git cherry, which marks a commit of theirs "-" when branch has one
-// with its content. One of branch's stands for one of theirs only: with more
-// of theirs than that, as when a commit was reverted and made again and only
-// the first was landed, none is taken to be there.
+// with its content. Unless both made each such change as often, none is taken to
+// be there: one was reverted, and maybe made again, on one side only.
 func (r *Repo) cherry(branch, theirs, limit string) (string, error) {
 	args := []string{"cherry", branch, theirs}
 	if limit != "" {
@@ -549,16 +567,24 @@ func (r *Repo) cherry(branch, theirs, limit string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var same [2]int
-	for i, side := range []string{"--left-only", "--right-only"} {
-		marked, err := r.git("rev-list", "--no-merges", "--cherry-mark", side, branch+"..."+theirs)
+	if !strings.Contains(out, "- ") {
+		return out, nil
+	}
+	more := map[string]int{} // of theirs than of branch's, by change
+	for side, by := range map[string]int{"--left-only": -1, "--right-only": 1} {
+		ids, err := r.git("-c", "alias.glov-patch-ids="+patchIDs, "glov-patch-ids", side, branch+"..."+theirs)
 		if err != nil {
 			return "", err
 		}
-		same[i] = strings.Count(marked, "=")
+		for line := range strings.Lines(ids) {
+			id, _, _ := strings.Cut(line, " ")
+			more[id] += by
+		}
 	}
-	if same[1] > same[0] {
-		out = strings.ReplaceAll(out, "- ", "+ ")
+	for _, n := range more {
+		if n != 0 {
+			return strings.ReplaceAll(out, "- ", "+ "), nil
+		}
 	}
 	return out, nil
 }
@@ -642,6 +668,17 @@ func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err
 		}
 	}
 	return some, missing, nil
+}
+
+// commits are those of theirs that ours lacks, by hash, oldest first, after
+// limit if set.
+func (r *Repo) commits(ours, theirs, limit string) []string {
+	args := []string{"rev-list", "--reverse", "--topo-order", theirs, "^" + ours}
+	if limit != "" {
+		args = append(args, "^"+limit)
+	}
+	out, _ := r.git(args...)
+	return strings.Fields(out)
 }
 
 // describe is a line per commit, with what it changes.

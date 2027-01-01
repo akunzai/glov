@@ -406,8 +406,9 @@ too, if the secret's token can.
 - git smart HTTP and web paths name `owner/repo` on GitHub; on GitLab the path up to `/-/`, `.git`, `info/refs`,
   `git-upload-pack`, `git-receive-pack` or `info/lfs`. GitHub's REST API (`api.github.com`, `uploads.github.com`,
   `/api/v3` on GitHub Enterprise) names it in `/repos/<owner>/<repo>`; GitLab's in `/api/v4/projects/<url-encoded path>`.
-  A path with an empty, `.` or `..` segment, or a `/` encoded inside a segment (outside GitLab's project path), is
-  refused, so the path checked is the path served.
+  A path with an empty, `.` or `..` segment, or a `/` encoded inside a segment, is refused, so the path checked is the
+  path served. An encoded `/` passes in GitLab's project path and in the names at the end of a path that may hold one: a
+  label, branch, tag, release, commit, environment or file (`/repos/<owner>/<repo>/labels/area%2Fui`).
 - An API path that names no repository passes only when it reads none: GitHub `/user`, `/user/emails`, `/users/<u>`,
   `/orgs/<o>`, `/rate_limit`, `/meta`; GitLab `/user`, `/users/<u>`, `/version`, `/metadata`,
   `/personal_access_tokens/self`. The rest (`/user/repos`, `/issues`, `/notifications`, search, a repository or
