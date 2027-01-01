@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 )
@@ -17,8 +18,16 @@ import (
 // is large: seq 1 300000 (2 MB at once) lost half its lines to 1 MiB.
 const OutputWindow = 16 << 20
 
-// jobRetention is how long a finished job nobody reads to the end is kept.
-const jobRetention = time.Hour
+// windowSlack is what a full window takes before the output that fell out of
+// it is cut off, as cutting copies all of it.
+const windowSlack = 4 << 20
+
+// jobRetention is how long a finished job is kept, and keptRead how many of
+// those that were read to the end: MCP's exec_read reads a job again.
+const (
+	jobRetention = time.Hour
+	keptRead     = 4
+)
 
 // Output for a PID no exec.start has answered with yet is held, briefly
 // and in small amounts: the guest is not trusted to name only real jobs,
@@ -34,7 +43,7 @@ const (
 )
 
 // ErrNoJob is returned for an unknown or already collected job.
-var ErrNoJob = errors.New("no such job (it finished and its output was read, or glovd restarted)")
+var ErrNoJob = errors.New("no such job (it finished and later ones took its place, or glovd restarted)")
 
 // Read is one exec.read answer.
 type Read struct {
@@ -67,12 +76,13 @@ type job struct {
 	id      string
 	pid     int
 	run     string // the guestInfo.run that started it
-	buf     []byte // the last OutputWindow bytes of output
+	buf     []byte // the last OutputWindow bytes of output, and up to windowSlack before them
 	base    int    // offset of buf[0] in the whole output
 	exited  bool
 	code    *int
 	lease   string // of the connection that told of the exit
 	lost    bool
+	read    time.Time // when a reader came to the end of the finished job
 	changed time.Time
 	// internal: glovd's own, or a spooled one, which its caller accounts for.
 	internal bool
@@ -210,15 +220,15 @@ func (j *jobs) output(pid int, data []byte) {
 		jb.write(data)
 		return
 	}
-	window := OutputWindow
+	window, slack := OutputWindow, windowSlack
 	if jb.id == "" {
-		window = pendingWindow
+		window, slack = pendingWindow, 0
 		if j.starting > 0 {
 			window = startingWindow
 		}
 	}
 	jb.buf = append(jb.buf, data...)
-	if over := len(jb.buf) - window; over > 0 {
+	if over := len(jb.buf) - window; over > slack {
 		jb.buf = append([]byte(nil), jb.buf[over:]...)
 		jb.base += over
 	}
@@ -254,9 +264,9 @@ func (j *jobs) keepOnly(run string) {
 // stopped marks every running job lost, when the VM stops.
 func (j *jobs) stopped() { j.keepOnly("\x00") }
 
-// read returns output from cursor on, at most max bytes. A read that finds
-// the job ended and nothing more to say collects it, unless it is spooled:
-// end does that.
+// read returns output from cursor on, at most max bytes. Of the jobs that
+// ended and were read to there, only the last are kept. end forgets a spooled
+// one.
 func (j *jobs) read(id string, cursor, max int) (Read, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -274,17 +284,36 @@ func (j *jobs) read(id string, cursor, max int) (Read, error) {
 		r.Cursor, r.Overflow, r.Dropped = cursor+len(r.Data), jb.overflow, jb.dropped
 		return r, nil
 	}
-	if cursor < jb.base {
-		cursor, r.Dropped = jb.base, true
-	}
 	end := jb.base + len(jb.buf)
+	first := jb.base
+	if over := len(jb.buf) - OutputWindow; over > 0 {
+		first += over
+	}
+	if cursor < first {
+		cursor, r.Dropped = first, true
+	}
 	cursor = min(cursor, end)
 	r.Data = append([]byte(nil), jb.buf[cursor-jb.base:min(end, cursor+max)-jb.base]...)
 	r.Cursor = cursor + len(r.Data)
 	if (jb.exited || jb.lost) && len(r.Data) == 0 {
-		delete(j.byID, id)
+		jb.read = time.Now()
+		j.dropRead()
 	}
 	return r, nil
+}
+
+// dropRead forgets the jobs read to the end but the last ones; j.mu is held.
+func (j *jobs) dropRead() {
+	var read []*job
+	for _, jb := range j.byID {
+		if !jb.read.IsZero() {
+			read = append(read, jb)
+		}
+	}
+	slices.SortFunc(read, func(a, b *job) int { return b.read.Compare(a.read) })
+	for _, jb := range read[min(len(read), keptRead):] {
+		delete(j.byID, jb.id)
+	}
 }
 
 // end forgets the job id and closes its spool. While the guest has not

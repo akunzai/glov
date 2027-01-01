@@ -124,6 +124,7 @@ type Viewer struct {
 	paused   bool
 	input    inputState
 	queue    []queued
+	moved    *queued            // the last pointer move that waits for the queue
 	sending  bool               // the queue's former head is on its way
 	recall   context.CancelFunc // of that
 	size     image.Point
@@ -461,14 +462,25 @@ func (v *Viewer) ticket() (Ticket, bool) {
 	return t, ok && !v.shown.ReadOnly && !v.refused
 }
 
-// Forward queues op, made on the View that t is from, for the guest. A hint,
-// such as a pointer move or a key that repeats, is dropped while earlier input
-// is still on its way.
+// Forward queues op, made on the View that t is from, for the guest. While
+// earlier input is still on its way a hint, such as a key that repeats, is
+// dropped, but the last pointer move goes after it: the guest's pointer is to
+// end up where the PC's is.
 func (v *Viewer) Forward(t Ticket, op Op, hint bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if _, ok := v.ticket(); !ok || !v.input.accepts(t) || hint && (v.sending || len(v.queue) > 0) {
+	if _, ok := v.ticket(); !ok || !v.input.accepts(t) {
 		return
+	}
+	if hint && (v.sending || len(v.queue) > 0) {
+		if op.Method == api.MethodMove {
+			v.moved = &queued{t, op}
+		}
+		return
+	}
+	if v.moved != nil {
+		v.queue = append(v.queue, *v.moved)
+		v.moved = nil
 	}
 	v.queue = append(v.queue, queued{t, op})
 	wake(v.pending)
@@ -480,6 +492,10 @@ func (v *Viewer) next(ctx context.Context) (_ context.Context, q queued, ok bool
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.sending = false
+	if len(v.queue) == 0 && v.moved != nil {
+		v.queue = append(v.queue, *v.moved)
+		v.moved = nil
+	}
 	for len(v.queue) > 0 {
 		q, v.queue = v.queue[0], v.queue[1:]
 		if _, on := v.ticket(); on && v.input.accepts(q.ticket) {

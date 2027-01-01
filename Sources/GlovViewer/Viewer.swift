@@ -75,7 +75,8 @@ final class ScreenView: NSView {
     private var cursor = NSCursor.arrow
     private static let noPointer = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: .zero)
     private var downButton = "left"
-    private var downCount = 1
+    private var clicked: (Int, Int)?
+    private var wheel = WheelTurn()
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -154,9 +155,11 @@ final class ScreenView: NSView {
     private func begin(_ e: NSEvent, _ button: String) {
         window?.makeFirstResponder(self)
         guard let p = point(e), let ticket = inputTicket() else { dragStart = nil; return }
-        dragStart = ((p.x, p.y), ticket)
+        // The guest pairs two clicks itself: the second is another single one, at the very place of the first.
+        var at = (p.x, p.y)
+        if e.clickCount > 1, let c = clicked, abs(c.0 - at.0) + abs(c.1 - at.1) < 16 { at = c }
+        dragStart = (at, ticket)
         downButton = button
-        downCount = max(1, e.clickCount)
     }
 
     /// A press and release close together is a click; otherwise it is a drag from where it began to where it ended.
@@ -164,7 +167,8 @@ final class ScreenView: NSView {
         guard let start = dragStart, start.ticket == inputTicket(), let p = point(e, clamping: true) else { dragStart = nil; return }
         let s = start.point
         if abs(p.x - s.0) + abs(p.y - s.1) < 4 {
-            send(.click(x: s.0, y: s.1, button: downButton, count: downCount))
+            clicked = s
+            send(.click(x: s.0, y: s.1, button: downButton, count: 1))
         } else {
             send(.drag(from: s, to: (p.x, p.y)))
         }
@@ -175,7 +179,7 @@ final class ScreenView: NSView {
         guard let p = point(e) else { return }
         // The daemon takes wheel ticks, positive down; macOS deltas are positive up. Trackpads report points, so scale them.
         let k: CGFloat = e.hasPreciseScrollingDeltas ? 1.0 / 10 : 1
-        let dy = Int((-e.scrollingDeltaY * k).rounded()), dx = Int((-e.scrollingDeltaX * k).rounded())
+        let (dx, dy) = wheel.add(dx: -e.scrollingDeltaX * k, dy: -e.scrollingDeltaY * k)
         if dx != 0 || dy != 0 { send(.scroll(x: p.x, y: p.y, dx: dx, dy: dy)) }
     }
 

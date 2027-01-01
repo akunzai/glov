@@ -122,6 +122,24 @@ struct InputBacklog<Op> {
     }
 }
 
+/// Turns of the wheel too small for a tick, until they make one. Positive is down and right.
+struct WheelTurn {
+    private var x = 0.0, y = 0.0
+
+    /// Adds a turn; returns the whole ticks there are now.
+    mutating func add(dx: Double, dy: Double) -> (dx: Int, dy: Int) {
+        (Self.ticks(&x, dx), Self.ticks(&y, dy))
+    }
+
+    private static func ticks(_ have: inout Double, _ by: Double) -> Int {
+        if by == 0 { return 0 }
+        have = have * by < 0 ? by : have + by  // the other way: at once, not after what was left
+        let whole = have.rounded(.towardZero)
+        have -= whole
+        return Int(whole)
+    }
+}
+
 /// Which screen size to ask a resizable guest for, from the view's size in points: one request per size, and the same
 /// size again once a request failed (a guest still booting, or no one signed in yet), after a growing wait. Sizes are
 /// guest screens (`PixelSize.screen(fitting:)`), as the full-screen mode glovd gives the guest is
