@@ -163,6 +163,9 @@ extension VMGuestService {
         var hashed = 0
     }
 
+    /// What a guest's list may hold: it names any total, and glovd keeps the list in memory.
+    private static let maxGuestEntries = 4_000_000
+
     private func guestManifest(_ share: VMConfig.Share, subdir: String, excludes: ShareExcludes, verify: Bool) async throws -> GuestTree {
         var params = GuestServiceClient.SyncManifest(
             id: share.name, root: share.guestPath, subdir: subdir, verify: verify, exclude: excludes.rules, offset: 0)
@@ -186,6 +189,9 @@ extension VMGuestService {
                 }
             }
             received += page.entries.count
+            guard received <= Self.maxGuestEntries else {
+                throw RPCError(code: RPCError.failed, message: "the guest lists more than \(Self.maxGuestEntries) files and folders in share \(share.name); exclude some")
+            }
             if received >= page.total || page.entries.isEmpty { return tree }
         }
     }
