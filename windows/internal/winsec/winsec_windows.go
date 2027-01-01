@@ -245,6 +245,9 @@ func (h pinned) Close() error { return windows.CloseHandle(windows.Handle(h)) }
 // user owns could have its ACL changed back by them at any time.
 func checkTree(dir, user string) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if path != dir && errors.Is(err, fs.ErrNotExist) && gone(path) {
+			return nil // a temporary file that went since its folder was listed
+		}
 		if err != nil {
 			return err
 		}
@@ -256,6 +259,9 @@ func checkTree(dir, user string) error {
 			return fmt.Errorf("unsafe data directory: %s is a link or junction (inspect it and remove it)", path)
 		}
 		h, err := openNoFollow(path, windows.READ_CONTROL)
+		if errors.Is(err, fs.ErrNotExist) && gone(path) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -274,6 +280,17 @@ func checkTree(dir, user string) error {
 		disk := fi.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 && isVMDisk(path)
 		return trustedSD(sd, path, disk, user)
 	})
+}
+
+// gone reports that nothing is at path, which is absolute. Other calls drop a
+// dot or a space at the end of a name, and do not find a file that has one.
+func gone(path string) bool {
+	p, err := windows.UTF16PtrFromString(`\\?\` + filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	_, err = windows.GetFileAttributes(p)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // trusted reports whether sid is SYSTEM, Administrators or user.
