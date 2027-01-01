@@ -100,6 +100,18 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: f.mac + "/b.txt"))
     }
 
+    @Test func aBranchTheGuestDeletedStaysWhateverTheOwnerPrunes() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await Fixture.git(["-C", f.mac, "config", "fetch.prune", "true"])
+        #expect(await f.repo.push(guest: f.guest, run: f.run) == "main")
+        try await Fixture.git(["-C", f.guest, "branch", "feature"])
+        #expect(await f.repo.fetch(branch: nil))
+        try await Fixture.git(["-C", f.guest, "branch", "-D", "feature"])
+        #expect(await f.repo.fetch(branch: nil))
+        #expect(try await !Fixture.git(["-C", f.mac, "for-each-ref", "refs/remotes/glov-t/feature"]).isEmpty)
+    }
+
     @Test func aBranchReplacedByOnesBelowItIsKeptAside() async throws {
         let f = try await Fixture()
         defer { try? FileManager.default.removeItem(atPath: f.root) }

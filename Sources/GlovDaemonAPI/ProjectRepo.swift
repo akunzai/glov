@@ -96,7 +96,7 @@ public struct ProjectRepo: Sendable {
     /// Fetches from the guest. The guest's branches land only under refs/remotes/glov-<vm>/*; git runs no hook of the
     /// guest's, and glov keeps it from following the guest's `.gitmodules` into submodule fetches.
     private func fetchGuest() async throws {
-        let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", remote], limit: fetchLimit) }
+        let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", "--no-prune", remote], limit: fetchLimit) }
         let started = ContinuousClock.now
         do { try await fetch() } catch {
             // Not after the limit: whoever waits for this waited long enough.
@@ -149,6 +149,8 @@ public struct ProjectRepo: Sendable {
         }
         // The guest's tags stay out of the project's own.
         try await git(["config", "remote.\(remote).tagOpt", "--no-tags"])
+        // A branch the guest deleted may be the only copy of its commits here, whatever the owner's fetch.prune says.
+        try await git(["config", "remote.\(remote).prune", "false"])
     }
 
     /// Sends the current branch to the guest and checks it out there; the branch, nil for a detached HEAD. It fetches

@@ -88,7 +88,7 @@ func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
 // submodule fetches.
 func (r *Repo) fetchGuest() error {
 	fetch := func() error {
-		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
+		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", "--no-prune", Remote(r.VM))
 		return err
 	}
 	started := time.Now()
@@ -238,7 +238,12 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 		}
 	}
 	// The guest's tags stay out of the project's own.
-	_, err := r.git("config", "remote."+remote+".tagOpt", "--no-tags")
+	if _, err := r.git("config", "remote."+remote+".tagOpt", "--no-tags"); err != nil {
+		return err
+	}
+	// A branch the guest deleted may be the only copy of its commits here,
+	// whatever the owner's fetch.prune says.
+	_, err := r.git("config", "remote."+remote+".prune", "false")
 	return err
 }
 

@@ -577,6 +577,18 @@ func TestAReviewLandsOnlyTheCommitReviewed(t *testing.T) {
 	}
 }
 
+func TestABranchTheGuestDeletedStaysWhateverTheOwnerPrunes(t *testing.T) {
+	p := newPair(t)
+	p.in(p.Dir, "config", "fetch.prune", "true")
+	p.in(p.guest, "fetch", "-q", filepath.ToSlash(p.Dir), "main")
+	p.in(p.guest, "branch", "feature", "FETCH_HEAD")
+	p.Fetch("")
+	p.in(p.guest, "branch", "-D", "feature")
+	if !p.Fetch("") || p.in(p.Dir, "for-each-ref", "refs/remotes/glov-t/feature") == "" {
+		t.Errorf("the fetched branch is gone: %v", p.log)
+	}
+}
+
 func TestABranchReplacedByOnesBelowItIsKeptAside(t *testing.T) {
 	p := newPair(t)
 	p.in(p.guest, "fetch", "-q", filepath.ToSlash(p.Dir), "main")
