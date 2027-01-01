@@ -158,6 +158,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		failed = 0
+		paths, below := belowPaths(paths)
 		if err := a.Save(); err != nil {
 			a.Log.Warn("live share state not saved", "err", err)
 		}
@@ -165,7 +166,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.Conflict(c)
 		}
 		a.watchLocks(res.Locks, started)
-		if a.caughtUp(isFull, paths, a.retry(paths, res.Retry)) && a.InStep != nil {
+		if a.caughtUp(isFull, paths, a.retry(paths, below, res.Retry)) && a.InStep != nil {
 			a.InStep()
 			a.InStep = nil
 		}
@@ -226,7 +227,7 @@ func (a *Agent) watchLocks(locks []string, now time.Time) {
 // counting afresh. A path the host refused (ErrName, ErrExcluded) is
 // logged, not queued: it would be refused again, until the guest changes it.
 // It returns the paths queued.
-func (a *Agent) retry(paths []string, failed map[string]error) []string {
+func (a *Agent) retry(paths []string, below map[string]bool, failed map[string]error) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, p := range paths {
@@ -271,7 +272,13 @@ func (a *Agent) retry(paths []string, failed map[string]error) []string {
 			"count", len(excluded), "paths", excluded[:min(len(excluded), 10)])
 	}
 	if len(again) > 0 {
-		time.AfterFunc(a.Retry, func() { a.Changed(again) })
+		marked := slices.Clone(again)
+		for i, p := range marked {
+			if below[p] {
+				marked[i] = Below(p)
+			}
+		}
+		time.AfterFunc(a.Retry, func() { a.Changed(marked) })
 	}
 	return again
 }

@@ -2,6 +2,7 @@ package live
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -20,6 +21,9 @@ const (
 	applyMaxOps = 256
 	readChunk   = 512 << 10
 	statPaths   = 512
+	// maxEntries bounds what List keeps in memory: the guest may name any total.
+	maxEntries   = 4_000_000
+	maxListBytes = 1 << 30
 )
 
 // Guest is the guest side of a live share, through the Guest Service:
@@ -29,10 +33,13 @@ type Guest struct {
 	call  Call
 	rules []share.Rule
 
-	ops      []map[string]any
-	size     int
-	sent     bool // since the last commit
-	failures map[string]error
+	ops  []map[string]any
+	size int
+	// uncommitted are the paths sent or read since the last commit. The
+	// commit puts them on the guest's disk: until then a power cut in the
+	// guest could undo them, and the base must not have them.
+	uncommitted []string
+	failures    map[string]error
 }
 
 // NewGuest serves the share through call, with exclude rules.
@@ -74,6 +81,7 @@ type manifestPage struct {
 
 func (g *Guest) List(scope string) (Snapshot, error) {
 	out := Snapshot{}
+	size := 0
 	for received := 0; ; {
 		var page manifestPage
 		if err := g.call("sync.manifest", map[string]any{"subdir": scope, "exclude": g.rules, "links": true, "offset": received}, &page); err != nil {
@@ -84,8 +92,12 @@ func (g *Guest) List(scope string) (Snapshot, error) {
 		}
 		for _, e := range page.Entries {
 			out[e.Path] = e.state()
+			size += len(e.Path) + len(e.Hash)
 		}
 		received += len(page.Entries)
+		if received > maxEntries || size > maxListBytes {
+			return nil, fmt.Errorf("the guest lists more than %d files and folders, or %d MiB of names; exclude some", maxEntries, maxListBytes>>20)
+		}
 		if received >= page.Total || len(page.Entries) == 0 {
 			return out, nil
 		}
@@ -120,7 +132,13 @@ type reader struct {
 	eof    bool
 }
 
-func (g *Guest) Open(p string) (io.ReadCloser, error) { return &reader{g: g, path: p}, nil }
+// Read notes that the host took p over as it is in the guest, or as gone: the
+// guest must have that on its disk before the base does.
+func (g *Guest) Read(p string) { g.uncommitted = append(g.uncommitted, p) }
+
+func (g *Guest) Open(p string) (io.ReadCloser, error) {
+	return &reader{g: g, path: p}, nil
+}
 
 func (r *reader) Read(b []byte) (int, error) {
 	for len(r.buf) == 0 {
@@ -174,13 +192,21 @@ func (g *Guest) send(commit bool) error {
 		ops = []map[string]any{}
 	}
 	g.ops, g.size = nil, 0
-	if err := g.call("sync.apply", map[string]any{"ops": ops, "commit": commit}, &res); err != nil {
-		for _, op := range ops {
-			g.failures[op["path"].(string)] = err
+	for _, op := range ops {
+		if p := op["path"].(string); len(g.uncommitted) == 0 || g.uncommitted[len(g.uncommitted)-1] != p {
+			g.uncommitted = append(g.uncommitted, p)
 		}
+	}
+	if err := g.call("sync.apply", map[string]any{"ops": ops, "commit": commit}, &res); err != nil {
+		for _, p := range g.uncommitted {
+			g.failures[p] = err
+		}
+		g.uncommitted = nil
 		return err
 	}
-	g.sent = !commit
+	if commit {
+		g.uncommitted = nil
+	}
 	for _, f := range res.Failures {
 		switch {
 		case f.Conflict:
@@ -235,7 +261,7 @@ func (g *Guest) Rmdir(p string) error {
 // Flush sends what is pending and commits the guest manifest, then returns
 // the paths that failed since the last Flush.
 func (g *Guest) Flush() map[string]error {
-	if len(g.ops) > 0 || g.sent {
+	if len(g.ops) > 0 || len(g.uncommitted) > 0 {
 		g.send(true) // a failure marks the paths it carried
 	}
 	out := g.failures

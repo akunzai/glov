@@ -240,6 +240,30 @@ func diskPath(root, path string, exts []string) error {
 	return nil
 }
 
+// Left reports whether the user sid is no longer signed in to session.
+func Left(session uint32, sid string) bool {
+	if session == 0 { // services, SSH and scheduled tasks: never signed out of, and without a user's token
+		return false
+	}
+	var sessions *windows.WTS_SESSION_INFO
+	var n uint32
+	if err := windows.WTSEnumerateSessions(0, 0, 1, &sessions, &n); err != nil {
+		slog.Warn("listing Windows sessions", "err", err)
+		return false
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(sessions)))
+	if !slices.ContainsFunc(unsafe.Slice(sessions, n), func(s windows.WTS_SESSION_INFO) bool { return s.SessionID == session }) {
+		return true
+	}
+	var t windows.Token
+	if err := windows.WTSQueryUserToken(session, &t); err != nil {
+		return errors.Is(err, windows.ERROR_NO_TOKEN)
+	}
+	defer t.Close()
+	u, err := t.GetTokenUser()
+	return err == nil && u.User.Sid.String() != sid
+}
+
 // SignedIn reports whether the user sid is signed in to a Windows session
 // other than except, connected or not.
 func SignedIn(sid string, except uint32) bool {

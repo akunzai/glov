@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // pair is a project's repository and, as the remote glov-t, the guest's in
@@ -573,5 +574,36 @@ func TestAReviewLandsOnlyTheCommitReviewed(t *testing.T) {
 	}
 	if err := p.Land("", yes(now)); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestABranchReplacedByOnesBelowItIsKeptAside(t *testing.T) {
+	p := newPair(t)
+	p.in(p.guest, "fetch", "-q", filepath.ToSlash(p.Dir), "main")
+	p.in(p.guest, "branch", "feature", "FETCH_HEAD")
+	if !p.Fetch("") {
+		t.Fatalf("fetch: %v", p.log)
+	}
+	p.in(p.guest, "branch", "-D", "feature")
+	p.in(p.guest, "branch", "feature/x", "FETCH_HEAD")
+	if !p.Fetch("") {
+		t.Fatalf("fetch after the guest replaced a branch: %v", p.log)
+	}
+	refs := p.in(p.Dir, "for-each-ref", "--format=%(refname)", "refs/remotes/glov-t/")
+	if !strings.Contains(refs, "refs/remotes/glov-t/feature/x") || !strings.Contains(refs, "refs/remotes/glov-t/feature-glov-replaced-") {
+		t.Errorf("refs: %s", refs)
+	}
+}
+
+func TestAFetchEndsWithAGuestThatDoesNotAnswer(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("no sleep")
+	}
+	p := newPair(t)
+	p.in(p.Dir, "remote", "set-url", "glov-t", "silent:/repo")
+	p.SSH, p.Limit = "sleep 30; :", 300*time.Millisecond
+	started := time.Now()
+	if p.Fetch("") || time.Since(started) > 15*time.Second {
+		t.Errorf("fetched, or took %s: %v", time.Since(started), p.log)
 	}
 }

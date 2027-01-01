@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,7 @@ type memSide struct {
 	dirs    map[string]bool
 	other   map[string]bool
 	held    map[string]bool
+	hidden  map[string]bool // excluded files, in no list
 	noRoot  bool
 	fail    map[string]error // what the next change of a path fails with
 	pending map[string]error
@@ -141,6 +143,11 @@ func (m *memSide) Rmdir(p string) error {
 		return nil
 	}
 	for q := range m.files {
+		if strings.HasPrefix(q, p+"/") {
+			return nil
+		}
+	}
+	for q := range m.hidden {
 		if strings.HasPrefix(q, p+"/") {
 			return nil
 		}
@@ -374,6 +381,124 @@ func TestGitAtWorkOnOneSideHoldsItsDirectory(t *testing.T) {
 	delete(p.guest.files, ".git/refs/heads/main.lock")
 	if r := p.round(false, ".git/HEAD"); p.host.files[".git/HEAD"] != "ref: refs/heads/work" || len(r.Locks) != 0 {
 		t.Errorf("HEAD once git was done: %+v", r)
+	}
+}
+
+// ren dist dist.old, ren dist.new dist: the watch names directories only.
+func TestADirectoryMovedOverAnotherIsLookedInto(t *testing.T) {
+	p := newPair(t)
+	p.host.dirs["dist"], p.host.files["dist/app"], p.host.files["dist/old"] = true, "old", "old"
+	p.round(true)
+	clear(p.e.made[1]) // its echo came
+	p.host.files["dist/app"] = "new"
+	delete(p.host.files, "dist/old")
+	p.round(false, "dist")
+	if p.guest.files["dist/app"] != "old" {
+		t.Fatal("a directory as it was is looked into")
+	}
+	p.round(false, Below("dist"))
+	p.inStep()
+}
+
+// The guest may forget a deletion too when it loses power.
+func TestADeletionTakenFromTheGuestIsCommitted(t *testing.T) {
+	p := newPair(t)
+	p.host.files["f"] = "f"
+	p.round(true)
+	r := &reading{memSide: p.guest}
+	p.e.Guest = r
+	delete(p.guest.files, "f")
+	p.round(false, "f")
+	if !slices.Equal(r.read, []string{"f"}) {
+		t.Errorf("read %v", r.read)
+	}
+}
+
+type reading struct {
+	*memSide
+	read []string
+}
+
+func (r *reading) Read(p string) { r.read = append(r.read, p) }
+
+func TestEchoesOfMadeDirectoriesAreNotLookedInto(t *testing.T) {
+	p := newPair(t)
+	p.round(true)
+	var echoes []string
+	for i := range 3 * maxLooks {
+		d := "d" + strconv.Itoa(i)
+		p.host.dirs[d], p.host.files[d+"/f"] = true, "f"
+		echoes = append(echoes, Below(d))
+	}
+	p.round(false, echoes...)
+	p.inStep()
+	l := &listing{memSide: p.guest}
+	p.e.Guest = l
+	if p.round(false, echoes...); l.lists != 0 {
+		t.Errorf("%d lists for the echoes", l.lists)
+	}
+	if p.round(false, echoes...); l.lists != 1 {
+		t.Errorf("%d lists for many directories, want 1", l.lists)
+	}
+}
+
+type listing struct {
+	*memSide
+	lists int
+}
+
+func (l *listing) List(scope string) (Snapshot, error) {
+	l.lists++
+	return l.memSide.List(scope)
+}
+
+func TestADirectoryKeptForExcludedFilesIsNotMadeAgain(t *testing.T) {
+	p := newPair(t)
+	p.host.dirs["pkg"], p.host.files["pkg/a"] = true, "a"
+	p.round(true)
+	p.guest.hidden = map[string]bool{"pkg/node_modules": true}
+	delete(p.host.dirs, "pkg")
+	delete(p.host.files, "pkg/a")
+	p.round(false, "pkg")
+	for range 2 {
+		p.round(true)
+		if p.host.dirs["pkg"] || !p.guest.dirs["pkg"] {
+			t.Fatalf("host %v, guest %v", p.host.dirs, p.guest.dirs)
+		}
+	}
+	p.guest.files["pkg/b"], p.host.dirs["pkg"] = "b", true // as Put makes it
+	p.round(true)
+	p.inStep()
+}
+
+// Until the guest has committed, a power cut there may undo what was sent,
+// and what was read: the base must have neither.
+func TestTheBaseWaitsForTheGuestsCommit(t *testing.T) {
+	var commits int
+	var fail error
+	g := NewGuest(func(method string, params, result any) error {
+		if method == "sync.read" {
+			return json.Unmarshal([]byte(`{"data":"Yg==","key":"k","eof":true}`), result)
+		}
+		if method == "sync.apply" && params.(map[string]any)["commit"].(bool) {
+			commits++
+			return fail
+		}
+		return nil
+	}, nil)
+	read := func() { g.Read("b") }
+	if read(); len(g.Flush()) != 0 || commits != 1 {
+		t.Errorf("%d commits after a read, want 1", commits)
+	}
+	if g.Flush(); commits != 1 {
+		t.Error("a commit of nothing")
+	}
+	fail = errors.New("the VM went away")
+	read()
+	g.Put("a", strings.NewReader("a"), sum("a"), "")
+	g.send(false)
+	if failed := g.Flush(); failed["a"] == nil || failed["b"] == nil {
+		t.Errorf("failed = %v, want a and b", failed)
 	}
 }
 

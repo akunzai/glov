@@ -246,7 +246,13 @@ func (k *Keeper) session(ctx context.Context) (began bool, _ *end) {
 			} else if p.Overflow {
 				agent.Full()
 			} else {
-				agent.Changed(p.Paths)
+				// The guest names a directory only when it was made, moved or
+				// deleted, and then not what was below it before.
+				paths := make([]string, len(p.Paths))
+				for i, c := range p.Paths {
+					paths[i] = Below(c)
+				}
+				agent.Changed(paths)
 			}
 		case api.NotifyShareRewatch:
 			again()

@@ -2,6 +2,7 @@ package egress
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -14,7 +15,7 @@ import (
 // resolves GraphQL node IDs) and the VM's repositories.
 type forgeCheck struct {
 	forge  Forge
-	secret string
+	secret Secret
 	repos  []RepoPattern
 }
 
@@ -32,7 +33,7 @@ func forgeOf(host string, port int, settings Settings, defined []Secret) (forgeC
 					repos = append(repos, p)
 				}
 			}
-			return forgeCheck{d.Forge, d.Name, repos}, true
+			return forgeCheck{d.Forge, d, repos}, true
 		}
 	}
 	return forgeCheck{}, false
@@ -137,4 +138,13 @@ func (p *Proxy) resolveNodes(host, token string, ids []string) (map[string]strin
 		return p.Nodes(ctx, host, token, ids)
 	}
 	return githubNodes.Resolve(ctx, host, token, ids)
+}
+
+// value is the value of name as defined has it.
+func (p *Proxy) value(name string, defined []Secret) (string, error) {
+	i := slices.IndexFunc(defined, func(s Secret) bool { return s.Name == name })
+	if i < 0 {
+		return "", fmt.Errorf("no secret named %s", name)
+	}
+	return p.Value(defined[i])
 }

@@ -203,9 +203,20 @@ func run(ctx context.Context, d *daemon.Daemon, me, data, cache, pipe string, aw
 
 // logWriter writes the log to its file and, when glovd has a console, to
 // stderr too.
+// Past maxLog the file becomes glovd.log.1: what guests do is in it too. It
+// is copied, not renamed, as crash output has it open. slog writes one
+// record at a time.
 type logWriter struct{ f *os.File }
+
+const maxLog = 16 << 20
 
 func (w logWriter) Write(p []byte) (int, error) {
 	os.Stderr.Write(p) // fails harmlessly without a console
+	if st, err := w.f.Stat(); err == nil && st.Size() > maxLog {
+		if old, err := os.ReadFile(w.f.Name()); err == nil {
+			os.WriteFile(w.f.Name()+".1", old, 0o600)
+		}
+		os.Truncate(w.f.Name(), 0)
+	}
 	return w.f.Write(p)
 }

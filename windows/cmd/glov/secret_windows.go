@@ -197,7 +197,7 @@ func refresh(ctx context.Context, c caller, s api.Secret) error {
 	if err != nil {
 		return err
 	}
-	return call(ctx, c, api.MethodSecretRefresh, api.SecretParams{Name: s.Name, Value: value}, nil)
+	return call(ctx, c, api.MethodSecretRefresh, api.SecretParams{Name: s.Name, Value: value, Command: s.Command}, nil)
 }
 
 // resolveCommand makes argv's program an absolute path, found on the

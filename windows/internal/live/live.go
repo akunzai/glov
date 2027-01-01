@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 // State is what a side holds at a path: a directory, a file with its
@@ -138,7 +139,18 @@ type Engine struct {
 	// old to new name: a round that only looks at changed paths, and not at
 	// these, would take the old name for deleted.
 	respelling map[string]string
+	// made are the directories made on the host and in the guest whose own
+	// watch has yet to name them, and when: what they hold is known.
+	made [2]map[string]time.Time
 }
+
+// echoWait is how long a watch may take to name a directory a round made;
+// named later, it was moved there by someone else.
+const echoWait = 5 * time.Second
+
+// maxLooks is how many known directories marked Below a round lists one by
+// one; with more it lists the share once, as each list costs about as much.
+const maxLooks = 8
 
 // gitLocks are the lock files git holds in its directory's top level
 // while it changes the index, HEAD or the refs, which a round that only
@@ -185,8 +197,9 @@ type action struct {
 	wantBase *State // the base once done
 }
 
-// Round reconciles: everything with full; otherwise paths (a directory
-// whose kind differs anywhere is reconciled with what lies below it).
+// Round reconciles: everything with full; otherwise paths (one marked Below,
+// or a directory whose kind differs anywhere, is reconciled with what lies
+// below it).
 func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	if e.Base == nil {
 		e.Base = Snapshot{}
@@ -194,6 +207,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	host, guest := Snapshot{}, Snapshot{}
 	cands := map[string]bool{}
 	if full {
+		e.made = [2]map[string]time.Time{}
 		var err error
 		if host, err = e.Host.List(""); err != nil {
 			return Result{}, err
@@ -205,6 +219,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			cands[p] = true
 		}
 	} else {
+		paths, below := belowPaths(paths)
 		for from, to := range e.respelling {
 			paths = append(paths, from, to)
 		}
@@ -212,12 +227,34 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		if err := e.stat(paths, host, guest); err != nil {
 			return Result{}, err
 		}
+		looks := 0
+		for p := range below {
+			for _, made := range e.made {
+				if at, ok := made[p]; ok {
+					delete(made, p)
+					if time.Since(at) < echoWait {
+						delete(below, p)
+					}
+				}
+			}
+			if below[p] && allDirs(host.at(p), guest.at(p), e.Base.at(p)) {
+				looks++
+			}
+		}
+		if looks > maxLooks {
+			return e.Round(true, nil)
+		}
+		last := ""
 		for _, p := range paths {
 			cands[p] = true
 			h, g, b := host.at(p), guest.at(p), e.Base.at(p)
-			if !anyDir(h, g, b) || allDirs(h, g, b) {
+			if !anyDir(h, g, b) || allDirs(h, g, b) && !below[p] {
 				continue
 			}
+			if last != "" && strings.HasPrefix(p, last+"/") {
+				continue // paths are sorted: listed with last
+			}
+			last = p
 			if err := e.subtree(p, host, guest, cands); err != nil {
 				return Result{}, err
 			}
@@ -579,9 +616,24 @@ func (e *Engine) run(acts []action) map[string]error {
 		return cmp.Compare(strings.Count(a.path, "/"), strings.Count(b.path, "/"))
 	})
 	failed := map[string]error{}
+	reader, _ := e.Guest.(interface{ Read(p string) })
 	for _, a := range acts {
 		if err := e.do(a); err != nil {
 			failed[a.path] = err
+			continue
+		}
+		if a.want != nil && a.want.Dir {
+			i := 0
+			if a.to == e.Guest {
+				i = 1
+			}
+			if e.made[i] == nil {
+				e.made[i] = map[string]time.Time{}
+			}
+			e.made[i][a.path] = time.Now()
+		}
+		if a.to != e.Guest && reader != nil {
+			reader.Read(a.path)
 		}
 	}
 	for _, s := range []Side{e.Host, e.Guest} {
@@ -589,12 +641,42 @@ func (e *Engine) run(acts []action) map[string]error {
 			failed[p] = err
 		}
 	}
+	kept := e.keptDirs(acts, failed)
 	for _, a := range acts {
-		if failed[a.path] == nil {
+		if failed[a.path] == nil && !kept[a.path] {
 			e.setBase(a.path, a.wantBase)
 		}
 	}
 	return failed
+}
+
+// keptDirs are the directories acts removed that are still there, for the
+// excluded files in them. They stay in the base as deleted on the other side
+// only: without that, the next full round would make them there again.
+func (e *Engine) keptDirs(acts []action, failed map[string]error) map[string]bool {
+	kept := map[string]bool{}
+	for _, inGuest := range []bool{false, true} {
+		side := e.Host
+		if inGuest {
+			side = e.Guest
+		}
+		var removed []string
+		for _, a := range acts {
+			if (a.to == e.Guest) == inGuest && a.want == nil && a.have != nil && a.have.Dir && failed[a.path] == nil {
+				removed = append(removed, a.path)
+			}
+		}
+		if len(removed) == 0 {
+			continue
+		}
+		left, err := side.Stat(removed)
+		for _, p := range removed {
+			if st := left.at(p); err != nil || st != nil && (st.Dir || st.Held) {
+				kept[p] = true
+			}
+		}
+	}
+	return kept
 }
 
 func (e *Engine) do(a action) error {
@@ -634,6 +716,23 @@ func anyDir(s ...*State) bool {
 
 func allDirs(s ...*State) bool {
 	return !slices.ContainsFunc(s, func(st *State) bool { return st == nil || !st.Dir })
+}
+
+// Below is the path of a directory that was made or moved there, for Round:
+// what it holds may all be different, and the watch names only the directory.
+func Below(p string) string { return p + "/" }
+
+// belowPaths is paths without Below, and those that had it.
+func belowPaths(paths []string) ([]string, map[string]bool) {
+	out, below := make([]string, 0, len(paths)), map[string]bool{}
+	for _, p := range paths {
+		if d, ok := strings.CutSuffix(p, "/"); ok {
+			p = d
+			below[p] = true
+		}
+		out = append(out, p)
+	}
+	return out, below
 }
 
 func cleanPaths(paths []string) []string {

@@ -41,9 +41,10 @@ type Proxy struct {
 	// Secrets is every secret defined on the host, without values; nil
 	// defines none.
 	Secrets func() ([]Secret, error)
-	// Value is one secret's value. Its error names the secret, never a
-	// value.
-	Value func(name string) (string, error)
+	// Value is the value of a secret of Secrets; an error if its definition
+	// is another by now, as what was checked were the hosts of this one. The
+	// error names the secret, never a value.
+	Value func(s Secret) (string, error)
 	// Where names where the owner defines and grants secrets, for refusals;
 	// "" is "on the Windows host".
 	Where string

@@ -208,6 +208,12 @@ func (m *Manager) Apply(p ApplyParams) (ApplyResult, error) {
 		if err := m.save(s, p.ID); err != nil {
 			return res, proto.FromOS(fmt.Errorf("save the guest manifest: %w", err))
 		}
+		// The host takes a committed change for what the guest has from now on:
+		// one that a power cut undid would look like an edit made here, and a
+		// live share would carry that edit to the host.
+		if err := syncRoot(s.dir); err != nil {
+			return res, proto.FromOS(fmt.Errorf("write the share to the disk: %w", err))
+		}
 		slog.Info("sync committed", "id", p.ID, "failures", len(res.Failures))
 	}
 	return res, nil

@@ -31,7 +31,7 @@ func TestARefusedNameIsLoggedAndNotTriedAgain(t *testing.T) {
 	var log bytes.Buffer
 	a := &Agent{Log: slog.New(slog.NewTextHandler(&log, nil)), Tries: 3}
 	a.init()
-	a.retry([]string{"x.", "secret/k", "a/b"}, map[string]error{
+	a.retry([]string{"x.", "secret/k", "a/b"}, nil, map[string]error{
 		"x.":       fmt.Errorf("%q: %w", "x.", ErrName),
 		"secret/k": fmt.Errorf("%q: %w", "secret/k", ErrExcluded),
 		"a/b":      ErrConflict,
@@ -63,7 +63,7 @@ func TestTheFirstRoundIsDoneOnceWhatFailedInItWentThrough(t *testing.T) {
 	a := &Agent{Log: slog.New(slog.DiscardHandler), Tries: 1, Retry: time.Hour}
 	a.init()
 	round := func(full bool, paths []string, failed map[string]error) bool {
-		return a.caughtUp(full, paths, a.retry(paths, failed))
+		return a.caughtUp(full, paths, a.retry(paths, nil, failed))
 	}
 	if round(true, nil, map[string]error{"busy": ErrBusy, "held": ErrConflict, "x.": ErrName}) {
 		t.Fatal("in step although paths of the first round are tried again")
@@ -80,7 +80,7 @@ func TestTheFirstRoundIsDoneOnceWhatFailedInItWentThrough(t *testing.T) {
 	}
 	b := &Agent{Log: slog.New(slog.DiscardHandler)}
 	b.init()
-	if !b.caughtUp(true, nil, b.retry(nil, map[string]error{"x.": ErrName, "k": ErrExcluded})) {
+	if !b.caughtUp(true, nil, b.retry(nil, nil, map[string]error{"x.": ErrName, "k": ErrExcluded})) {
 		t.Fatal("paths refused for good keep a share out of step")
 	}
 }

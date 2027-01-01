@@ -189,6 +189,7 @@ func TestTypeAndKeys(t *testing.T) {
 	must(t, d.Type(t.Context(), "aB\n~"))
 	must(t, d.Key(t.Context(), "Ctrl+ALT+delete"))
 	must(t, d.Key(t.Context(), "f12"))
+	must(t, d.Key(t.Context(), "ctrl++"))
 	want := []rdptest.Event{
 		key(0x1e, down), key(0x1e, up),
 		key(0x2a, down), key(0x30, down), key(0x30, up), key(0x2a, up),
@@ -196,6 +197,7 @@ func TestTypeAndKeys(t *testing.T) {
 		key(0x2a, down), key(0x29, down), key(0x29, up), key(0x2a, up),
 		key(0x1d, down), key(0x38, down), key(0x53, 0x100), key(0x53, 0xc100), key(0x38, up), key(0x1d, up),
 		key(0x58, down), key(0x58, up),
+		key(0x1d, down), key(0x2a, down), key(0x0d, down), key(0x0d, up), key(0x2a, up), key(0x1d, up),
 	}
 	if got := drain(h.server(0)); !slices.Equal(got, want) {
 		t.Errorf("sent %v\nwant %v", got, want)

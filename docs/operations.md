@@ -34,7 +34,8 @@ Logs stay bounded:
 | --- | --- |
 | `<root>/glovd.log` (the daemon) | Past 4 MiB it becomes `glovd.log.1`, replacing the previous one; checked at start and every 5 minutes |
 | `<root>/<vm>/jobs/j*.log` (`exec` output) | The last 50 finished jobs per VM, counting those of earlier daemon runs |
-| `<root>/<vm>/qemu.log`, `console.log` | Started afresh each time the VM starts; a VZ VM's last non-empty `console.log` becomes `console.previous.log` |
+| `<root>/<vm>/qemu.log`, `console.log` | Started afresh each time the VM starts; a VZ VM's last non-empty `console.log` becomes `console.previous.log`. A VZ VM's holds the first 64 MiB of a boot |
+| `%LOCALAPPDATA%\glov\glovd.log` (the daemon on a Windows PC) | Past 16 MiB it is copied to `glovd.log.1`, replacing the previous one, and starts afresh |
 | `C:\ProgramData\glov\guest-service.log` (Windows Guest Service) | Past 1 MiB it becomes `guest-service.log.1`, replacing the previous one; the Linux Guest Service logs to journald |
 
 On a Windows PC, see [How it runs](windows-host.md#how-it-runs).

@@ -128,7 +128,7 @@ func newTLSProxy(t *testing.T, u *upstream, egressCA *CA) *tlsProxy {
 		Secrets: func() ([]Secret, error) {
 			return []Secret{{Name: "gh", Hosts: []string{"api.example.com"}}, {Name: "npm", Hosts: []string{"registry.example.org"}}}, nil
 		},
-		Value: func(string) (string, error) {
+		Value: func(Secret) (string, error) {
 			time.Sleep(100 * time.Millisecond)
 			tp.event("value")
 			return "tok-REAL", nil
