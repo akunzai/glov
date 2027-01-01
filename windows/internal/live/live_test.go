@@ -322,11 +322,11 @@ func TestLinksAreNeverTouched(t *testing.T) {
 
 func TestStateIsKeptOnlyForTheSameFolderRootAndDisk(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "s.live.json")
-	base := Snapshot{"a.txt": {Hash: "h"}}
+	base := Snapshot{"a.txt": {Hash: "h"}, ".git/index": {Hash: "i", Index: "staged"}}
 	if err := Save(file, `C:\src\p`, "/mnt/c/src/p", 1, base, map[string]HostKey{"a.txt": {Key: "k", Hash: "h"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got, keys, err := Load(file, `c:\SRC\p`, "/mnt/c/src/p", 1); err != nil || len(got) != 1 || keys["a.txt"].Hash != "h" {
+	if got, keys, err := Load(file, `c:\SRC\p`, "/mnt/c/src/p", 1); err != nil || len(got) != 2 || keys["a.txt"].Hash != "h" || got[".git/index"].Index != "staged" {
 		t.Errorf("same pair = %v, %v, %v", got, keys, err)
 	}
 	// glov vm reset gave the VM an older disk: the base would delete what
