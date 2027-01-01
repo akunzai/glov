@@ -559,5 +559,10 @@ func logConsole(ln net.Listener, path string) {
 	if err := windows.SetFileTime(windows.Handle(f.Fd()), &now, nil, nil); err != nil {
 		slog.Warn("console log", "err", err)
 	}
-	io.Copy(f, c)
+	// The guest decides what it writes here, outside its disk's size.
+	io.CopyN(f, c, consoleLogLimit)
+	io.Copy(io.Discard, c)
 }
+
+// consoleLogLimit is what one boot's console log may hold.
+const consoleLogLimit = 64 << 20

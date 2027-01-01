@@ -235,6 +235,8 @@ func runSource(ctx context.Context, name string, argv []string) (string, error) 
 	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// A .cmd's own child keeps stdout open once the .cmd is killed.
+	cmd.WaitDelay = time.Second
 	var out bytes.Buffer
 	lim := &limited{w: &out, n: secret.MaxEntry}
 	cmd.Stdout = lim

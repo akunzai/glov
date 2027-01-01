@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/akunzai/glov/guest/proto"
 )
@@ -29,7 +30,8 @@ type Client struct {
 	notify NotifyFunc
 	strict bool
 
-	wmu sync.Mutex // serialises frames on the wire
+	// writing holds the one turn to write: frames go out whole.
+	writing chan struct{}
 
 	mu      sync.Mutex
 	nextID  int64
@@ -54,7 +56,7 @@ func NewMax(rwc io.ReadWriteCloser, notify NotifyFunc, maxRead int) *Client {
 	if notify == nil {
 		notify = func(string, jsontext.Value) {}
 	}
-	c := &Client{rwc: rwc, notify: notify, pending: map[int64]chan reply{}, done: make(chan struct{})}
+	c := &Client{rwc: rwc, notify: notify, writing: make(chan struct{}, 1), pending: map[int64]chan reply{}, done: make(chan struct{})}
 	go c.readLoop(maxRead)
 	return c
 }
@@ -62,7 +64,7 @@ func NewMax(rwc io.ReadWriteCloser, notify NotifyFunc, maxRead int) *Client {
 // NewStrict is NewMax for a peer that is not trusted: a frame that is no answer
 // to a call ends the connection, and nothing the peer sends is logged.
 func NewStrict(rwc io.ReadWriteCloser, maxRead int) *Client {
-	c := &Client{rwc: rwc, strict: true, pending: map[int64]chan reply{}, done: make(chan struct{})}
+	c := &Client{rwc: rwc, strict: true, writing: make(chan struct{}, 1), pending: map[int64]chan reply{}, done: make(chan struct{})}
 	go c.readLoop(maxRead)
 	return c
 }
@@ -114,9 +116,10 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	if err != nil {
 		return err
 	}
-	c.wmu.Lock()
-	err = proto.WriteFrame(c.rwc, body)
-	c.wmu.Unlock()
+	sent, err := c.write(ctx, body)
+	if !sent {
+		return err
+	}
 	if err != nil {
 		if errors.Is(err, proto.ErrFrameTooLarge) {
 			return fmt.Errorf("%s: %w", method, err)
@@ -142,6 +145,35 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// writeGrace is how long a write goes on once its call has ended: closing in
+// the middle of a frame ends the connection for every other call too.
+var writeGrace = 5 * time.Second
+
+// write sends body when it is its turn. sent is false, with ctx's error, when
+// ctx ended before that. A peer that stops reading fills the connection, and
+// the write of a call that ended then ends the connection.
+func (c *Client) write(ctx context.Context, body []byte) (sent bool, err error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	select {
+	case c.writing <- struct{}{}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	defer func() { <-c.writing }()
+	written := make(chan struct{})
+	defer close(written)
+	defer context.AfterFunc(ctx, func() {
+		select {
+		case <-written:
+		case <-time.After(writeGrace):
+			c.Close()
+		}
+	})()
+	return true, proto.WriteFrame(c.rwc, body)
 }
 
 // message is any frame the peer sends: a response or a notification.

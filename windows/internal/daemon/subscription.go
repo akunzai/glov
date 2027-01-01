@@ -42,13 +42,15 @@ func tokenEndpoints(vm string, subscriptions []string) []egress.TokenEndpoint {
 }
 
 // subscriptionProfile is the profile of harness, one isolated VM ref was
-// created with that has a subscription sign-in.
+// has, that has a subscription sign-in. One it is signed in to counts too: a
+// revert takes a harness off the list and keeps the sign-in, which the owner
+// must be able to end.
 func (d *Daemon) subscriptionProfile(caller, ref, name string) (store.Record, harness.Profile, error) {
 	r, err := d.isolated(caller, ref)
 	if err != nil {
 		return store.Record{}, harness.Profile{}, err
 	}
-	if !slices.Contains(r.Harnesses, name) {
+	if !slices.Contains(r.Harnesses, name) && (r.Egress == nil || !slices.Contains(r.Egress.Subscriptions, name)) {
 		has := strings.Join(r.Harnesses, ", ")
 		if has == "" {
 			has = "none"

@@ -113,6 +113,19 @@ func ensureKey(files sshFiles, vm string) (string, error) {
 			return "", fmt.Errorf("ssh-keygen: %v: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
+	if _, err := os.Stat(files.key() + ".pub"); errors.Is(err, os.ErrNotExist) { // ssh-keygen was ended between the two
+		keygen, err := openSSHTool("ssh-keygen")
+		if err != nil {
+			return "", err
+		}
+		pub, err := exec.Command(keygen, "-y", "-P", "", "-f", files.key()).Output()
+		if err != nil {
+			return "", fmt.Errorf("the public half of the SSH key %s: ssh-keygen -y: %w (delete that file to make a new key)", files.key(), err)
+		}
+		if err := os.WriteFile(files.key()+".pub", pub, 0o600); err != nil {
+			return "", err
+		}
+	}
 	// The key lives in the glov home, whose every file glovd checks at
 	// start; ssh-keygen's own ACLs would stop it.
 	me, err := winsec.CurrentSID()
@@ -126,7 +139,7 @@ func ensureKey(files sshFiles, vm string) (string, error) {
 	}
 	pub, err := os.ReadFile(files.key() + ".pub")
 	if err != nil {
-		return "", fmt.Errorf("the SSH key's public half: %w (delete %s to make a new key)", err, files.dir)
+		return "", fmt.Errorf("the SSH key's public half: %w (delete %s to make a new key)", err, files.key())
 	}
 	return strings.TrimSpace(string(pub)), nil
 }

@@ -89,7 +89,16 @@ func ApplyRemotes(anyNew, terminal, allowFlag bool, answer func() (line string, 
 // or scp-like git@host:path) is the account, not a secret, and is kept.
 func WithoutCredentials(u string) string {
 	parsed, err := url.Parse(u)
-	if err != nil || parsed.User == nil || (!strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http")) {
+	if err != nil {
+		// git takes passwords that Go does not, such as one with a ^.
+		scheme, rest, ok := strings.Cut(u, "://")
+		if !ok || (!strings.EqualFold(scheme, "https") && !strings.EqualFold(scheme, "http")) {
+			return u
+		}
+		// Up to the last @, wherever: a password may hold a / or a # too.
+		return scheme + "://" + rest[strings.LastIndexByte(rest, '@')+1:]
+	}
+	if parsed.User == nil || (!strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http")) {
 		return u
 	}
 	parsed.User = nil

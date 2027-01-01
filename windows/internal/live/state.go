@@ -32,6 +32,8 @@ type HostKey struct {
 type saved struct {
 	Dir  bool   `json:"d,omitzero"`
 	Hash string `json:"h,omitempty"`
+	// Index is State.Index.
+	Index string `json:"i,omitempty"`
 }
 
 // Load reads the state at file for hostPath, guestRoot and disk, empty when
@@ -50,7 +52,7 @@ func Load(file, hostPath, guestRoot string, disk int) (Snapshot, map[string]Host
 		return base, keys, nil
 	}
 	for p, b := range s.Base {
-		base[p] = State{Dir: b.Dir, Hash: b.Hash}
+		base[p] = State{Dir: b.Dir, Hash: b.Hash, Index: b.Index}
 	}
 	if s.Keys != nil {
 		keys = s.Keys
@@ -62,7 +64,7 @@ func Load(file, hostPath, guestRoot string, disk int) (Snapshot, map[string]Host
 func Save(file, hostPath, guestRoot string, disk int, base Snapshot, keys map[string]HostKey) error {
 	s := Saved{HostPath: hostPath, GuestRoot: guestRoot, Disk: disk, Base: map[string]saved{}, Keys: map[string]HostKey{}}
 	for p, st := range base {
-		s.Base[p] = saved{st.Dir, st.Hash}
+		s.Base[p] = saved{st.Dir, st.Hash, st.Index}
 		if k, ok := keys[p]; ok && !st.Dir {
 			s.Keys[p] = k // only what is synced: a cache of deleted files would grow
 		}

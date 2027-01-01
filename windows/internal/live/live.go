@@ -27,6 +27,8 @@ type State struct {
 	Held  bool `json:"-"`
 	Hash  string
 	Mtime int64
+	// Index, in the base, is what a git index stages (staged).
+	Index string `json:"-"`
 }
 
 // same reports whether a and b hold the same thing (nil: nothing).
@@ -281,6 +283,10 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		hostChanged, guestChanged := !same(h, b), !same(g, b)
 		toGuest := !guestChanged
 		if hostChanged && guestChanged {
+			hostChanged, guestChanged = e.indexChanged(p, h, g, b)
+			toGuest = !guestChanged
+		}
+		if hostChanged && guestChanged {
 			c := Conflict{Path: p}
 			toGuest, c.Why = hostWins(h, g)
 			c.Winner = "guest"
@@ -503,7 +509,7 @@ func (e *Engine) setBase(p string, st *State) {
 		delete(e.Base, p)
 		return
 	}
-	e.Base[p] = State{Dir: st.Dir, Hash: st.Hash}
+	e.Base[p] = State{Dir: st.Dir, Hash: st.Hash, Index: e.stagedBase(p, st)}
 }
 
 func (e *Engine) stat(paths []string, host, guest Snapshot) error {
