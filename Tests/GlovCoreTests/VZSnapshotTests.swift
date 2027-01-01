@@ -40,6 +40,7 @@ private struct VZDiskFixture {
         #expect(list.first?.vmStateSize == 0)
 
         try f.write(disk: "disk-2", vars: "vars-2")
+        #expect(throws: SnapshotError.exists("clean")) { try VZSnapshots.createStopped(f.config, name: "Clean") }
         try VZSnapshots.revertStopped(f.config, name: "clean")
         #expect(f.contents == ("disk-1", "vars-1"))
 

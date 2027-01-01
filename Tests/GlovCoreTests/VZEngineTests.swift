@@ -220,6 +220,22 @@ import Virtualization
 }
 
 @Suite struct ConsoleLogTests {
+    @Test func aConsoleLogEndsAtItsLimitAndTheGuestIsNotHeldUp() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let log = try VZConfiguration.cappedLog(path, limit: 100_000)
+        func size() -> Int? { (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int }
+        try log.write(contentsOf: Data("login:".utf8))
+        for _ in 0..<100 where size() != 6 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(size() == 6, "a few bytes wait for more")
+        try await Blocking.run {
+            for _ in 0..<100 { try log.write(contentsOf: Data(repeating: 97, count: 10_000)) }
+            try log.close()
+        }
+        for _ in 0..<100 where size() != 100_000 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(size() == 100_000)
+    }
+
     /// A restart that ends a hang must not wipe what the hung boot wrote; an empty log (a boot that wrote nothing) keeps the one before.
     @Test func aStartKeepsTheLastBootsConsoleLog() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path

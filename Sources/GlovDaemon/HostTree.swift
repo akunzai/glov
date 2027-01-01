@@ -38,19 +38,32 @@ struct HostTree {
         // Every directory is opened relative to its parent's descriptor with O_NOFOLLOW, and every entry is examined
         // with fstatat(AT_SYMLINK_NOFOLLOW): the walk never follows a symbolic link, so nothing outside the share is
         // read, even if a directory is swapped for a link while it runs. Links are skipped and reported.
-        func walk(_ fd: Int32, _ rel: String) throws {
+        // A loop over the open directories, not a recursion: a deep folder would end the daemon with its stack.
+        var open: [(dir: UnsafeMutablePointer<DIR>, rel: String)] = []
+        defer { for level in open { closedir(level.dir) } }
+        func enter(_ fd: Int32, _ rel: String) throws {
+            guard open.count <= maxDepth else {
+                close(fd)
+                throw TooDeep(path: rel)
+            }
             guard let dir = fdopendir(fd) else {
                 close(fd)
                 throw posixError(rel)
             }
-            defer { closedir(dir) }
-            while true {
+            open.append((dir, rel))
+        }
+        try enter(try openDirectory(root: root, scope), scope)
+        while let (dir, rel) = open.last {
+            do {
                 errno = 0  // readdir says an error and the end alike, but for errno
                 guard let entry = readdir(dir) else {
-                    guard errno != 0 else { break }
-                    guard !rel.isEmpty else { throw posixError(root) }
-                    tree.skipped.append(rel)
-                    break
+                    if errno != 0 {
+                        guard !rel.isEmpty else { throw posixError(root) }
+                        tree.skipped.append(rel)
+                    }
+                    closedir(dir)
+                    open.removeLast()
+                    continue
                 }
                 let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
                     String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
@@ -78,7 +91,7 @@ struct HostTree {
                         continue
                     }
                     tree.dirs.insert(path)
-                    try walk(child, path)
+                    try enter(child, path)
                     continue
                 }
                 let key = "\(st.st_size):\(nanos(st.st_mtimespec)):\(nanos(st.st_ctimespec)):\(st.st_ino)"
@@ -96,12 +109,19 @@ struct HostTree {
                 cache.files[path] = .init(key: key, hash: hash!)
             }
         }
-        try walk(try openDirectory(root: root, scope), scope)
 
         try FileManager.default.createDirectory(
             atPath: (cachePath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(cache).write(to: URL(fileURLWithPath: cachePath), options: .atomic)
         return tree
+    }
+
+    /// Each level keeps a file open.
+    static let maxDepth = 128
+
+    struct TooDeep: Error, CustomStringConvertible {
+        var path: String
+        var description: String { "the share has folders more than \(HostTree.maxDepth) levels deep (\(path.prefix(80))…); exclude them, or sync a folder further down. Nothing was synced" }
     }
 
     struct OutsideShare: Error, CustomStringConvertible {

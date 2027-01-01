@@ -347,7 +347,10 @@ actor VMRuntime {
                 throw RPCError(code: RPCError.failed, message: "VM \(name) still runs with settings that have changed since: \(error). Stop it (glov vm stop \(name)), then revert")
             }
         }, restoreEgress: { [home = host.home, name] saved in
+            // The disk loses what `glov vm harness add` did since; `glov <harness>` adds again what the list does not have.
+            let harnesses = VZSnapshots.savedHarnesses(config, snapshot)
             _ = try home.update(name) { config in
+                if let harnesses { config.harnesses = harnesses.isEmpty ? nil : harnesses }
                 config.egress = .restored(vm: name, saved: saved, current: config.egress, profiles: profiles, mcp: mcp)
             }
         }) {

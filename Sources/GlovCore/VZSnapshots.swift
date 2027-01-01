@@ -15,6 +15,8 @@ public enum VZSnapshots {
     static let machineFile = "machine.json"
     /// An isolated VM's egress policy when the snapshot was taken, which reverting restores.
     public static let egressFile = "egress.json"
+    /// The harnesses the VM had, whose setup in the guest the disk holds.
+    static let harnessesFile = "harnesses.json"
 
     public static func directory(_ config: VMConfig, _ name: String) -> String { config.snapshotsDirectory + "/" + name }
 
@@ -89,7 +91,7 @@ public enum VZSnapshots {
     /// A disk-only snapshot of a stopped VM.
     public static func createStopped(_ config: VMConfig, name: String) throws {
         let staging = try begin(config, name: name)
-        do { try commit(config, name: name, staging: staging, stateSize: 0, egress: config.egress) } catch {
+        do { try commit(config, name: name, staging: staging, stateSize: 0, egress: config.egress, harnesses: config.harnesses) } catch {
             discard(config, name: name)
             throw error
         }
@@ -99,7 +101,7 @@ public enum VZSnapshots {
     /// A live snapshot saves its machine state into `stagedStatePath` before `commit`.
     static func begin(_ config: VMConfig, name: String) throws -> String {
         try Snapshots.validate(name: name)
-        if try list(config).contains(where: { $0.name == name }) { throw SnapshotError.exists(name) }
+        try Snapshots.requireFree(name, known: try list(config))
         try requireAPFS(config.directory)
         if let storage = config.storage { try requireAPFS(storage) }
         discard(config, name: name)
@@ -113,15 +115,18 @@ public enum VZSnapshots {
     }
 
     /// Clones the disk and the variable store into `staging` and makes it the snapshot `name`. The guest must not run.
-    /// `egress` is apart from `config` because a running machine only knows the settings it started with.
-    static func commit(_ config: VMConfig, name: String, staging: String, stateSize: Int, egress: VMConfig.Egress?) throws {
+    /// `egress` and `harnesses` are apart from `config` because a running machine only knows the settings it started with.
+    static func commit(_ config: VMConfig, name: String, staging: String, stateSize: Int, egress: VMConfig.Egress?, harnesses: [String]? = nil) throws {
         guard let disk = config.disk else { throw SnapshotError.noDisk }
         try clone(disk, to: bulkDirectory(config, partial(name)) + "/" + diskFile, noFollow: config.storage != nil)
         try clone(config.firmwareVars, to: staging + "/" + varsFile)
         let info = SnapshotInfo(name: name, created: ISO8601DateFormatter().string(from: Date()), vmStateSize: stateSize, live: stateSize > 0)
         try JSONEncoder().encode(info).write(to: URL(fileURLWithPath: staging + "/" + infoFile))
         if info.live { try JSONEncoder().encode(VZSnapshotMachine(config)).write(to: URL(fileURLWithPath: staging + "/" + machineFile)) }
-        if let egress { try JSONEncoder().encode(egress).write(to: URL(fileURLWithPath: staging + "/" + egressFile)) }
+        if let egress {
+            try JSONEncoder().encode(egress).write(to: URL(fileURLWithPath: staging + "/" + egressFile))
+            try JSONEncoder().encode(harnesses ?? []).write(to: URL(fileURLWithPath: staging + "/" + harnessesFile))
+        }
         if config.storage != nil {
             try FileManager.default.moveItem(atPath: bulkDirectory(config, partial(name)), toPath: bulkDirectory(config, name))
         }
@@ -153,6 +158,11 @@ public enum VZSnapshots {
     /// The egress policy saved with snapshot `name`; nil for a VM that is not isolated or a snapshot older than the file.
     public static func savedEgress(_ config: VMConfig, _ name: String) -> VMConfig.Egress? {
         FileManager.default.contents(atPath: directory(config, name) + "/" + egressFile).flatMap { try? JSONDecoder().decode(VMConfig.Egress.self, from: $0) }
+    }
+
+    /// The harnesses saved with snapshot `name`; nil for a snapshot older than the file.
+    public static func savedHarnesses(_ config: VMConfig, _ name: String) -> [String]? {
+        FileManager.default.contents(atPath: directory(config, name) + "/" + harnessesFile).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
     }
 
     public static func delete(_ config: VMConfig, name: String) throws {
