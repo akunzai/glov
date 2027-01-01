@@ -29,7 +29,7 @@ func definedSecrets() async -> Set<String>? {
 /// Runs `body`, printing errors as one readable line instead of ArgumentParser's default.
 func report(_ body: () async throws -> Void) async throws {
     do { try await body() } catch let e as ExitCode { throw e } catch {
-        FileHandle.standardError.write(Data("\(cliName): \(error is CocoaError ? error.localizedDescription : "\(error)")\n".utf8))
+        FileHandle.standardError.write(Data("\(cliName): \(printableLines(error is CocoaError ? error.localizedDescription : "\(error)"))\n".utf8))
         throw ExitCode.failure
     }
 }
@@ -292,7 +292,7 @@ struct VMCommand: AsyncParsableCommand {
         func run() async throws {
             try await report {
                 let info = try await daemonClient().call(Method.vmReboot, Params.Reboot(vm: vm, timeout: timeout, force: force), as: Results.VMInfo.self)
-                print(describe(info) + (info.agent?.bootId.map { "\n  boot \($0)" } ?? ""))
+                print(describe(info) + (info.agent?.bootId.map { "\n  boot \(printableLines($0))" } ?? ""))
             }
         }
     }
@@ -396,6 +396,11 @@ struct VMCommand: AsyncParsableCommand {
                 }
             }
             if let sshPort, !(1...65535).contains(sshPort) { throw ValidationError("--ssh-port must be 1-65535") }
+            var ports: Set<Int> = sshPort.map { [$0] } ?? []
+            for spec in forward {
+                guard let port = try? VMConfig.PortForward(spec: spec).host else { continue }  // refused when it is made
+                if !ports.insert(port).inserted { throw ValidationError("host port \(port) is given twice (--ssh-port, --forward)") }
+            }
             do { _ = try shares() } catch { throw ValidationError("\(error)") }
         }
 
@@ -414,6 +419,9 @@ struct VMCommand: AsyncParsableCommand {
             }
             return probe.shares
         }
+
+        /// glovd, which opens the files, has another working directory.
+        private static func absolute(_ path: String) -> String { URL(fileURLWithPath: path).path }
 
         private func printStorage(_ config: VMConfig) {
             guard let storage = config.storage else { return }
@@ -506,7 +514,11 @@ struct VMCommand: AsyncParsableCommand {
                 return true
             }
             let forwards = try forward.map { try VMConfig.PortForward(spec: $0) }
-            let drives = try drive.map { try VMConfig.Drive(spec: $0) }
+            let drives = try drive.map { spec in
+                var d = try VMConfig.Drive(spec: spec)
+                d.path = Self.absolute(d.path)
+                return d
+            }
             let dnsServers = try dns.isEmpty ? [] : VMConfig.parseDNS(dns, allowAuto: false)
             if installsWindows {
                 try await Blocking.run { [self] in try createWindows(in: home, forwards: forwards, drives: drives, dnsServers: dnsServers) }
@@ -514,8 +526,8 @@ struct VMCommand: AsyncParsableCommand {
                 return true
             }
             let config = VMConfig(
-                name: name, directory: home.directory(of: name), cpus: cpus ?? 2, memory: memory ?? "4G", disk: disk,
-                firmwareCode: firmwareCode ?? "", firmwareVars: firmwareVars, tpm: !noTpm, sshPort: sshPort,
+                name: name, directory: home.directory(of: name), cpus: cpus ?? 2, memory: memory ?? "4G", disk: disk.map(Self.absolute),
+                firmwareCode: firmwareCode.map(Self.absolute) ?? "", firmwareVars: firmwareVars.map(Self.absolute), tpm: !noTpm, sshPort: sshPort,
                 portForwards: forwards, extraDrives: drives, macAddress: VMConfig.randomMACAddress(),
                 uuid: UUID().uuidString.lowercased(), diskSerial: VMConfig.randomDiskSerial(),
                 dns: dnsServers.isEmpty ? nil : dnsServers)
@@ -526,7 +538,7 @@ struct VMCommand: AsyncParsableCommand {
         }
 
         private func createWindows(in home: GlovHome, forwards: [VMConfig.PortForward], drives: [VMConfig.Drive], dnsServers: [String]) throws {
-            let firmware = try WindowsProvisioner.checkHostTools(firmwareCode: firmwareCode)
+            let firmware = try WindowsProvisioner.checkHostTools(firmwareCode: firmwareCode.map(Self.absolute))
             let guestService = try agent ?? GuestServiceDistribution.target(os: "windows").path
             try WindowsProvisioner.checkGuestServiceBinary(guestService)
             let language = WindowsAssets.languageTag(language ?? WindowsProvisioner.defaultLanguage)
@@ -680,7 +692,17 @@ func duration(_ seconds: Int) -> String {
     seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m" + (seconds % 60 == 0 ? "" : String(format: " %02ds", seconds % 60))
 }
 
+/// `text` without control and invisible characters but line ends and tabs: it can quote the guest, which must not drive
+/// the terminal.
+func printableLines(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0) }))
+}
+
 func describe(_ vm: Results.VMInfo) -> String {
+    printableLines(describeRaw(vm))
+}
+
+private func describeRaw(_ vm: Results.VMInfo) -> String {
     vm.name + ": " + vm.state + (vm.engine.map { " [\($0)]" } ?? "") + (vm.pid.map { " (pid \($0))" } ?? "") + (vm.agent.map { ", Guest Service " + $0.state + ($0.problem.map { " (" + $0 + ")" } ?? "") } ?? "")
         + (vm.installFailure.map { "\n  install failed: " + $0 } ?? "")
         + (vm.agent?.update.map { "\n  " + $0.description } ?? "")

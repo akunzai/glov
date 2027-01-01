@@ -381,6 +381,18 @@
     {
       "forge": "github",
       "host": "api.github.com",
+      "path": "/repos/o/r/commits/abc/pulls",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
+      "path": "/repos/o/r/commits/a%2Fb/pulls.json",
+      "target": "unknown"
+    },
+    {
+      "forge": "github",
+      "host": "api.github.com",
       "path": "/repos/o/r/%69ssues/1/sub_issues",
       "target": "unknown"
     },
@@ -479,6 +491,12 @@
       "host": "gitlab.com",
       "path": "/api/v4/projects/g%2Fp/templates/issues",
       "target": "repo:g/p"
+    },
+    {
+      "forge": "gitlab",
+      "host": "gitlab.com",
+      "path": "/api/v4/projects/g%2Fp/ci/lint",
+      "target": "unknown"
     },
     {
       "forge": "gitlab",
@@ -872,6 +890,16 @@
         "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on SubIssueAddedEvent { subIssue { title body } } } } } } }",
         "variables": {},
         "refusal": "GraphQL field subIssue leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { ref(qualifiedName: \"b\") { associatedPullRequests(first: 1) { nodes { body } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field associatedPullRequests leads outside the allowed repository"
+      },
+      {
+        "query": "{ repository(owner: \"owner\", name: \"app\") { object(oid: \"a\") { ... on Commit { checkSuites(first: 1) { nodes { matchingPullRequests(first: 1) { nodes { body } } } } } } } }",
+        "variables": {},
+        "refusal": "GraphQL field matchingPullRequests leads outside the allowed repository"
       },
       {
         "query": "{ repository(owner: \"owner\", name: \"app\") { issue(number: 1) { timelineItems(first: 9) { nodes { ... on BlockedByAddedEvent { blockingIssue { body } } } } } } }",

@@ -316,3 +316,11 @@ func TestMCPInput(t *testing.T) {
 		t.Errorf("key without a key = %q", out)
 	}
 }
+
+func TestACharacterCutInTwoIsHeldBack(t *testing.T) {
+	for text, want := range map[string]int{"": 0, "a": 0, "字": 0, "a字"[:2]: 1, "a字"[:3]: 2, "😀"[:3]: 3, "\x80\x80\x80\x80": 0, "a\xff": 0} {
+		if got := cutRune([]byte(text)); got != want {
+			t.Errorf("cutRune(%q) = %d, want %d", text, got, want)
+		}
+	}
+}

@@ -722,7 +722,8 @@ public actor VMGuestService {
         let end = min(job.total, from + limit)
         let slice = job.ring[(from - job.ringStart)..<(end - job.ringStart)]
         // A UTF-8 sequence cut by maxBytes is left for the next read, unless nothing more will come.
-        let keep = end == job.total && job.finished ? slice.count : Job.completeLength(slice)
+        var keep = end == job.total && job.finished ? slice.count : Job.completeLength(slice)
+        if keep == 0, slice.count == limit { keep = limit }  // maxBytes holds no whole character: else it would wait forever
         return .init(
             data: Job.text(slice.prefix(keep)), cursor: from + keep, exited: job.code != nil, code: job.code, lost: job.lost,
             dropped: wanted < job.ringStart, logPath: job.logPath)

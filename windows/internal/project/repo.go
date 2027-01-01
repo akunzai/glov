@@ -82,9 +82,17 @@ func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], plain(msg))
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", command(args), plain(msg))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// command is the git command that args run, after options of git's own.
+func command(args []string) string {
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return args[0]
 }
 
 // fetchGuest fetches from the guest, whose branches land only under
@@ -92,7 +100,7 @@ func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
 // submodule fetches.
 func (r *Repo) fetchGuest() error {
 	fetch := func() error {
-		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
+		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", "--no-prune", Remote(r.VM))
 		return err
 	}
 	started := time.Now()
@@ -158,8 +166,11 @@ func (r *Repo) moveReplaced() (moved bool) {
 
 // pushGuest pushes branch ref to the guest, without this PC's pre-push
 // hooks: they are for its forges (git-lfs's would try to upload to the guest).
+// Nor its submodules, whatever the owner's git config says: they have no such
+// remote.
 func (r *Repo) pushGuest(ref string, options ...string) error {
-	args := append([]string{"push", "-q", "--no-verify"}, options...)
+	// Nor signed or with push options: the guest's git takes neither.
+	args := append([]string{"-c", "push.pushOption=", "push", "-q", "--no-verify", "--no-signed", "--no-recurse-submodules"}, options...)
 	_, err := r.git(append(args, Remote(r.VM), ref+":"+ref)...)
 	return err
 }
@@ -179,7 +190,9 @@ func (r *Repo) RemoteURLs() []string {
 
 // Branch is the checked-out branch, "" for a detached HEAD.
 func (r *Repo) Branch() string {
-	branch, _ := r.git("symbolic-ref", "--short", "-q", "HEAD")
+	// Whole: git writes the short one longer when a tag has it too.
+	ref, _ := r.git("symbolic-ref", "-q", "HEAD")
+	branch, _ := strings.CutPrefix(ref, "refs/heads/")
 	return branch
 }
 
@@ -192,14 +205,16 @@ func (r *Repo) ConfigTrue(key string) bool {
 // guestRepoScript makes $1 the guest's repository of the project as the
 // guest user: a new repository takes pushes to its checked-out branch
 // ($2) into the working tree. It commits as the owner ($3, $4), unsigned:
-// the owner's key stays on Windows. $5 is the host's origin, if any.
+// the owner's key stays on Windows. $5 is the host's origin, if any, $6 its
+// object format, if not git's default. The host may be a shallow clone.
 const guestRepoScript = `set -e
 cd "$1"
 if [ ! -e .git ]; then
-	git init -q
+	git init -q ${6:+"--object-format=$6"}
 	git config receive.denyCurrentBranch updateInstead
 	git symbolic-ref HEAD "refs/heads/$2"
 fi
+git config receive.shallowUpdate true
 git config user.name "$3"
 git config user.email "$4"
 git config commit.gpgsign false
@@ -224,7 +239,11 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 	// placeholder through glov secret instead.
 	origin, _ := r.git("config", "--get", "remote.origin.url")
 	origin = WithoutCredentials(origin)
-	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin}); err != nil {
+	format, _ := r.git("rev-parse", "--show-object-format")
+	if format == "sha1" {
+		format = ""
+	}
+	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin, format}); err != nil {
 		return err
 	} else if code != 0 {
 		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, plain(strings.TrimSpace(out)))
@@ -242,7 +261,12 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 		}
 	}
 	// The guest's tags stay out of the project's own.
-	_, err := r.git("config", "remote."+remote+".tagOpt", "--no-tags")
+	if _, err := r.git("config", "remote."+remote+".tagOpt", "--no-tags"); err != nil {
+		return err
+	}
+	// A branch the guest deleted may be the only copy of its commits here,
+	// whatever the owner's fetch.prune says.
+	_, err := r.git("config", "remote."+remote+".prune", "false")
 	return err
 }
 
@@ -318,7 +342,7 @@ func (r *Repo) Fetch(branch string) bool {
 	if branch == "" {
 		return true
 	}
-	if n, err := r.git("rev-list", "--count", branch+".."+remote+"/"+branch); err == nil && n != "0" {
+	if n, err := r.git("rev-list", "--count", "refs/heads/"+branch+"..refs/remotes/"+remote+"/"+branch); err == nil && n != "0" {
 		commits := "commits"
 		if n == "1" {
 			commits = "commit"
@@ -341,10 +365,12 @@ func (r *Repo) landBase(branch string) string {
 // landedRef is the guest's commit last landed whose push back the guest
 // refused, having committed since: the next land takes only what follows
 // it, since a commit whose conflict the owner resolved differs from the
-// guest's.
+// guest's. landedTip is the local branch then: one that lost it since, as
+// after a git reset, may lack what was landed.
 func (r *Repo) landedRef(branch string) string {
 	return "refs/glov-land/" + r.VM + "/" + branch + ".landed"
 }
+func (r *Repo) landedTip(branch string) string { return r.landedRef(branch) + ".tip" }
 
 // Land is glov vm land: the guest's new commits on branch (the current
 // one by default) made again on the local branch, after the owner reviewed
@@ -366,7 +392,8 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return fmt.Errorf("a cherry-pick is under way in %s: resolve it and git cherry-pick --continue (or --abort), then glov vm land %s again", r.Dir, vm)
 	}
 	remote := Remote(r.VM)
-	theirs, pending := "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
+	// Whole, as git takes a tag of the same name first.
+	ours, theirs, pending := "refs/heads/"+branch, "refs/remotes/"+remote+"/"+branch, r.landRef(branch)
 
 	// A land that stopped at a conflict, now finished: only the push back
 	// is left. The guest loses a commit that was not landed only if the
@@ -403,20 +430,32 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if err != nil {
 		return fmt.Errorf("the guest has no branch %s", branch)
 	}
+	if heads, err := r.gitWithin(r.fetchLimit(), "ls-remote", remote, ours); err == nil && heads == "" {
+		return fmt.Errorf("the guest no longer has a branch %s; what was last fetched of it is %s/%s", branch, remote, branch)
+	}
 	limit := r.landLimit(branch, sha)
-	exclude := "^" + branch
+	exclude := "^" + ours
 	if limit != "" {
 		exclude = "^" + limit
 	}
-	if merges, _ := r.git("rev-list", "--merges", sha, "^"+branch, exclude); merges != "" {
+	if merges, _ := r.git("rev-list", "--merges", sha, "^"+ours, exclude); merges != "" {
 		return fmt.Errorf("%s/%s has merge commits that %s lacks: land them by hand (git log %s..%s)", remote, branch, branch, branch, theirs)
 	}
-	picks, err := r.unlanded(branch, sha, limit)
+	picks, err := r.unlanded(ours, sha, limit)
 	if err != nil {
 		return err
 	}
+	if len(picks) > 0 {
+		// All from the first on: a later one whose content is there already may
+		// make again what one before it reverts.
+		all, err := r.git("rev-list", "--reverse", "--topo-order", picks[0]+".."+sha, "^"+ours)
+		if err != nil {
+			return err
+		}
+		picks = append(picks[:1], strings.Fields(all)...)
+	}
 	if len(picks) == 0 {
-		if _, err := r.git("merge-base", "--is-ancestor", sha, branch); err == nil {
+		if _, err := r.git("merge-base", "--is-ancestor", sha, ours); err == nil {
 			r.say("%s/%s has nothing %s lacks", remote, branch, branch)
 			return nil
 		}
@@ -427,8 +466,15 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
 	}
 	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, r.describe(picks))
+	files := r.lfsFiles(ours, sha)
+	if len(files) > 0 {
+		r.say("with %s (%s), copied from the guest before the commits are made", count(len(files), "LFS file"), mib(lfsSize(files)))
+	}
 	r.say("review them first: git log -p %s..%s", branch, sha)
 	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch), sha); err != nil {
+		return err
+	}
+	if err := r.copyLFS(files); err != nil {
 		return err
 	}
 	tip, err := r.git("rev-parse", "HEAD")
@@ -442,11 +488,15 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return err
 	}
 	// cherry-pick keeps each author, makes the owner the committer and
-	// signs as commit.gpgsign says; one already applied is dropped.
-	if _, err := r.git(append([]string{"cherry-pick", "--empty=drop"}, picks...)...); err != nil {
-		if r.pickInProgress() {
+	// signs as commit.gpgsign says; one already applied is dropped, one that
+	// was empty from the start is not.
+	if _, err := r.git(append([]string{"cherry-pick", "--allow-empty", "--empty=drop"}, picks...)...); err != nil {
+		if r.pickStopped() {
 			return fmt.Errorf("%v\nthe cherry-pick stopped: fix that in %s and git cherry-pick --continue (or --abort), then glov vm land %s again to give the guest the branch", err, r.Dir, vm)
 		}
+		// It could not start a commit, over an untracked file, say: git would
+		// refuse the next one.
+		r.git("cherry-pick", "--quit")
 		r.git("update-ref", "-d", pending)
 		r.git("update-ref", "-d", r.landBase(branch))
 		return err
@@ -473,11 +523,7 @@ func Reviewed(reviewed, commit string) error {
 // first, after limit if set: a commit landed before under another hash is
 // not one of them.
 func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
-	args := []string{"cherry", branch, theirs}
-	if limit != "" {
-		args = append(args, limit)
-	}
-	out, err := r.git(args...)
+	out, err := r.cherry(branch, theirs, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -490,6 +536,33 @@ func (r *Repo) unlanded(branch, theirs, limit string) ([]string, error) {
 	return picks, nil
 }
 
+// cherry is git cherry, which marks a commit of theirs "-" when branch has one
+// with its content. One of branch's stands for one of theirs only: with more
+// of theirs than that, as when a commit was reverted and made again and only
+// the first was landed, none is taken to be there.
+func (r *Repo) cherry(branch, theirs, limit string) (string, error) {
+	args := []string{"cherry", branch, theirs}
+	if limit != "" {
+		args = append(args, limit)
+	}
+	out, err := r.git(args...)
+	if err != nil {
+		return "", err
+	}
+	var same [2]int
+	for i, side := range []string{"--left-only", "--right-only"} {
+		marked, err := r.git("rev-list", "--no-merges", "--cherry-mark", side, branch+"..."+theirs)
+		if err != nil {
+			return "", err
+		}
+		same[i] = strings.Count(marked, "=")
+	}
+	if same[1] > same[0] {
+		out = strings.ReplaceAll(out, "- ", "+ ")
+	}
+	return out, nil
+}
+
 // landLimit is the commit of the guest's branch at sha up to which it was
 // landed before (landedRef), or "".
 func (r *Repo) landLimit(branch, sha string) string {
@@ -499,6 +572,9 @@ func (r *Repo) landLimit(branch, sha string) string {
 	}
 	if _, err := r.git("merge-base", "--is-ancestor", limit, sha); err != nil {
 		return "" // the guest's branch went another way since
+	}
+	if _, err := r.git("merge-base", "--is-ancestor", r.landedTip(branch), "refs/heads/"+branch); err != nil {
+		return "" // the local one did
 	}
 	return limit
 }
@@ -532,11 +608,7 @@ func (r *Repo) landed(base, sha, limit string) (some bool, missing []string, err
 		}
 		return i >= 0
 	}
-	args := []string{"cherry", "HEAD", sha}
-	if limit != "" {
-		args = append(args, limit)
-	}
-	if out, err = r.git(args...); err != nil {
+	if out, err = r.cherry("HEAD", sha, limit); err != nil {
 		return false, nil, err
 	}
 	type commit struct {
@@ -578,8 +650,18 @@ func (r *Repo) describe(commits []string) string {
 	return indent(strings.ReplaceAll(log, "\n\n", "\n"))
 }
 
-// pickInProgress reports a cherry-pick stopped at a conflict.
+// pickInProgress reports a cherry-pick that stopped at a conflict, or whose
+// conflict was committed with commits still to pick.
 func (r *Repo) pickInProgress() bool {
+	todo, err := r.git("rev-parse", "--path-format=absolute", "--git-path", "sequencer/todo")
+	if err == nil {
+		_, err = os.Stat(todo)
+	}
+	return err == nil || r.pickStopped()
+}
+
+// pickStopped reports a cherry-pick stopped at a conflict.
+func (r *Repo) pickStopped() bool {
 	_, err := r.git("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD")
 	return err == nil
 }
@@ -593,9 +675,11 @@ func (r *Repo) pushBack(branch, sha string) error {
 	r.git("update-ref", "-d", r.landBase(branch))
 	if err != nil {
 		r.git("update-ref", r.landedRef(branch), sha)
+		r.git("update-ref", r.landedTip(branch), ref)
 		return fmt.Errorf("%s is landed here, but the guest did not take it back (it committed since, or has changes not committed): glov vm land %s again lands what it added\n%v", branch, r.VM, err)
 	}
 	r.git("update-ref", "-d", r.landedRef(branch))
+	r.git("update-ref", "-d", r.landedTip(branch))
 	r.Fetch("")
 	r.say("%s is yours now, here and in %s: the agent may push it and open the pull request (new commits there need another glov vm land)", branch, r.VM)
 	return nil
@@ -606,20 +690,23 @@ func (r *Repo) pushBack(branch, sha string) error {
 // lacks, or that cannot be compared.
 func (r *Repo) Unlanded() ([]string, error) {
 	remote := Remote(r.VM)
-	refs, err := r.git("for-each-ref", "--format=%(refname:short)", "refs/remotes/"+remote+"/")
+	// Whole names: git writes the short one longer when a local branch has it too.
+	prefix := "refs/remotes/" + remote + "/"
+	refs, err := r.git("for-each-ref", "--format=%(refname)", prefix)
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
-	for _, ref := range strings.Fields(refs) {
-		base, ok := strings.CutPrefix(ref, remote+"/")
+	for _, full := range strings.Fields(refs) {
+		base, ok := strings.CutPrefix(full, prefix)
 		if !ok || base == "HEAD" {
 			continue // the remote's HEAD names one of its branches
 		}
-		if _, err := r.git("rev-parse", "--verify", "-q", "refs/heads/"+base); err != nil {
-			base = "HEAD"
+		ref, local := remote+"/"+base, "refs/heads/"+base
+		if _, err := r.git("rev-parse", "--verify", "-q", local); err != nil {
+			base, local = "HEAD", "HEAD"
 		}
-		if picks, err := r.unlanded(base, ref, ""); err != nil {
+		if picks, err := r.unlanded(local, full, ""); err != nil {
 			lines = append(lines, fmt.Sprintf("%s: could not be compared with %s", ref, base)) // HEAD has no commit yet, say
 		} else if len(picks) > 0 {
 			lines = append(lines, fmt.Sprintf("%s: %s %s lacks", ref, count(len(picks), "commit"), base))

@@ -315,6 +315,63 @@ import Testing
         #expect(!lines.withLock { $0 }.joined().contains("REAL"))
     }
 
+    /// A guest that streams on while its request waits for a secret would fill glovd's memory; all of it still arrives.
+    @Test(.timeLimit(.minutes(1)))
+    func anUploadIsHeldBackWhileItsSecretIsRead() async throws {
+        let home = GlovHome(path: try shortTempDir()), upstreamHome = GlovHome(path: try shortTempDir())
+        defer { for h in [home, upstreamHome] { try? FileManager.default.removeItem(atPath: h.path) } }
+        let upstream = try Upstream(home: upstreamHome)
+        defer { upstream.channel.close(promise: nil) }
+        let ca = try EgressCA.loadOrCreate(home: home)
+        let tls = try EgressTLS(ca: ca, upstreamTrust: .certificates([try NIOSSLCertificate(bytes: Array(upstream.ca.certificatePEM.utf8), format: .pem)]))
+        let port = upstream.port
+        let (asked, ask) = AsyncStream<Void>.makeStream(), (allowed, allow) = AsyncStream<Void>.makeStream()
+        let proxy = EgressProxy(
+            vm: "box", egress: { .init(allow: ["api.example.com"], secrets: ["gh"]) }, resolve: { _, _ in ["93.184.215.14"] }, localAddresses: { [] },
+            connect: { _, _ in EgressNet.connect("127.0.0.1", port) }, log: { _ in }, tls: tls, secretDefinitions: { Self.definitions },
+            secretValue: { _ in
+                ask.yield()
+                for await _ in allowed { break }
+                return "tok-REAL"
+            })
+        var pair: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        let (guest, served) = (pair[0], pair[1])
+        Thread.detachNewThread { proxy.serve(served) }
+        _ = await Blocking.run {
+            EgressProxyTests.send(guest, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+            return EgressProxyTests.receive(guest, atLeast: 39)
+        }
+        var config = TLSConfiguration.makeClientConfiguration()
+        config.trustRoots = .certificates([try NIOSSLCertificate(bytes: Array(ca.certificatePEM.utf8), format: .pem)])
+        let context = try NIOSSLContext(configuration: config)
+        let loop = MultiThreadedEventLoopGroup.singleton.next()
+        let done = loop.makePromise(of: String.self)
+        let channel = try await ClientBootstrap(group: loop).channelInitializer { channel in
+            channel.eventLoop.makeCompletedFuture {
+                try channel.pipeline.syncOperations.addHandler(NIOSSLClientHandler(context: context, serverHostname: "api.example.com"))
+                try channel.pipeline.syncOperations.addHandler(Collect(done))
+            }
+        }.withConnectedSocket(guest).get()
+        let size = 16 << 20, chunk = 64 << 10
+        try await channel.writeAndFlush(ByteBuffer(
+            string: "POST / HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer glov-secret:gh\r\nContent-Length: \(size)\r\n\r\n"))
+        for await _ in asked { break }
+        let taken = Mutex(0)
+        let writer = Task {
+            for _ in 0..<(size / chunk) {
+                try await channel.writeAndFlush(ByteBuffer(repeating: 65, count: chunk))
+                taken.withLock { $0 += chunk }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(taken.withLock { $0 } < 4 << 20, "glovd took \(taken.withLock { $0 }) bytes of a request that waits")
+        allow.yield()
+        try await writer.value
+        #expect(try await done.futureResult.get().hasPrefix("HTTP/1.1 200 OK"))
+        #expect(upstream.heads.list.withLock { $0.first?.utf8.count ?? 0 } > size)
+    }
+
     @Test func aCloseWithoutCloseNotifyAfterTheResponseIsNoFailure() {
         let answered = InterceptState()
         answered.record.withLock { $0.status = 200 }

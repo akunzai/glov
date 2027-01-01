@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 
 public struct PixelSize: Sendable, Equatable {
@@ -135,14 +136,18 @@ extension ScreenDevice {
 struct QMPScreen: ScreenDevice {
     let qmp: QMPClient
     let scratchPath: String
+    private static let captures = Mutex(0)
     var guestPointer: @Sendable () async -> GuestPointer? = { nil }
 
     func pointer() async -> GuestPointer? { await guestPointer() }
 
     func capture() async throws -> CGImage {
-        _ = try await qmp.execute("screendump", ["filename": .string(scratchPath), "format": "ppm"])
-        defer { try? FileManager.default.removeItem(atPath: scratchPath) }
-        return try ImageProcessing.decode(try Data(contentsOf: URL(fileURLWithPath: scratchPath)))
+        // A file of its own: a viewer and an agent may capture at once. Numbered, so that later ones replace what a
+        // glovd that died left.
+        let path = scratchPath + "." + String(Self.captures.withLock { $0 += 1; return $0 })
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        _ = try await qmp.execute("screendump", ["filename": .string(path), "format": "ppm"])
+        return try ImageProcessing.decode(try Data(contentsOf: URL(fileURLWithPath: path)))
     }
 
     func move(x: Int, y: Int, frame: PixelSize) async throws {
@@ -165,7 +170,7 @@ public actor Console {
     private let maxWidth: Int
     private var frame: PixelSize?
 
-    /// `scratchPath` is a file QEMU may write, ideally inside the VM directory. `pointer` tells the guest's pointer
+    /// `scratchPath` begins the names of files QEMU may write, ideally inside the VM directory. `pointer` tells the guest's pointer
     /// when QEMU's frames lack it.
     public init(qmp: QMPClient, scratchPath: String, maxWidth: Int = 1280, pointer: @escaping @Sendable () async -> GuestPointer? = { nil }) {
         self.init(device: QMPScreen(qmp: qmp, scratchPath: scratchPath, guestPointer: pointer), maxWidth: maxWidth)

@@ -114,7 +114,7 @@ func runAgent(ctx context.Context, c *rpc.Client, cmd command) error {
 		if err := setup.add(ctx, prof.Name, func() error { return runHarnessAdd(ctx, c, vm, prof.Name, false) }); err != nil {
 			return err
 		}
-	} else if code, _, err := guestRun(ctx, c, vm, []string{"test", "-x", "/usr/local/bin/" + prof.Command}); err != nil {
+	} else if code, _, err := guestRun(ctx, c, vm, harness.CheckInstalled(prof)); err != nil {
 		return err
 	} else if code != 0 {
 		if err := runHarnessInstall(ctx, c, vm, nil, nil, false); err != nil {
@@ -511,7 +511,12 @@ func includeSSHConfig(path string) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "git fetch %s works by hand once %s has the line\n  %s\n", project.Remote("<vm>"), u.file, u.line())
-	if a := strings.ToLower(strings.TrimSpace(ask("add it at the top? [Y/n] "))); a != "" && a != "y" && a != "yes" {
+	answer, ok := askLine("add it at the top? [Y/n] ")
+	if !ok {
+		fmt.Fprintln(os.Stderr, "\nnot added; glov still pushes and fetches itself")
+		return
+	}
+	if a := strings.ToLower(strings.TrimSpace(answer)); a != "" && a != "y" && a != "yes" {
 		os.WriteFile(declined, nil, 0o600)
 		fmt.Fprintln(os.Stderr, "not added; glov still pushes and fetches itself")
 		return

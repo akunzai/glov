@@ -95,7 +95,8 @@ public struct EgressRecord: Codable, Sendable, Equatable {
         if let status { text += " \(status)" }
         text += " in=\(bytesIn) out=\(bytesOut)"
         if let secrets, !secrets.isEmpty { text += " secrets=\(secrets.joined(separator: ","))" }
-        return text + (reason.map { " (\($0))" } ?? "")
+        // The guest chose the path, and names in the reason.
+        return PeerRecord.printable(text + (reason.map { " (\($0))" } ?? ""))
     }
 
     /// The daemon-log form: `egress <summary>`.

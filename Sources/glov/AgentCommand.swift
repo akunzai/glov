@@ -144,7 +144,7 @@ struct AgentCommand: AsyncParsableCommand {
         if try home.loadConfig(name).harnesses?.contains(profile.name) != true {
             // A project's VM takes each harness the first time it is asked for.
             try await setup.add(profile.name) { try await HarnessCommand.Add.parse([name, profile.name]).run() }
-        } else if try await run(client, name, ["test", "-x", "/usr/local/bin/" + profile.command], as: "system").code != 0 {
+        } else if try await run(client, name, InstallMark.check(profile.name, command: profile.command), as: "system").code != 0 {
             try await HarnessCommand.Install.parse([name]).run()
         }
         say(mode == .live ? "waiting for the console sign-in and the project share" : "waiting for the console sign-in")

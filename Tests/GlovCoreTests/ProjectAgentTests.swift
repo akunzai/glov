@@ -94,6 +94,9 @@ import Testing
     @Test func theTmuxCommandQuotesEveryWordForTheRemoteShell() {
         #expect(ProjectAgent.tmuxCommand(server: "claude", session: "claude", directory: "/Users/me/My App", argv: ["claude", "--model", "it's; rm -rf ~"])
             == "exec tmux -L claude new-session -A -s claude -c '/Users/me/My App' -- claude --model 'it'\\''s; rm -rf ~'")
+        // tmux expands #P in the folder, and ends its command at a last ;.
+        #expect(ProjectAgent.tmuxCommand(server: "claude", session: "claude", directory: "/src/C#Projects/##x/#[y", argv: ["claude", "a;", "b;c"])
+            == #"exec tmux -L claude new-session -A -s claude -c '/src/C##Projects/####x/#[y' -- claude 'a\;' 'b;c'"#)
         #expect(ProjectAgent.shellQuote("") == "''")
         #expect(ProjectAgent.shellQuote("$HOME") == "'$HOME'")
     }

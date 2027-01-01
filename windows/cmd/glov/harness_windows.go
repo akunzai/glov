@@ -169,6 +169,17 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 	if err := waitForUser(ctx, c, name); err != nil {
 		return err
 	}
+	mark := func(argv []string) error {
+		if code, err := runAsUser(ctx, c, name, argv, nil); err != nil {
+			return err
+		} else if code != 0 {
+			return fmt.Errorf("could not write to the guest user's home in %s", name)
+		}
+		return nil
+	}
+	if err := mark(harness.BeginInstall(profiles)); err != nil {
+		return err
+	}
 	var before api.Egress
 	if err := call(ctx, c, api.MethodEgressList, api.EgressParams{VM: name}, &before); err != nil {
 		return err
@@ -198,7 +209,10 @@ func installCore(ctx context.Context, c caller, name string, profiles []harness.
 	} else if err := copyHostConfig(ctx, c, name, profiles); err != nil {
 		return err
 	}
-	return linkSessions(ctx, c, name, profiles, shares)
+	if err := linkSessions(ctx, c, name, profiles, shares); err != nil {
+		return err
+	}
+	return mark(harness.EndInstall(profiles))
 }
 
 // withInstallHosts runs install while the VM may also reach added, and takes

@@ -397,6 +397,12 @@ naming the repository and the command that allows it, and an egress.log `deny` l
 that uses no secret is not checked: a public clone or package fetch reaches what anyone on the internet can, and a
 private repository answers it `401`, after which git asks its credential helper and the signed-in retry is checked.
 
+**A fork opens its whole network.** GitHub serves the commits and files of a repository's forks and upstream through
+each of them, to whoever has the commit's ID or its first digits
+([GitHub docs](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/about-permissions-and-visibility-of-forks)).
+The proxy sees only the allowed name, so to allow a fork of a private repository is to let the VM read that repository
+too, if the secret's token can.
+
 - git smart HTTP and web paths name `owner/repo` on GitHub; on GitLab the path up to `/-/`, `.git`, `info/refs`,
   `git-upload-pack`, `git-receive-pack` or `info/lfs`. GitHub's REST API (`api.github.com`, `uploads.github.com`,
   `/api/v3` on GitHub Enterprise) names it in `/repos/<owner>/<repo>`; GitLab's in `/api/v4/projects/<url-encoded path>`.
@@ -410,9 +416,11 @@ private repository answers it `401`, after which git asks its credential helper 
 - An issue's or merge request's paths that lead to other repositories are refused: GitHub's `timeline`, `sub_issues`,
   `sub_issue`, `parent` and `dependencies`; GitLab's `links`, `related_merge_requests`, `closed_by`, `move`, `clone`,
   `closes_issues`, `related_issues`, `blocks` and `blockees`. So is GitHub's `compare` with `owner:branch`, a fork's
-  branch, and GitLab's `repository/compare` and single templates, whose `from_project_id` and
+  branch, a commit's `pulls`, which for a fork's commit are its upstream's, GitLab's `ci/lint`, and its `repository/compare` and single templates, whose `from_project_id` and
   `source_template_project_id` name another project. A request target may hold only visible ASCII without `#`. The
-  body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names, and
+  body of a REST request is not read, and a token that may write to an allowed repository can bring in there what it
+  can read elsewhere: GitHub merges a fork's upstream (`merge-upstream`) and opens a pull request from
+  `<owner>:<branch>` of the same fork network (also GraphQL's `headRefName`), GitLab opens a merge request in the project its `target_project_id` names, and
   starts a commit from the project its `start_project` names.
 - GitHub GraphQL (`/graphql`, `/api/graphql`) is read whole (at most 256 KiB, with a `Content-Length`), parsed, and
   sent on only when every part passes; a query the proxy cannot parse is refused, as are a query string, a

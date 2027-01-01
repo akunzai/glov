@@ -25,16 +25,18 @@ public enum ProjectGit {
 
     /// Makes `$1` the guest's repository of the project, as the guest user: a new repository takes pushes to its
     /// checked-out branch (`$2`) into the working tree. It commits as the owner (`$3`, `$4`), unsigned: the owner's key
-    /// stays on the Mac, and `glov vm land` signs. `$5` is the Mac's origin, if any. No hooks are installed.
+    /// stays on the Mac, and `glov vm land` signs. `$5` is the Mac's origin, if any, `$6` its
+    /// object format, if not git's default. The Mac's may be a shallow clone. No hooks are installed.
     public static let guestRepoScript = """
         set -e
         command -v git >/dev/null || { echo "git is not installed in the guest" >&2; exit 3; }
         cd "$1"
         if [ ! -e .git ]; then
-        \tgit init -q
+        \tgit init -q ${6:+"--object-format=$6"}
         \tgit config receive.denyCurrentBranch updateInstead
         \tgit symbolic-ref HEAD "refs/heads/$2"
         fi
+        git config receive.shallowUpdate true
         git config user.name "$3"
         git config user.email "$4"
         git config commit.gpgsign false

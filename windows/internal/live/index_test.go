@@ -121,8 +121,7 @@ func TestARefreshedIndexIsNoChange(t *testing.T) {
 	for _, full := range []bool{true, false} {
 		for _, hostWrote := range []bool{true, false} {
 			p := newPair(t)
-			p.e.GitDirs = []string{".git"}
-			const index = ".git/index"
+			const index = "sub/.git/index"   // as in a plain live share, whose GitDirs is empty
 			worker, other := p.guest, p.host // git add, and git status
 			if !hostWrote {
 				worker, other = p.host, p.guest

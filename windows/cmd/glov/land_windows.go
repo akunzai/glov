@@ -82,7 +82,11 @@ func fetchStopped(ctx context.Context, c caller, info api.VMInfo, yes bool) erro
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "%s is stopped, so %s\n", info.Name, unknown)
-	if a := strings.ToLower(strings.TrimSpace(ask("start it to fetch them first? [Y/n] "))); a != "" && a != "y" && a != "yes" {
+	answer, ok := askLine("start it to fetch them first? [Y/n] ")
+	if !ok {
+		return errors.New("not deleted: no answer")
+	}
+	if a := strings.ToLower(strings.TrimSpace(answer)); a != "" && a != "y" && a != "yes" {
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "starting %s\n", info.Name)

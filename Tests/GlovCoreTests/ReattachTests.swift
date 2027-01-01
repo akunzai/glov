@@ -11,6 +11,9 @@ import Testing
         try "\(getpid())\n".write(toFile: config.pidFilePath, atomically: true, encoding: .utf8)
         let vm = VirtualMachine(config: config)
         #expect(await vm.liveQEMUPid() == nil)
+        // Nor is another program that got the pid of a QEMU that ended.
+        let own = RunningProcess(pid: getpid())
+        #expect(own.isRunning && own.started != nil && !RunningProcess(pid: getpid(), started: [1, 0]).isRunning)
         #expect(try await vm.attach() == false)
         #expect(await vm.isRunning == false)
     }

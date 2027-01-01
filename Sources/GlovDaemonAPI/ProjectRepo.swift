@@ -76,13 +76,20 @@ public struct ProjectRepo: Sendable {
         for await both in ended { result = both; break }
         guard let (data, errors) = result else {
             p.terminate()
-            throw Failure("git \(arguments.prefix(2).joined(separator: " ")) failed: the guest did not finish within \(limit ?? .zero)")
+            throw Failure("git \(Self.command(arguments)) failed: the guest did not finish within \(limit ?? .zero)")
         }
         guard p.terminationStatus == 0 else {
             let detail = String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw Failure("git \(arguments.prefix(2).joined(separator: " ")) failed" + (detail.isEmpty ? "" : ": \(detail)"))
+            throw Failure("git \(Self.command(arguments)) failed" + (detail.isEmpty ? "" : ": \(detail)"))
         }
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The git command that `arguments` run and its first argument, after options of git's own.
+    private static func command(_ arguments: [String]) -> String {
+        var rest = arguments[...]
+        while rest.first == "-c" { rest = rest.dropFirst(2) }
+        return rest.prefix(2).joined(separator: " ")
     }
 
     /// Whether git succeeds.
@@ -90,13 +97,15 @@ public struct ProjectRepo: Sendable {
 
     /// The checked-out branch; nil for a detached HEAD.
     public func currentBranch() async -> String? {
-        (try? await git(["symbolic-ref", "--short", "-q", "HEAD"])).flatMap { $0.isEmpty ? nil : $0 }
+        // Whole: git writes the short one longer when a tag has it too.
+        let prefix = "refs/heads/"
+        return (try? await git(["symbolic-ref", "-q", "HEAD"])).flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
     }
 
     /// Fetches from the guest. The guest's branches land only under refs/remotes/glov-<vm>/*; git runs no hook of the
     /// guest's, and glov keeps it from following the guest's `.gitmodules` into submodule fetches.
     private func fetchGuest() async throws {
-        let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", remote], limit: fetchLimit) }
+        let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", "--no-prune", remote], limit: fetchLimit) }
         let started = ContinuousClock.now
         do { try await fetch() } catch {
             // Not after the limit: whoever waits for this waited long enough.
@@ -138,7 +147,9 @@ public struct ProjectRepo: Sendable {
         let email = (try? await git(["config", "user.email"])) ?? ""
         // A sign-in written into the URL stays here: the guest gets the forge's placeholder through glov secret instead.
         let origin = ProjectGit.withoutCredentials((try? await git(["config", "--get", "remote.origin.url"])) ?? "")
-        let set = try await run(["/bin/sh", "-c", ProjectGit.guestRepoScript, "sh", guest, await currentBranch() ?? "main", name, email, origin], "user")
+        let format = (try? await git(["rev-parse", "--show-object-format"])) ?? ""
+        let set = try await run(
+            ["/bin/sh", "-c", ProjectGit.guestRepoScript, "sh", guest, await currentBranch() ?? "main", name, email, origin, format == "sha1" ? "" : format], "user")
         guard set.code == 0 else { throw Failure("setting up the guest's repository exited \(set.code): \(set.tail)") }
         let url = ProjectGit.host(vm: vm) + ":" + guest
         if let current = try? await git(["remote", "get-url", remote]) {
@@ -149,6 +160,8 @@ public struct ProjectRepo: Sendable {
         }
         // The guest's tags stay out of the project's own.
         try await git(["config", "remote.\(remote).tagOpt", "--no-tags"])
+        // A branch the guest deleted may be the only copy of its commits here, whatever the owner's fetch.prune says.
+        try await git(["config", "remote.\(remote).prune", "false"])
     }
 
     /// Sends the current branch to the guest and checks it out there; the branch, nil for a detached HEAD. It fetches
@@ -182,8 +195,10 @@ public struct ProjectRepo: Sendable {
                 return await checkout(guest: guest, branch: branch, run: run)
             }
         }
-        // --no-verify: this Mac's pre-push hooks are for its forges (git-lfs's would try to upload to the guest).
-        do { try await git(["push", "-q", "--no-verify", remote, ref + ":" + ref]) } catch {
+        // --no-verify: this Mac's pre-push hooks are for its forges (git-lfs's would try to upload to the guest). Nor its
+        // submodules, whatever the owner's git config says: they have no such remote.
+        // Nor signed or with push options: the guest's git takes neither.
+        do { try await git(["-c", "push.pushOption=", "push", "-q", "--no-verify", "--no-signed", "--no-recurse-submodules", remote, ref + ":" + ref]) } catch {
             say("warning: \(branch) was not pushed to the guest, which keeps its own state: \(error)")
             return branch
         }
@@ -205,7 +220,7 @@ public struct ProjectRepo: Sendable {
             say("warning: fetching from the guest failed: \(error)")
             return false
         }
-        if let branch, let n = try? await git(["rev-list", "--count", "\(branch)..\(remote)/\(branch)"]), n != "0" {
+        if let branch, let n = try? await git(["rev-list", "--count", "refs/heads/\(branch)..refs/remotes/\(remote)/\(branch)"]), n != "0" {
             say("\(remote)/\(branch) is \(n) commit\(n == "1" ? "" : "s") ahead of \(branch); review with git log \(branch)..\(remote)/\(branch)")
         }
         return true
@@ -220,6 +235,8 @@ public struct ProjectRepo: Sendable {
     /// The guest's commit last landed whose push back the guest refused, having committed since: the next land takes
     /// only what follows it, since a commit whose conflict the owner resolved differs from the guest's.
     func landedRef(_ branch: String) -> String { landRef(branch) + ".landed" }
+    /// The local branch then: one that lost it since, as after a git reset, may lack what was landed.
+    func landedTip(_ branch: String) -> String { landedRef(branch) + ".tip" }
 
     /// `glov vm land`: the guest's new commits on `requested` (the checked-out branch by default) made again on the local
     /// branch once the owner agrees (`confirm` gets the question and the guest's commit it is about), so they are the
@@ -234,7 +251,8 @@ public struct ProjectRepo: Sendable {
         if await pickInProgress() {
             throw Failure("a cherry-pick is under way in \(dir): resolve it and git cherry-pick --continue (or --abort), then glov vm land \(vm) again")
         }
-        let theirs = "refs/remotes/\(remote)/\(branch)", pending = landRef(branch)
+        // Whole, as git takes a tag of the same name first.
+        let ours = "refs/heads/\(branch)", theirs = "refs/remotes/\(remote)/\(branch)", pending = landRef(branch)
 
         // A land that stopped at a conflict, now finished: only the push back is left. The guest loses a commit that
         // was not landed only if the owner says so; with none landed (an abort, or commits made again in another way), the
@@ -260,15 +278,21 @@ public struct ProjectRepo: Sendable {
 
         guard await fetch(branch: nil) else { throw Failure("fetching from \(vm) failed") }
         guard let sha = try? await git(["rev-parse", "--verify", "-q", theirs]) else { throw Failure("the guest has no branch \(branch)") }
+        if let heads = try? await git(["ls-remote", remote, ours], limit: fetchLimit), heads.isEmpty {
+            throw Failure("the guest no longer has a branch \(branch); what was last fetched of it is \(remote)/\(branch)")
+        }
         let limit = await landLimit(branch, sha)
-        let merges = (try? await git(["rev-list", "--merges", sha, "^" + branch, "^" + (limit.isEmpty ? branch : limit)])) ?? ""
+        let merges = (try? await git(["rev-list", "--merges", sha, "^" + ours, "^" + (limit.isEmpty ? ours : limit)])) ?? ""
         guard merges.isEmpty else {
             throw Failure("\(remote)/\(branch) has merge commits that \(branch) lacks: land them by hand (git log \(branch)..\(theirs))")
         }
         // By content: a commit landed before under another hash is not one of them.
-        let picks = ProjectGit.cherryPicks(try await git(["cherry", branch, sha] + (limit.isEmpty ? [] : [limit])))
-        if picks.isEmpty {
-            if await gitSucceeds(["merge-base", "--is-ancestor", sha, branch]) {
+        var picks = ProjectGit.cherryPicks(try await cherry(ours, sha, limit: limit))
+        if let first = picks.first {
+            // All from the first on: a later one whose content is there already may make again what one before it reverts.
+            picks = [first] + (try await git(["rev-list", "--reverse", "--topo-order", first + ".." + sha, "^" + ours])).split(separator: "\n").map(String.init)
+        } else {
+            if await gitSucceeds(["merge-base", "--is-ancestor", sha, ours]) {
                 say("\(remote)/\(branch) has nothing \(branch) lacks")
                 return
             }
@@ -279,17 +303,24 @@ public struct ProjectRepo: Sendable {
             throw Failure("\(dir) has changes not committed: commit or stash them first")
         }
         say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(await describe(picks))")
+        let files = await lfsFiles(ours: ours, theirs: sha)
+        if !files.isEmpty {
+            say("with \(files.count) LFS file\(files.count == 1 ? "" : "s") (\(LFSFile.mib(files.reduce(0) { $0 + $1.size }))), copied from the guest before the commits are made")
+        }
         say("review them first: git log -p \(branch)..\(sha)")
         guard try await confirm("make them again on \(branch) as your commits? [y/N] ", sha) else { throw Failure("not landed") }
+        try await copyLFS(files)
         let tip = try await git(["rev-parse", "HEAD"])
         try await git(["update-ref", landBase(branch), tip])
         try await git(["update-ref", pending, sha])
         // cherry-pick keeps each author, makes the owner the committer and signs as commit.gpgsign says; one already
-        // applied is dropped.
-        do { try await git(["cherry-pick", "--empty=drop"] + picks) } catch {
-            if await pickInProgress() {
+        // applied is dropped, one that was empty from the start is not.
+        do { try await git(["cherry-pick", "--allow-empty", "--empty=drop"] + picks) } catch {
+            if await pickStopped() {
                 throw Failure("\(error)\nthe cherry-pick stopped: fix that in \(dir) and git cherry-pick --continue (or --abort), then glov vm land \(vm) again to give the guest the branch")
             }
+            // It could not start a commit, over an untracked file, say: git would refuse the next one.
+            _ = try? await git(["cherry-pick", "--quit"])
             await dropLandRefs(branch)
             throw error
         }
@@ -309,7 +340,9 @@ public struct ProjectRepo: Sendable {
     /// The commit of the guest's branch at `sha` up to which it was landed before (`landedRef`), or "".
     private func landLimit(_ branch: String, _ sha: String) async -> String {
         guard let limit = try? await git(["rev-parse", "--verify", "-q", landedRef(branch)]),
-              await gitSucceeds(["merge-base", "--is-ancestor", limit, sha]) else { return "" }  // or the guest's branch went another way since
+              await gitSucceeds(["merge-base", "--is-ancestor", limit, sha]),
+              await gitSucceeds(["merge-base", "--is-ancestor", landedTip(branch), "refs/heads/" + branch])
+        else { return "" }  // or a branch, the guest's or this one, went another way since
         return limit
     }
 
@@ -320,7 +353,7 @@ public struct ProjectRepo: Sendable {
         let format = "--format=%an%x09%ae%x09%at%x00%s"
         var made = try await git(["log", format, base + "..HEAD"]).split(separator: "\n").map(String.init)
         var commits: [(sha: String, key: String, there: Bool, done: Bool)] = []  // there: by content
-        for line in try await git(["cherry", "HEAD", sha] + (limit.isEmpty ? [] : [limit])).split(separator: "\n") {
+        for line in try await cherry("HEAD", sha, limit: limit).split(separator: "\n") {
             let parts = line.split(separator: " ").map(String.init)
             guard parts.count == 2 else { continue }
             commits.append((parts[1], try await git(["log", "-1", format, parts[1]]), parts[0] == "-", false))
@@ -348,8 +381,26 @@ public struct ProjectRepo: Sendable {
         return log.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n")
     }
 
+    /// `git cherry`, which marks a commit of `theirs` "-" when `branch` has one with its content. One of `branch`'s stands
+    /// for one of `theirs` only: with more of `theirs` than that, as when a commit was reverted and made again and only
+    /// the first was landed, none is taken to be there.
+    private func cherry(_ branch: String, _ theirs: String, limit: String = "") async throws -> String {
+        let out = try await git(["cherry", branch, theirs] + (limit.isEmpty ? [] : [limit]))
+        func same(_ side: String) async throws -> Int {
+            try await git(["rev-list", "--no-merges", "--cherry-mark", side, branch + "..." + theirs]).count { $0 == "=" }
+        }
+        return try await same("--right-only") > same("--left-only") ? out.replacingOccurrences(of: "- ", with: "+ ") : out
+    }
+
+    /// A cherry-pick that stopped at a conflict, or whose conflict was committed with commits still to pick.
+    func pickInProgress() async -> Bool {
+        if let todo = try? await git(["rev-parse", "--path-format=absolute", "--git-path", "sequencer/todo"]),
+           FileManager.default.fileExists(atPath: todo) { return true }
+        return await pickStopped()
+    }
+
     /// A cherry-pick stopped at a conflict.
-    func pickInProgress() async -> Bool { await gitSucceeds(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"]) }
+    private func pickStopped() async -> Bool { await gitSucceeds(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"]) }
 
     private func dropLandRefs(_ branch: String) async {
         _ = try? await git(["update-ref", "-d", landRef(branch)])
@@ -361,13 +412,15 @@ public struct ProjectRepo: Sendable {
     private func pushBack(_ branch: String, _ sha: String) async throws {
         let ref = "refs/heads/" + branch
         var refused: Error?
-        do { try await git(["push", "-q", "--no-verify", "--force-with-lease=\(ref):\(sha)", remote, "\(ref):\(ref)"]) } catch { refused = error }
+        do { try await git(["-c", "push.pushOption=", "push", "-q", "--no-verify", "--no-signed", "--no-recurse-submodules", "--force-with-lease=\(ref):\(sha)", remote, "\(ref):\(ref)"]) } catch { refused = error }
         await dropLandRefs(branch)
         if let refused {
             _ = try? await git(["update-ref", landedRef(branch), sha])
+            _ = try? await git(["update-ref", landedTip(branch), ref])
             throw Failure("\(branch) is landed here, but the guest did not take it back (it committed since, or has changes not committed): glov vm land \(vm) again lands what it added\n\(refused)")
         }
         _ = try? await git(["update-ref", "-d", landedRef(branch)])
+        _ = try? await git(["update-ref", "-d", landedTip(branch)])
         await fetch(branch: nil)
         say("\(branch) is yours now, here and in \(vm): the agent may push it and open the pull request (new commits there need another glov vm land)")
     }
@@ -385,7 +438,7 @@ public struct ProjectRepo: Sendable {
             let ref = "\(remote)/\(base)"
             if base == "HEAD" { continue }  // the remote's HEAD names one of its branches
             if await !gitSucceeds(["rev-parse", "--verify", "-q", "refs/heads/" + base]) { base = "HEAD" }
-            guard let cherries = try? await git(["cherry", base == "HEAD" ? base : "refs/heads/" + base, full]) else {
+            guard let cherries = try? await cherry(base == "HEAD" ? base : "refs/heads/" + base, full) else {
                 lines.append("\(ref): could not be compared with \(base)")  // HEAD has no commit yet, say
                 continue
             }
@@ -474,7 +527,7 @@ public struct ProjectRepo: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 
-    private func say(_ line: String) { log(Self.plain(line)) }
+    func say(_ line: String) { log(Self.plain(line)) }
 
     /// `text` without control and format characters but line ends and tabs: it can quote the guest's, such as a commit's
     /// subject or author, which must not drive the terminal.

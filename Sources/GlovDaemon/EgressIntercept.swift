@@ -195,8 +195,9 @@ struct InterceptSetup: Sendable {
 
 /// The guest side after TLS: reads one request head, refuses it or substitutes its placeholders, then connects
 /// upstream and glues the two channels. Runs on the guest channel's event loop.
-final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler {
+final class InterceptHeadHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
+    typealias OutboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
     private enum Phase { case head, body, waiting, forwarding, answering, done }
@@ -211,6 +212,9 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
     private let setup: InterceptSetup
     private var phase = Phase.head
     private var buffer = ByteBuffer()
+    /// A read held back while the request waits, for its secrets or upstream: the guest would fill glovd's memory meanwhile.
+    private var heldRead = false
+    private static let maxWaiting = 64 << 10
     private var headTimeout: Scheduled<Void>?
     private var plan: SecretSubstitution.Plan?
     private var exchange: Exchange?
@@ -280,6 +284,17 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
                 fetch(context, plan)
             }
         }
+    }
+
+    func read(context: ChannelHandlerContext) {
+        if phase == .waiting, buffer.readableBytes >= Self.maxWaiting { heldRead = true } else { context.read() }
+    }
+
+    /// Reads on once the request no longer waits.
+    private func readHeld(_ context: ChannelHandlerContext) {
+        guard heldRead else { return }
+        heldRead = false
+        context.read()
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -405,6 +420,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
 
     private func refuse(_ context: ChannelHandlerContext, _ refusal: SecretSubstitution.Refusal) {
         phase = .done
+        readHeld(context)  // the guest's close must be seen
         headTimeout?.cancel()
         setup.state.record.withLock {
             $0.decision = refusal.status >= 500 ? .fail : .deny
@@ -475,7 +491,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
         }.assumeIsolated().whenComplete { result in
             // The guest went away meanwhile.
             guard self.phase == .waiting else {
-                if case .success(let r) = result, let fd = r.fd { close(fd) }
+                if case .success(let r) = result, let fd = r.fd { Darwin.close(fd) }
                 return
             }
             guard case .success(let r) = result, let fd = r.fd else {
@@ -518,6 +534,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
                     guard self.phase == .waiting else { return upstream.close(promise: nil) }
                     if self.exchange != nil {
                         self.phase = .answering
+                        self.readHeld(context)
                         return upstream.writeAndFlush(ByteBuffer(bytes: head), promise: nil)
                     }
                     self.phase = .forwarding
@@ -528,6 +545,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
                     var first = ByteBuffer(bytes: head)
                     first.writeBuffer(&self.buffer)
                     upstream.writeAndFlush(first, promise: nil)
+                    self.readHeld(context)
                 }
             }
     }

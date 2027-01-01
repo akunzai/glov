@@ -421,6 +421,97 @@ type reading struct {
 
 func (r *reading) Read(p string) { r.read = append(r.read, p) }
 
+// sync.apply makes the root, even to commit nothing.
+func TestEveryGitDirectoryIsProtected(t *testing.T) {
+	e := &Engine{GitDirs: []string{"bare"}}
+	for p, want := range map[string]string{
+		".git": ".git", ".git/index": ".git", "a/b/.git/refs/heads/x": "a/b/.git", "bare/HEAD": "bare",
+		".git/modules/m/.git/x": ".git", ".gitignore": "-", "a/.github/x": "-", "a.git/x": "-", "a": "-",
+	} {
+		if g, ok := e.gitDir(p); ok != (want != "-") || ok && g != want {
+			t.Errorf("gitDir(%q) = %q, %v, want %q", p, g, ok, want)
+		}
+	}
+	// git holds a repository the share's owner never named.
+	p := newPair(t)
+	p.host.files["sub/.git/HEAD"] = "a"
+	p.round(true)
+	p.host.files["sub/.git/index.lock"], p.host.files["sub/.git/HEAD"] = "", "b"
+	for _, full := range []bool{false, true} {
+		if p.round(full, "sub/.git/HEAD"); p.guest.files["sub/.git/HEAD"] != "a" {
+			t.Errorf("full %v: copied while git was at work", full)
+		}
+	}
+	delete(p.host.files, "sub/.git/index.lock")
+	p.round(false, "sub/.git/HEAD")
+	p.inStep()
+}
+
+func TestARepositoryDeletedInTheGuestIsGoneWithItsWorktrees(t *testing.T) {
+	p := newPair(t)
+	for _, d := range []string{"repo", "repo/.git", "repo/.git/worktrees", "repo/.git/worktrees/a"} {
+		p.host.dirs[d] = true
+	}
+	p.host.files["repo/.git/HEAD"] = "ref"
+	p.host.files["repo/.git/worktrees/a/gitdir"] = `C:/src/a/.git`
+	p.round(true)
+	clear(p.guest.dirs)
+	clear(p.guest.files)
+	p.round(true)
+	if len(p.host.files)+len(p.host.dirs)+len(p.guest.files)+len(p.guest.dirs) != 0 {
+		t.Errorf("left: host %v %v, guest %v %v", p.host.files, p.host.dirs, p.guest.files, p.guest.dirs)
+	}
+}
+
+type unsettled struct {
+	*memSide
+	err error
+}
+
+func (u *unsettled) Settle() error { return u.err }
+
+// A full disk in the guest: what was sent before may not be on it, and a
+// deletion is what gives it room.
+func TestARoundGoesOnWhileTheGuestCannotCommit(t *testing.T) {
+	p := newPair(t)
+	p.host.files["old"] = "old"
+	p.round(true)
+	u := &unsettled{p.guest, errors.New("no space left on device")}
+	p.e.Guest = u
+	p.host.files["sent"], p.guest.files["sent"] = "x", "x"
+	delete(p.host.files, "old")
+	res, err := p.e.Round(true, nil)
+	if err != nil || res.Retry["sent"] == nil || p.e.Base.at("sent") != nil || p.guest.files["old"] != "" {
+		t.Errorf("%+v, %v; base %v, guest %v", res, err, p.e.Base, p.guest.files)
+	}
+	u.err = nil
+	if p.round(true); p.e.Base.at("sent") == nil {
+		t.Error("not in the base once committed")
+	}
+}
+
+func TestAMissingGuestRootIsNotMadeByARound(t *testing.T) {
+	p := newPair(t)
+	p.host.files["a"] = "a"
+	p.round(true)
+	missing := true
+	p.e.Guest = NewGuest(func(method string, params, result any) error {
+		if method == "sync.apply" {
+			missing = false
+			return nil
+		}
+		return json.Unmarshal(fmt.Appendf(nil, `{"total":0,"entries":[],"rootMissing":%t}`, missing), result)
+	}, nil)
+	for _, full := range []bool{true, false} {
+		if _, err := p.e.Round(full, []string{"a"}); !errors.Is(err, ErrRootMissing) {
+			t.Errorf("full %v: %v, want ErrRootMissing", full, err)
+		}
+	}
+	if p.host.files["a"] != "a" {
+		t.Error("the host's file was deleted")
+	}
+}
+
 func TestEchoesOfMadeDirectoriesAreNotLookedInto(t *testing.T) {
 	p := newPair(t)
 	p.round(true)
@@ -500,6 +591,13 @@ func TestTheBaseWaitsForTheGuestsCommit(t *testing.T) {
 	if failed := g.Flush(); failed["a"] == nil || failed["b"] == nil {
 		t.Errorf("failed = %v, want a and b", failed)
 	}
+	if g.Settle() == nil {
+		t.Error("settled while the guest cannot commit")
+	}
+	fail = nil
+	if commits = 0; g.Settle() != nil || g.Settle() != nil || commits != 1 {
+		t.Errorf("%d commits to settle, want 1", commits)
+	}
 }
 
 func TestAFullRoundSeesAnyLockInTheGitDirectory(t *testing.T) {
@@ -548,6 +646,9 @@ func worktrees(t *testing.T, gitDir string) (p *pair, in func(string) string) {
 	p = newPair(t)
 	p.e.GitDirs = []string{gitDir}
 	in = func(q string) string { return within(gitDir, q) }
+	if gitDir != "" {
+		p.host.dirs[gitDir] = true
+	}
 	p.host.dirs[in("worktrees")] = true
 	for name, gitdir := range map[string]string{"a": "C:/src/a/.git\n", "b": "../../../b/.git\n", "guests": "/home/glov/w/.git\n"} {
 		d := in("worktrees/" + name)
@@ -566,6 +667,30 @@ func (p *pair) prune(dir string) {
 	below := func(q string) bool { return q == dir || strings.HasPrefix(q, dir+"/") }
 	maps.DeleteFunc(p.guest.files, func(q, _ string) bool { return below(q) })
 	maps.DeleteFunc(p.guest.dirs, func(q string, _ bool) bool { return below(q) })
+}
+
+// rm deletes a repository piece by piece, and a round can run meanwhile: what
+// it gave back would keep rm from deleting the rest.
+func TestARoundDuringARepositorysDeletionGivesNothingBack(t *testing.T) {
+	for _, first := range []string{"HEAD", "refs"} {
+		p := newPair(t)
+		for _, d := range []string{"repo", "repo/.git", "repo/.git/objects", "repo/.git/refs", "repo/.git/worktrees", "repo/.git/worktrees/a"} {
+			p.host.dirs[d] = true
+		}
+		p.host.files["repo/.git/HEAD"] = "ref"
+		p.host.files["repo/.git/objects/x"] = "x"
+		p.host.files["repo/.git/worktrees/a/gitdir"] = `C:/src/a/.git`
+		p.round(true)
+		delete(p.guest.files, "repo/.git/worktrees/a/gitdir")
+		delete(p.guest.dirs, "repo/.git/worktrees/a")
+		delete(p.guest.dirs, "repo/.git/worktrees")
+		delete(p.guest.files, "repo/.git/"+first)
+		delete(p.guest.dirs, "repo/.git/"+first)
+		p.round(true)
+		if p.guest.dirs["repo/.git/worktrees"] || p.host.dirs["repo/.git/worktrees"] {
+			t.Errorf("without %s: guest %v, host %v", first, p.guest.dirs, p.host.dirs)
+		}
+	}
 }
 
 // The guest's git does not find the paths of the host's worktrees, so its

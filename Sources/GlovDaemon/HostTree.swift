@@ -129,16 +129,22 @@ struct HostTree {
         var description: String { "\(path) is not a plain directory or file inside the share (a symbolic link, or '..'); nothing was synced" }
     }
 
+    /// By bytes, as the kernel does: a slash and a combining mark after it are one Character, and what is not taken apart
+    /// here is opened as a path, whose folders may be links.
+    private static func components(_ path: String, omittingEmpty: Bool) -> [String] {
+        path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: omittingEmpty).map { String(Substring($0)) }
+    }
+
     /// Opens `rel` below `root` one component at a time with O_NOFOLLOW, so no symbolic link (and no `..`) can lead
     /// out of the share; the last component is a directory when `directory`, else a regular file. Returns the descriptor.
     static func openBelow(root: String, _ rel: String, directory: Bool) throws -> Int32 {
-        let parts = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = components(rel, omittingEmpty: false)
         if !rel.isEmpty, parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) { throw OutsideShare(path: rel) }
         var fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw posixError(root) }
         for (i, part) in (rel.isEmpty ? [] : parts).enumerated() {
             let last = i == parts.count - 1
-            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (last && !directory ? 0 : O_DIRECTORY)
+            let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (last && !directory ? O_NONBLOCK : O_DIRECTORY)
             let next = openat(fd, part, flags)
             close(fd)
             guard next >= 0 else {
@@ -151,6 +157,24 @@ struct HostTree {
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == (directory ? S_IFDIR : S_IFREG) else {
             close(fd)
             throw OutsideShare(path: rel)
+        }
+        return fd
+    }
+
+    /// Opens the directory `rel` below `root` as `openBelow` does, making what is missing of it.
+    static func makeBelow(root: String, _ rel: String) throws -> Int32 {
+        var fd = try openBelow(root: root, "", directory: true)
+        for part in components(rel, omittingEmpty: true) {
+            guard part != ".", part != ".." else { close(fd); throw OutsideShare(path: rel) }
+            let made = mkdirat(fd, part, 0o700) == 0 || errno == EEXIST
+            let next = made ? openat(fd, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_DIRECTORY) : -1
+            let error = errno
+            close(fd)
+            guard next >= 0 else {
+                if error == ELOOP || error == ENOTDIR { throw OutsideShare(path: rel) }
+                throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+            }
+            fd = next
         }
         return fd
     }

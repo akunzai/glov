@@ -71,6 +71,9 @@ final class FakeQMPServer: @unchecked Sendable {
     private let lock = NSLock()
     private var _received: [String] = []
     var received: [String] { lock.withLock { _received } }
+    private var _dumps: [String] = []
+    /// The files `screendump` named; none is written.
+    var dumps: [String] { lock.withLock { _dumps } }
 
     init(dir: String) throws {
         path = dir + "/qmp.sock"
@@ -101,7 +104,10 @@ final class FakeQMPServer: @unchecked Sendable {
                 guard let msg = try? JSONDecoder().decode(JSONValue.self, from: line),
                     case .string(let cmd)? = msg["execute"], case .int(let id)? = msg["id"]
                 else { continue }
-                lock.withLock { _received.append(cmd) }
+                lock.withLock {
+                    _received.append(cmd)
+                    if cmd == "screendump", case .string(let file)? = msg["arguments"]?["filename"] { _dumps.append(file) }
+                }
                 switch cmd {
                 case "fail": send(fd, #"{"error":{"class":"GenericError","desc":"boom"},"id":\#(id)}"#)
                 case "shutdown":

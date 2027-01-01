@@ -131,6 +131,10 @@ public enum RepoAccess {
             if s.count >= 6, lower[3] == "issues", ["timeline", "sub_issues", "sub_issue", "parent", "dependencies"].contains(noFormat(lower[5])) {
                 return .unknown("GitHub's \(lower[5]) of an issue reaches issues of other repositories")
             }
+            // A fork's commit is in its upstream's pull requests.
+            if s.count >= 6, lower[3] == "commits", noFormat(lower[lower.count - 1]) == "pulls" {
+                return .unknown("GitHub's pull requests of a commit may be another repository's")
+            }
             // `compare/main...owner:branch` reads a fork's branch; no branch has a colon in its name.
             if s.count >= 5, lower[3] == "compare", s[4...].contains(where: { $0.unicodeScalars.contains(":") }) {
                 return .unknown("GitHub's compare with owner:branch reaches another repository")
@@ -172,6 +176,10 @@ public enum RepoAccess {
             // Whole, as its `from_project_id` is not in the path.
             if rest.count >= 2, rest[0].lowercased() == "repository", noFormat(rest[1].lowercased()) == "compare" {
                 return .unknown("GitLab's repository/compare may read another project (from_project_id); compare with git")
+            }
+            // Its answer holds the files the CI configuration includes, which may be another project's.
+            if rest.count >= 2, rest[0].lowercased() == "ci", noFormat(rest[1].lowercased()) == "lint" {
+                return .unknown("GitLab's ci/lint may read another project (include:project)")
             }
             // So may one template (`source_template_project_id`); their list may not.
             if rest.count >= 3, rest[0].lowercased() == "templates" {
@@ -246,7 +254,8 @@ public enum GraphQLRepos {
     /// Top-level query fields about a person.
     static let people: Set<String> = ["viewer", "user", "organization"]
     /// Fields inside a repository that lead to another repository.
-    static let elsewhere: Set<String> = ["forks", "canonical", "duplicate", "closer",
+    static let elsewhere: Set<String> = ["associatedPullRequests", "matchingPullRequests",  // of a fork's commit or branch: its upstream's
+        "forks", "canonical", "duplicate", "closer",
                                          "repositories", "repository", "search", "network", "dependencyGraphManifests",
                                          // issues and pull requests that may sit in other repositories
                                          "subIssues", "trackedIssues", "trackedInIssues", "blockedBy", "blocking", "closingIssuesReferences",

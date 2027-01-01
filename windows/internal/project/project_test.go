@@ -45,6 +45,12 @@ func TestSessionsAndTheirTmuxCommand(t *testing.T) {
 	if got != want {
 		t.Errorf("tmux %s", got)
 	}
+	// tmux expands #P in the folder, and ends its command at a last ;.
+	got = TmuxCommand("claude", "claude", "/src/C#Projects/##x/#[y", []string{"claude", "a;", "b;c"})
+	want = `exec tmux -L claude new-session -A -s claude -c '/src/C##Projects/####x/#[y' -- claude 'a\;' 'b;c'`
+	if got != want {
+		t.Errorf("tmux %s", got)
+	}
 }
 
 func TestARemoteNamesOneRepository(t *testing.T) {

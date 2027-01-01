@@ -107,6 +107,8 @@ public struct WindowsMedia: MediaDownloads {
 
     /// Downloads the catalog and parses its `products.xml`.
     public func catalog(from url: URL = WindowsMedia.catalogURL) throws -> WindowsCatalog {
+        let lock = try lockCache()
+        defer { close(lock) }
         let dir = cache + "/catalog"
         try? FileManager.default.removeItem(atPath: dir)
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -125,6 +127,9 @@ public struct WindowsMedia: MediaDownloads {
             return iso
         }
         _ = try findTool("wimlib-imagex")
+        let lock = try lockCache()
+        defer { close(lock) }
+        if FileManager.default.fileExists(atPath: iso) { return iso }  // made while this waited
         let source = try fetch(esd)
         try convert(source, esd: esd, to: iso)
         return iso
@@ -159,7 +164,9 @@ public struct WindowsMedia: MediaDownloads {
             log("cached: \(iso)")
             return iso
         }
-        try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let lock = try lockCache()
+        defer { close(lock) }
+        if fm.fileExists(atPath: iso) { return iso }  // fetched while this waited
         let rpmName = "virtio-win-\(Self.virtioVersion)-1.noarch.rpm"
         let sums = cache + "/virtio-win.CHECKSUM"
         try? fm.removeItem(atPath: sums)
@@ -199,7 +206,9 @@ public struct WindowsMedia: MediaDownloads {
             log("cached: \(msi)")
             return msi
         }
-        try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let lock = try lockCache()
+        defer { close(lock) }
+        if fm.fileExists(atPath: msi) { return msi }  // fetched while this waited
         let url = URL(string: "https://github.com/PowerShell/PowerShell/releases/download/v\(Self.powerShellVersion)/\(name)")!
         try downloadVerified(url, to: msi, expected: powerShellSHA256, SHA256.self, "SHA-256")
         return msi
@@ -209,6 +218,8 @@ public struct WindowsMedia: MediaDownloads {
     /// missing): what `pnputil /add-driver` needs, keyed by file name.
     public func displayDriver() throws -> [String: Data] {
         let iso = try virtioISO()
+        let lock = try lockCache()
+        defer { close(lock) }
         let fm = FileManager.default
         let stage = cache + "/viogpudo.stage"
         try Self.removeExtracted(stage)

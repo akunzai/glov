@@ -38,7 +38,7 @@ actor WindowsInstallRun {
     func follow(_ started: VMRuntime.Started) {
         guard let install = started.config.install, install.failure == nil, !started.attached || install.started != nil else { return }
         watch?.cancel()
-        watch = Task { await run(typeBoot: !started.attached) }
+        watch = Task { await run(typeBoot: !started.attached || install.awaitsBoot == true) }
     }
 
     /// Returns once the watched install ended.
@@ -83,7 +83,10 @@ actor WindowsInstallRun {
     private func send(_ step: WindowsInstall.Step) async throws {
         let console = try await vm.console()  // the daemon's own input: agentControl does not apply
         switch step {
-        case .type(let text): try await console.type(text)
+        case .type(let text):
+            // First: typed again, it would land in the running installer.
+            _ = try? home.update(vm.name) { $0.install?.awaitsBoot = nil }
+            try await console.type(text)
         case .key(let key): try await console.key(key)
         case .pause(let d): try await clock.sleep(for: d)
         }

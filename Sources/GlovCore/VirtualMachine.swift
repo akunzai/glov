@@ -16,7 +16,8 @@ public actor VirtualMachine: DisplaySizeOffering {
     /// No feed is asked for before then, after one failed.
     private var pointerRetry = ContinuousClock.now
     /// A qemu this actor did not spawn (found through `qemu.pid` after a daemon restart).
-    private var attachedPid: Int32?
+    private var attached: RunningProcess?
+    private var attachedPid: Int32? { attached?.pid }
 
     /// Resolves `qemu-system-aarch64` (glov-qemu first, see `findQEMU`) and `swtpm` when the config has a TPM on PATH,
     /// /opt/homebrew/bin or /usr/local/bin, because a LaunchAgent starts with a minimal PATH. `start` throws when one is missing.
@@ -113,7 +114,7 @@ public actor VirtualMachine: DisplaySizeOffering {
 
     public var isRunning: Bool {
         if let qemu { return qemu.isRunning }
-        if let attachedPid { return kill(attachedPid, 0) == 0 }
+        if let attached { return attached.isRunning }
         return false
     }
     public var processID: Int32? { isRunning ? (qemu?.processIdentifier ?? attachedPid) : nil }
@@ -176,14 +177,14 @@ public actor VirtualMachine: DisplaySizeOffering {
         do { qmp = try await QMPClient.connect(socketPath: config.qmpSocketPath, timeout: timeout) } catch {
             throw GlovError.startFailed("qemu (pid \(pid)) is running but QMP is unreachable: \(error)")
         }
-        attachedPid = pid
+        attached = RunningProcess(pid: pid)
         return true
     }
 
     /// Lets go of a QEMU this attached to, which keeps running: it takes one QMP client at a time.
     public func detach() async {
         await qmp?.close()
-        (qmp, attachedPid) = (nil, nil)
+        (qmp, attached) = (nil, nil)
     }
 
     /// A console bound to the live QMP connection.
@@ -402,7 +403,7 @@ public actor VirtualMachine: DisplaySizeOffering {
         }
         qemu = nil
         swtpm = nil
-        attachedPid = nil
+        attached = nil
         // A QEMU that failed to start never wrote the file; one still named in it is another live VM process.
         if Self.liveQEMUPid(pidFile: config.pidFilePath) == nil { try? FileManager.default.removeItem(atPath: config.pidFilePath) }
     }
@@ -466,5 +467,23 @@ final class QEMUVersionCache: @unchecked Sendable {
         let v = compute(path)
         lock.lock(); known[key] = v; lock.unlock()
         return v
+    }
+}
+
+/// A process that is not our child, whose pid goes to another once it ended: known by when it started too.
+struct RunningProcess {
+    let pid: Int32
+    let started: [UInt64]?
+
+    init(pid: Int32, started: [UInt64]?) { (self.pid, self.started) = (pid, started) }
+    init(pid: Int32) { self.init(pid: pid, started: Self.start(of: pid)) }
+
+    var isRunning: Bool { kill(pid, 0) == 0 && Self.start(of: pid) == started }
+
+    private static func start(of pid: Int32) -> [UInt64]? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return [info.pbi_start_tvsec, info.pbi_start_tvusec]
     }
 }

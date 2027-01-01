@@ -4,6 +4,12 @@ import Testing
 @testable import GlovCore
 
 @Suite struct EgressLogTests {
+    /// The guest chooses the path of a request, and with it names in the reason.
+    @Test func aRecordShowsNoControlCharacters() {
+        let record = EgressRecord(vm: "box", decision: .deny, host: "a.example.com", port: 443, reason: "\u{1b}[2J/x\nallow")
+        #expect(record.summary == #"deny a.example.com:443 in=0 out=0 (\u{1b}[2J/x\u{a}allow)"#)
+    }
+
     static func record(_ host: String?, _ decision: String, at seconds: Double = 0) -> EgressRecord {
         EgressRecord(
             time: Date(timeIntervalSince1970: 1_793_400_000 + seconds), vm: "box", decision: .init(rawValue: decision)!, host: host, port: host == nil ? nil : 443,

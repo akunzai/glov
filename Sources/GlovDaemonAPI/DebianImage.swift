@@ -39,7 +39,8 @@ public struct DebianImage: MediaDownloads {
 
     public func image() throws -> String {
         let fm = FileManager.default
-        try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let lock = try lockCache()
+        defer { close(lock) }
         let index = cache + "/index"
         try? fm.removeItem(atPath: index)
         try fm.createDirectory(atPath: index, withIntermediateDirectories: true)

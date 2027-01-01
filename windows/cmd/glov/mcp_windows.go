@@ -619,6 +619,20 @@ func describeRun(id string, r jobrun.Result, tail string, lines int) string {
 	return s
 }
 
+// cutRune is how many bytes at the end of b begin a character that is not
+// all there.
+func cutRune(b []byte) int {
+	for n := 1; n <= min(utf8.UTFMax-1, len(b)); n++ {
+		if tail := b[len(b)-n:]; utf8.RuneStart(tail[0]) {
+			if utf8.FullRune(tail) {
+				return 0
+			}
+			return n
+		}
+	}
+	return 0
+}
+
 func execRead(ctx context.Context, c conn, a mcpArgs) (string, error) {
 	maxBytes := a.MaxBytes
 	if maxBytes <= 0 {
@@ -627,6 +641,11 @@ func execRead(ctx context.Context, c conn, a mcpArgs) (string, error) {
 	var r api.ExecRead
 	if err := call(ctx, c, api.MethodExecRead, api.ExecReadParams{VM: a.VM, JobID: a.JobID, Cursor: a.Cursor.n, MaxBytes: min(maxBytes, api.MaxReadBytes)}, &r); err != nil {
 		return "", err
+	}
+	// A character cut in two comes whole with the next read.
+	full := len(r.Data) >= min(maxBytes, api.MaxReadBytes)
+	if n := cutRune(r.Data); n > 0 && (full && len(r.Data) > n || !full && !r.Exited && !r.Lost) {
+		r.Data, r.Cursor = r.Data[:len(r.Data)-n], r.Cursor-n
 	}
 	head := "running"
 	switch {
