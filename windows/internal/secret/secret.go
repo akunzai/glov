@@ -218,7 +218,12 @@ func (s *Store) Set(name string, hosts []string, value string, command []string,
 		return Definition{}, err
 	}
 	all = slices.DeleteFunc(all, func(o Definition) bool { return o.Name == name })
-	return d, s.save(append(all, d))
+	if err := s.save(append(all, d)); err != nil {
+		// Else the value would go to the hosts of the definition before.
+		s.Values.Remove(name)
+		return Definition{}, err
+	}
+	return d, nil
 }
 
 // Refresh replaces a Command secret's value with what its command just
