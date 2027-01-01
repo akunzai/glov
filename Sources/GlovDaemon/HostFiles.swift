@@ -49,7 +49,11 @@ struct HostPathPolicy {
         guard let root = roots.first(where: { resolved == $0 || resolved.hasPrefix($0 + "/") }) else {
             throw refusal("host path \(String(reflecting: resolved)) is outside the allowlist")
         }
-        return (root, String(resolved.dropFirst(root.count).drop { $0 == "/" }))
+        var isDirectory = ObjCBool(false)
+        if resolved == root, FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return ((root as NSString).deletingLastPathComponent, (root as NSString).lastPathComponent)  // a file is allowlisted
+        }
+        return (root, String(Substring(resolved.utf8.dropFirst(root.utf8.count).drop { $0 == UInt8(ascii: "/") })))
     }
 
     private func refusal(_ m: String) -> RPCError { RPCError(code: RPCError.failed, message: m) }
@@ -185,8 +189,8 @@ extension VMGuestService {
             if fm.fileExists(atPath: target, isDirectory: &existing), existing.boolValue {
                 throw RPCError(code: RPCError.failed, message: "\(host) is a directory on the host")
             }
-            let folder = try policy.below((target as NSString).deletingLastPathComponent), name = (target as NSString).lastPathComponent
-            let directory = try HostTree.makeBelow(root: folder.root, folder.path)
+            let file = try policy.below(target), name = (file.path as NSString).lastPathComponent
+            let directory = try HostTree.makeBelow(root: file.root, (file.path as NSString).deletingLastPathComponent)
             defer { close(directory) }
             // Keep the destination intact until every chunk arrives; stage on the same filesystem for rename.
             let staging = ".glov-copy-" + UUID().uuidString
