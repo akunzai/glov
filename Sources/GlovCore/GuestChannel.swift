@@ -492,6 +492,7 @@ public actor GuestChannel {
                 Task { try? await self.establish() }
             case "exec.output":
                 if case .int(let pid)? = params["pid"], case .string(let stream)? = params["stream"], case .string(let b64)? = params["data"],
+                    ["stdout", "stderr"].contains(stream),
                     let data = Data(base64Encoded: b64)
                 {
                     emit(.output(pid: pid, stream: stream, data: data))

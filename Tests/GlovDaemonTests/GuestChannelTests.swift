@@ -111,6 +111,7 @@ private func channel(_ path: String) -> GuestChannel {
         async let slow = c.request("test.delay", ["ms": 300, "value": "slow"])
         async let quick = c.request("test.delay", ["ms": 0, "value": "quick"])
         try await Task.sleep(for: .milliseconds(100))
+        fake.notify("exec.output", ["pid": 7, "stream": "neither", "data": ""])  // dropped
         fake.notify("exec.output", ["pid": 7, "stream": "stdout", "data": .string(Data("hi".utf8).base64EncodedString())])
         fake.notify("exec.exit", ["pid": 7, "code": 3])
         #expect(try await quick["value"] == "quick")
