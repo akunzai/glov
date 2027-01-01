@@ -300,6 +300,10 @@ public enum Snapshots {
         let listed = try await imageSnapshots(config)
         let known = parse(listed)
         guard let snapshot = known.first(where: { $0.name == name }) else { throw SnapshotError.notFound(name, known: known.map(\.name)) }
+        if config.tpm, !snapshot.live, let twin = known.first(where: { $0.name != name && $0.name.lowercased() == name.lowercased() }) {
+            throw SnapshotError.failed(
+                "snapshots \(String(reflecting: name)) and \(String(reflecting: twin.name)) share one copy of the TPM state, so which of them it belongs to is unknown; delete the one you do not need first")
+        }
         // By its ID, which `-a` looks for first.
         _ = try await qemuImg(["snapshot", "-a", id(of: name, in: listed) ?? name, disk])
         guard config.tpm, !snapshot.live else { return }

@@ -116,7 +116,7 @@ struct HostTree {
         return tree
     }
 
-    /// Each level keeps a file open, and a process may have 256 by default.
+    /// Each level keeps a file open.
     static let maxDepth = 128
 
     struct TooDeep: Error, CustomStringConvertible {

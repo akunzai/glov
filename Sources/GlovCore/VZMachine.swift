@@ -48,14 +48,24 @@ public enum VZConfiguration {
         let pipe = Pipe()
         let reading = pipe.fileHandleForReading
         Thread.detachNewThread {
+            // read(2), not FileHandle: its read(upToCount:) waits for the full count, and a hung boot's last lines would
+            // not reach the file; and it keeps every buffer until a thread without a pool ends.
             var left = limit
-            // A pool per read: this thread has no other, and would keep every buffer until the VM stops.
-            while autoreleasepool(invoking: {
-                guard let data = try? reading.read(upToCount: 1 << 16), !data.isEmpty else { return false }
-                if left > 0 { try? file.write(contentsOf: data.prefix(left)) }
-                left -= min(left, data.count)
-                return true
-            }) {}
+            var buffer = [UInt8](repeating: 0, count: 1 << 16)
+            while true {
+                let n = Darwin.read(reading.fileDescriptor, &buffer, buffer.count)  // not a socket
+                if n < 0, errno == EINTR { continue }
+                guard n > 0 else { break }
+                let kept = min(left, n)
+                left -= kept
+                var written = 0
+                while written < kept {
+                    let w = buffer.withUnsafeBytes { Darwin.write(file.fileDescriptor, $0.baseAddress! + written, kept - written) }
+                    if w < 0, errno == EINTR { continue }
+                    guard w > 0 else { break }  // a full disk must not hold the guest up
+                    written += w
+                }
+            }
         }
         return pipe.fileHandleForWriting
     }

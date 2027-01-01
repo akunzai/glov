@@ -224,11 +224,14 @@ import Virtualization
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: path) }
         let log = try VZConfiguration.cappedLog(path, limit: 100_000)
+        func size() -> Int? { (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int }
+        try log.write(contentsOf: Data("login:".utf8))
+        for _ in 0..<100 where size() != 6 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(size() == 6, "a few bytes wait for more")
         try await Blocking.run {
             for _ in 0..<100 { try log.write(contentsOf: Data(repeating: 97, count: 10_000)) }
             try log.close()
         }
-        func size() -> Int? { (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int }
         for _ in 0..<100 where size() != 100_000 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(size() == 100_000)
     }
