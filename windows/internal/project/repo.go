@@ -67,7 +67,11 @@ func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	run := cmd.Run
+	if limit > 0 {
+		run = func() error { return runTree(cmd) }
+	}
+	if err := run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", errors.New("git not found: install Git for Windows")
 		}
