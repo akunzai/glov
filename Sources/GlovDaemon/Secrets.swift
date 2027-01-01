@@ -88,6 +88,10 @@ actor SecretBroker {
                 throw RPCError(code: RPCError.failed, message: "secret \(name): \(error)")
             }
             guard !value.isEmpty else { throw RPCError(code: RPCError.failed, message: "secret \(name): \(argv[0]) printed nothing") }
+            // Redefined while the command ran: its value is not for the hosts the name has now.
+            guard try self.definition(name) == definition else {
+                throw RPCError(code: RPCError.failed, message: "secret \(name) was changed while its command ran: try again")
+            }
             cache[name] = (value, now() + Self.ttl)
             return value
         }
