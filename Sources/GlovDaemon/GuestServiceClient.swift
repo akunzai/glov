@@ -136,10 +136,21 @@ struct GuestServiceClient: Sendable {
         let _: Empty = try await call("file.write", P(path: path, offset: offset, data: data, truncate: truncate ? true : nil, mkdirs: mkdirs ? true : nil))
     }
 
+    private static let maxListParts = 400
+
     func fileList(_ path: String) async throws -> [FileEntry] {
-        struct P: Encodable { var path: String }
-        struct R: Decodable { var entries: [FileEntry] }
-        return try await call("file.list", P(path: path), as: R.self).entries
+        // In parts, as an answer holds 1 MiB; an older Guest Service answers with all of it at once.
+        struct P: Encodable { var path: String, after: Data?, limit = 500 }
+        struct R: Decodable { var entries: [FileEntry]; var next: Data? }
+        var all: [FileEntry] = [], after: Data?
+        for _ in 0..<Self.maxListParts {
+            let part = try await call("file.list", P(path: path, after: after), as: R.self)
+            all += part.entries
+            guard let next = part.next, !next.isEmpty else { return all }
+            after = next
+        }
+        // A hostile guest could go on for ever.
+        throw GuestServiceError.protocolViolation("\(path) lists too many entries")
     }
 
     // MARK: processes (exec.*)

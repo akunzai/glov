@@ -31,6 +31,8 @@ struct GuestServiceClientTests {
         #expect(chunk == .init(data: Data("world".utf8), eof: true))
         let entries = try await guest.fileList("C:\\work")
         #expect(entries == [.init(name: "a.txt", isDir: false)])
+        f.fake.files = Dictionary(uniqueKeysWithValues: (0..<1201).map { ("C:\\work\\\($0)", Data()) })
+        #expect(Set(try await guest.fileList("C:\\work").map(\.name)).count == 1201)
     }
 
     @Test(.timeLimit(.minutes(1)))

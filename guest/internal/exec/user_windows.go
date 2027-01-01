@@ -92,7 +92,7 @@ func startUser(p StartParams) (child, io.WriteCloser, error) {
 			return nil, nil, err
 		}
 	}
-	exe, err := lookPath(p.Argv[0], env)
+	exe, err := lookPath(p.Argv[0], dir, env)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -236,8 +236,9 @@ func envToBlock(env []string) []uint16 {
 }
 
 // lookPath resolves name like CreateProcess would, but against the target
-// user's PATH and PATHEXT rather than the Guest Service's.
-func lookPath(name string, env []string) (string, error) {
+// user's PATH and PATHEXT rather than the Guest Service's, and a relative path
+// against dir, where the command runs.
+func lookPath(name, dir string, env []string) (string, error) {
 	get := func(key string) string {
 		for _, kv := range env {
 			if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, key) {
@@ -264,6 +265,9 @@ func lookPath(name string, env []string) (string, error) {
 		return ""
 	}
 	if strings.ContainsAny(name, `\/:`) {
+		if filepath.VolumeName(name) == "" && !os.IsPathSeparator(name[0]) {
+			name = filepath.Join(dir, name)
+		}
 		if f := try(name); f != "" {
 			return f, nil
 		}

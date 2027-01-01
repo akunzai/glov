@@ -150,17 +150,44 @@ func fromGuest(g guestFS, src, dst string) (copied, error) {
 	return c, getTree(g, src, dst, &c)
 }
 
+// listPart entries fit in an answer, which holds 1 MiB; listParts bounds what
+// a hostile guest can go on answering with.
+const (
+	listPart  = 500
+	listParts = 400
+)
+
+// listDir lists a guest folder in parts. An older Guest Service answers with
+// all of it at once.
+func listDir(g guestFS, dir string) ([]fileEntry, error) {
+	var all []fileEntry
+	var after []byte
+	for range listParts {
+		var list struct {
+			Entries []fileEntry `json:"entries"`
+			Next    []byte      `json:"next"`
+		}
+		if err := g.call("file.list", map[string]any{"path": dir, "after": after, "limit": listPart}, &list); err != nil {
+			return nil, err
+		}
+		all = append(all, list.Entries...)
+		if len(list.Next) == 0 {
+			return all, nil
+		}
+		after = list.Next
+	}
+	return nil, fmt.Errorf("the folder has more than %d entries", listPart*listParts)
+}
+
 func getTree(g guestFS, src, dst string, c *copied) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
 	}
-	var list struct {
-		Entries []fileEntry `json:"entries"`
-	}
-	if err := g.call("file.list", map[string]string{"path": src}, &list); err != nil {
+	entries, err := listDir(g, src)
+	if err != nil {
 		return fmt.Errorf("%s: %w", src, err)
 	}
-	for _, e := range list.Entries {
+	for _, e := range entries {
 		if e.Other || e.Name == "" || e.Name == "." || e.Name == ".." || filepath.Base(e.Name) != e.Name {
 			c.skipped = append(c.skipped, path.Join(src, e.Name))
 			continue

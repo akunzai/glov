@@ -21,7 +21,7 @@ func TestListMarksWhatReadCannotGive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res, err := List(PathParams{dir})
+	res, err := List(ListParams{Path: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,5 +43,22 @@ func TestListMarksWhatReadCannotGive(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("reading a named pipe waits for a writer")
+	}
+}
+
+func TestWriteRefusesANamedPipe(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Write(WriteParams{Path: fifo, Data: []byte("x"), Truncate: true}); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("written")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still opening it")
 	}
 }

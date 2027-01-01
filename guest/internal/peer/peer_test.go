@@ -31,6 +31,7 @@ type host struct {
 	code     int
 	note     string
 	refuse   *proto.Error
+	failRead int // the sync.read, counted down, that fails
 }
 
 func newHost(t *testing.T) *host {
@@ -90,6 +91,9 @@ func (h *host) serve(c net.Conn) {
 			json.Unmarshal(m.Params, &p)
 			p.ID, p.Root = "p", h.root
 			res, err = h.m.Read(p)
+			if h.failRead--; h.failRead == 0 {
+				return // the connection ends
+			}
 		}
 		if h.refuse != nil {
 			err = h.refuse
@@ -251,6 +255,40 @@ func TestSyncIncludesNestedRepositories(t *testing.T) {
 	h.want(map[string]string{"a": "a", "lib/.gitignore": "obj/\n", "lib/x.cs": "x", "lib/obj/built": "keep"})
 }
 
+func TestSyncLeavesASubmoduleThatIsNotCheckedOutAlone(t *testing.T) {
+	h := newHost(t)
+	dir := repo(t, map[string]string{"a": "a"})
+	sub := repo(t, map[string]string{"x": "x"})
+	gitIn(t, sub, "add", ".")
+	gitIn(t, sub, "commit", "-q", "-m", "x")
+	gitIn(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "sub")
+	gitIn(t, dir, "submodule", "--quiet", "deinit", "-f", "sub")
+	put(t, h.root, map[string]string{"sub/x": "x", "old": "drop"})
+	for range 2 {
+		if code, _, errs := h.run(dir, "sync", "win"); code != 0 {
+			t.Fatal(errs)
+		}
+		if got := readAll(t, h.root); got["sub/x"] != "x" || got["a"] != "a" || got["old"] != "" {
+			t.Fatalf("there: %v", got)
+		}
+		os.Remove(filepath.Join(dir, "sub")) // now not even its folder is here
+	}
+}
+
+func TestSyncDeletesBelowAFolderThatWasAFile(t *testing.T) {
+	h := newHost(t)
+	dir := repo(t, map[string]string{"foo": "file"})
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "x")
+	os.Remove(filepath.Join(dir, "foo"))
+	put(t, dir, map[string]string{"foo/a": "a"})
+	put(t, h.root, map[string]string{"foo/a": "a", "foo/b": "stale"})
+	if code, _, errs := h.run(dir, "sync", "win"); code != 0 {
+		t.Fatal(errs)
+	}
+	h.want(map[string]string{"foo/a": "a"})
+}
+
 func TestSyncNeedsARepository(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{{"sync", "win"}, {"sync", "--project", "p", "win"}} {
@@ -325,6 +363,41 @@ func TestCpBringsFilesAndFoldersBack(t *testing.T) {
 	}
 	if code, _, _ := h.run(dir, "cp", "win:nothing", "."); code != 1 {
 		t.Fatalf("exit %d for a missing file", code)
+	}
+}
+
+func TestCpCutShortKeepsTheOldFile(t *testing.T) {
+	h := newHost(t)
+	put(t, h.root, map[string]string{"f": strings.Repeat("x", 2<<20)})
+	dir := repo(t, map[string]string{"f": "old"})
+	if err := os.Chmod(filepath.Join(dir, "f"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.failRead = 2
+	if code, _, _ := h.run(dir, "cp", "win:f", "."); code == 0 {
+		t.Fatal("no failure")
+	}
+	got := readAll(t, dir)
+	maps.DeleteFunc(got, func(p, _ string) bool { return strings.HasPrefix(p, ".git/") })
+	if got["f"] != "old" || len(got) != 1 {
+		t.Fatalf("left %v", slices.Sorted(maps.Keys(got)))
+	}
+	h.failRead = 0
+	if code, _, errs := h.run(dir, "cp", "win:f", "."); code != 0 {
+		t.Fatal(errs)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "f"))
+	if err != nil || fi.Size() != 2<<20 || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v, %v", fi, err)
+	}
+	if err := os.Symlink("g", filepath.Join(dir, "link")); err != nil {
+		t.Skip(err)
+	}
+	put(t, dir, map[string]string{"g": "old"})
+	put(t, h.root, map[string]string{"link": "new"})
+	h.run(dir, "cp", "win:link", ".")
+	if b, _ := os.ReadFile(filepath.Join(dir, "g")); string(b) != "new" {
+		t.Fatalf("written through the link: %q", b)
 	}
 }
 

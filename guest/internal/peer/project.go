@@ -64,6 +64,7 @@ type tree struct {
 	files   map[string]int64 // size by path
 	skipped map[string]string
 	repos   []string // paths of the nested repositories, "" for the top
+	gone    []string // submodules not checked out here
 }
 
 func readTree(top string) (*tree, error) {
@@ -94,6 +95,7 @@ func (t *tree) add(rel string) error {
 	if err != nil {
 		return err
 	}
+	missing := false // something tracked is no file or repository now
 	for name := range strings.SplitSeq(string(out), "\x00") {
 		if name == "" {
 			continue
@@ -105,6 +107,7 @@ func (t *tree) add(rel string) error {
 		fi, err := os.Lstat(filepath.Join(t.top, p))
 		switch {
 		case errors.Is(err, fs.ErrNotExist): // deleted, not committed yet
+			missing = true
 		case err != nil:
 			return err
 		case !windowsPath(p):
@@ -116,6 +119,8 @@ func (t *tree) add(rel string) error {
 				if err := t.add(p); err != nil {
 					return err
 				}
+			} else if err != nil {
+				missing = true
 			}
 		case fi.Mode().IsRegular():
 			t.files[p] = fi.Size()
@@ -123,18 +128,37 @@ func (t *tree) add(rel string) error {
 			t.skipped[p] = "not a regular file"
 		}
 	}
+	if !missing {
+		return nil
+	}
+	if out, err = git(dir, nil, "ls-files", "-z", "--stage"); err != nil {
+		return err
+	}
+	for line := range strings.SplitSeq(string(out), "\x00") {
+		if rest, ok := strings.CutPrefix(line, "160000 "); ok {
+			_, name, _ := strings.Cut(rest, "\t")
+			if p := path.Join(rel, name); !slices.Contains(t.repos, p) {
+				t.gone = append(t.gone, p)
+			}
+		}
+	}
 	return nil
 }
 
 // ignored returns those of paths that .gitignore excludes, whether or not they
 // exist here; a directory's path ends in '/'. A path below a symbolic link here
-// counts too, since git cannot tell: it is left alone.
+// counts too, since git cannot tell: it is left alone. So does one below a
+// submodule that is not checked out here, about which git refuses to answer.
 func (t *tree) ignored(paths []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	links := map[string]bool{}
 	byRepo := map[string][]string{}
 	for _, p := range paths {
 		if t.belowLink(strings.TrimSuffix(p, "/"), links) {
+			out[p] = true
+			continue
+		}
+		if slices.ContainsFunc(t.gone, func(g string) bool { return strings.HasPrefix(p, g+"/") }) {
 			out[p] = true
 			continue
 		}

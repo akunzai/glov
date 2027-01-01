@@ -103,11 +103,11 @@ func TestStatAndList(t *testing.T) {
 		t.Fatalf("stat missing: %+v, %v", s, err)
 	}
 
-	l, err := files.List(files.PathParams{Path: dir})
+	l, err := files.List(files.ListParams{Path: dir})
 	if err != nil || len(l.Entries) != 2 || l.Entries[0].Name != "d" || !l.Entries[0].IsDir || l.Entries[1].Size != 3 {
 		t.Fatalf("list: %+v, %v", l, err)
 	}
-	if _, err := files.List(files.PathParams{Path: filepath.Join(dir, "nope")}); code(t, err) != proto.CodeNotFound {
+	if _, err := files.List(files.ListParams{Path: filepath.Join(dir, "nope")}); code(t, err) != proto.CodeNotFound {
 		t.Fatalf("list missing: %v", err)
 	}
 	if _, err := files.Stat(files.PathParams{}); code(t, err) != proto.CodeInvalidParams {
@@ -131,5 +131,37 @@ func TestRemove(t *testing.T) {
 		if _, err := files.Remove(files.RemoveParams{Path: sub, Recursive: rec}); code(t, err) != proto.CodeNotFound {
 			t.Fatalf("remove missing (recursive=%v): %v", rec, err)
 		}
+	}
+}
+
+func TestListInParts(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	var after []byte
+	parts := 0
+	for {
+		l, err := files.List(files.ListParams{Path: dir, After: after, Limit: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range l.Entries {
+			got += e.Name
+		}
+		parts++
+		if after = l.Next; after == nil {
+			break
+		}
+		os.Remove(filepath.Join(dir, "a")) // hides no other
+	}
+	if got != "abcde" || parts != 3 {
+		t.Fatalf("%q in %d parts", got, parts)
+	}
+	if l, err := files.List(files.ListParams{Path: dir, After: []byte("z"), Limit: 2}); err != nil || len(l.Entries) != 0 || l.Next != nil {
+		t.Fatalf("past the end: %+v, %v", l, err)
 	}
 }
