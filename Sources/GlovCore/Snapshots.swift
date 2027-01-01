@@ -124,6 +124,45 @@ public enum Snapshots {
         guard ok else { throw SnapshotError.invalidName(name) }
     }
 
+    /// Refuses a new snapshot named as one of `known` but for upper and lower case: both would keep their files in the
+    /// one folder that a Mac's file system finds for either.
+    static func requireFree(_ name: String, known: [SnapshotInfo]) throws {
+        if let taken = known.first(where: { $0.name.lowercased() == name.lowercased() }) { throw SnapshotError.exists(taken.name) }
+    }
+
+    /// `requireFree` for QEMU, which takes a name of digits for the ID of another snapshot.
+    static func requireFreeInQEMU(_ name: String, known: [SnapshotInfo]) throws {
+        try requireFree(name, known: known)
+        guard name.contains(where: { !$0.isNumber }) else {
+            throw SnapshotError.failed("\(name) could be the number of another snapshot; give it a name with a letter")
+        }
+    }
+
+    /// QEMU's own ID for snapshot `name` in a `snapshots` array.
+    static func id(of name: String, in snapshots: JSONValue?) -> String? {
+        guard case .array(let items)? = snapshots, case .string(let id)? = items.first(where: { $0["name"] == .string(name) })?["id"] else { return nil }
+        return id
+    }
+
+    /// Refuses to load `name` into a machine when it is another snapshot's ID: QEMU looks for an ID first.
+    static func requireLoadable(_ name: String, in snapshots: JSONValue?) throws {
+        guard case .array(let items)? = snapshots, let other = items.first(where: { $0["id"] == .string(name) }), case .string(let found)? = other["name"],
+              found != name
+        else { return }
+        throw SnapshotError.failed("QEMU would load snapshot \(String(reflecting: found)) for \(String(reflecting: name)), as that is its number; to revert to \(String(reflecting: name)), delete \(String(reflecting: found)) first")
+    }
+
+    /// `requireLoadable` for a stopped VM.
+    public static func requireLoadable(_ config: VMConfig, name: String) async throws {
+        try requireLoadable(name, in: try await imageSnapshots(config))
+    }
+
+    /// Removes what glov keeps beside snapshot `name`, unless one of `known` has the same folder (`requireFree`).
+    fileprivate static func removeFiles(_ config: VMConfig, name: String, known: [SnapshotInfo]) {
+        guard !known.contains(where: { $0.name != name && $0.name.lowercased() == name.lowercased() }) else { return }
+        try? FileManager.default.removeItem(atPath: config.snapshotsDirectory + "/" + name)
+    }
+
     /// Reads the `snapshots` array of `qemu-img info --output=json` or of a QMP block node's `image` (same keys in both).
     public static func parse(_ snapshots: JSONValue?) -> [SnapshotInfo] {
         guard case .array(let items)? = snapshots else { return [] }
@@ -148,10 +187,11 @@ public enum Snapshots {
     }
 
     /// Snapshots of `node` in the reply to QMP `query-named-block-nodes`.
-    public static func parseNamedBlockNodes(_ reply: JSONValue, node: String) -> [SnapshotInfo] {
-        guard case .array(let nodes) = reply else { return [] }
-        guard let n = nodes.first(where: { $0["node-name"] == .string(node) }) else { return [] }
-        return parse(n["image"]?["snapshots"])
+    public static func parseNamedBlockNodes(_ reply: JSONValue, node: String) -> [SnapshotInfo] { parse(blockNodeSnapshots(reply, node: node)) }
+
+    static func blockNodeSnapshots(_ reply: JSONValue, node: String) -> JSONValue? {
+        guard case .array(let nodes) = reply else { return nil }
+        return nodes.first { $0["node-name"] == .string(node) }?["image"]?["snapshots"]
     }
 
     // MARK: stopped VM: qemu-img
@@ -177,8 +217,10 @@ public enum Snapshots {
         return disk
     }
 
-    public static func listStopped(_ config: VMConfig) async throws -> [SnapshotInfo] {
-        try await parseImageInfo(qemuImg(["info", "--output=json", try disk(config)]))
+    public static func listStopped(_ config: VMConfig) async throws -> [SnapshotInfo] { parse(try await imageSnapshots(config)) }
+
+    private static func imageSnapshots(_ config: VMConfig) async throws -> JSONValue? {
+        try JSONDecoder().decode(JSONValue.self, from: try await qemuImg(["info", "--output=json", try disk(config)]))["snapshots"]
     }
 
     private static func tpmCopy(_ config: VMConfig, _ name: String) -> String { config.snapshotsDirectory + "/" + name + "/tpm" }
@@ -233,8 +275,7 @@ public enum Snapshots {
     public static func createStopped(_ config: VMConfig, name: String) async throws {
         try validate(name: name)
         let disk = try disk(config)
-        let existing = try await listStopped(config)
-        if existing.contains(where: { $0.name == name }) { throw SnapshotError.exists(name) }
+        try requireFreeInQEMU(name, known: try await listStopped(config))
         // Left behind by a snapshot of this name deleted outside glov; a disk-only snapshot has no machine to check.
         try? FileManager.default.removeItem(atPath: machinePath(config, name))
         _ = try await qemuImg(["snapshot", "-c", name, disk])
@@ -256,9 +297,11 @@ public enum Snapshots {
     public static func revertStopped(_ config: VMConfig, name: String) async throws {
         try validate(name: name)
         let disk = try disk(config)
-        let known = try await listStopped(config)
+        let listed = try await imageSnapshots(config)
+        let known = parse(listed)
         guard let snapshot = known.first(where: { $0.name == name }) else { throw SnapshotError.notFound(name, known: known.map(\.name)) }
-        _ = try await qemuImg(["snapshot", "-a", name, disk])
+        // By its ID, which `-a` looks for first.
+        _ = try await qemuImg(["snapshot", "-a", id(of: name, in: listed) ?? name, disk])
         guard config.tpm, !snapshot.live else { return }
         let fm = FileManager.default
         let source = tpmCopy(config, name)
@@ -274,7 +317,7 @@ public enum Snapshots {
         let known = try await listStopped(config)
         guard known.contains(where: { $0.name == name }) else { throw SnapshotError.notFound(name, known: known.map(\.name)) }
         _ = try await qemuImg(["snapshot", "-d", name, disk])
-        try? FileManager.default.removeItem(atPath: config.snapshotsDirectory + "/" + name)
+        removeFiles(config, name: name, known: known)
     }
 }
 
@@ -326,7 +369,7 @@ extension VirtualMachine {
     /// the VM's machine changed is refused rather than failing in QEMU. `version` reads a QEMU's version line.
     public func createSnapshot(_ name: String, version: @escaping @Sendable (String) -> String? = VirtualMachine.qemuVersion(of:)) async throws {
         try Snapshots.validate(name: name)
-        if try await listSnapshots().contains(where: { $0.name == name }) { throw SnapshotError.exists(name) }
+        try Snapshots.requireFreeInQEMU(name, known: try await listSnapshots())
         let dir = config.snapshotsDirectory + "/" + name
         try? FileManager.default.removeItem(atPath: dir)
         try await runSnapshotJob("snapshot-save", name: name)
@@ -345,6 +388,7 @@ extension VirtualMachine {
         let known = try await listSnapshots()
         guard let snapshot = known.first(where: { $0.name == name }) else { throw SnapshotError.notFound(name, known: known.map(\.name)) }
         guard snapshot.live else { throw SnapshotError.needsStoppedVM(name) }
+        try Snapshots.requireLoadable(name, in: Snapshots.blockNodeSnapshots(try await qmpClient().execute("query-named-block-nodes"), node: VMConfig.systemNode))
     }
 
     public func deleteSnapshot(_ name: String) async throws {
@@ -352,6 +396,6 @@ extension VirtualMachine {
         let known = try await listSnapshots()
         guard known.contains(where: { $0.name == name }) else { throw SnapshotError.notFound(name, known: known.map(\.name)) }
         try await runSnapshotJob("snapshot-delete", name: name)
-        try? FileManager.default.removeItem(atPath: config.snapshotsDirectory + "/" + name)
+        Snapshots.removeFiles(config, name: name, known: known)
     }
 }
