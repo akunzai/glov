@@ -91,24 +91,26 @@ func (d *Daemon) guestNotify(vm, method string, params jsontext.Value) {
 		slog.Warn("live share watch", "vm", vm, "share", c.ID, "err", c.Error)
 	}
 	d.syncMu.Lock()
-	if st.telling >= maxTelling && !c.Ended {
-		st.lost = true
+	if st.telling >= maxTelling {
+		st.lost, st.lostEnd = true, st.lostEnd || c.Ended
 		d.syncMu.Unlock()
 		return
 	}
 	st.telling++
 	d.syncMu.Unlock()
 	go func() {
-		st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Ended: c.Ended, Error: c.Error})
-		d.syncMu.Lock()
-		st.telling--
-		lost := st.lost && st.telling == 0
-		if lost {
-			st.lost = false
-		}
-		d.syncMu.Unlock()
-		if lost {
-			st.notify(api.NotifyShareChanged, api.ShareChanged{VM: vm, Name: c.ID, Overflow: true})
+		next := api.ShareChanged{VM: vm, Name: c.ID, Paths: c.Paths, Overflow: c.Overflow, Ended: c.Ended, Error: c.Error}
+		for again := true; again; {
+			st.notify(api.NotifyShareChanged, next)
+			d.syncMu.Lock()
+			// The last one out says that some were dropped.
+			if again = st.lost && st.telling == 1; again {
+				next = api.ShareChanged{VM: vm, Name: c.ID, Overflow: true, Ended: st.lostEnd}
+				st.lost, st.lostEnd = false, false
+			} else {
+				st.telling--
+			}
+			d.syncMu.Unlock()
 		}
 	}()
 }

@@ -154,3 +154,27 @@ func TestALiveShareIsHeldByItsAgentWhichGlovdTellsOfChanges(t *testing.T) {
 		t.Errorf("reconcile without an agent = %v", err)
 	}
 }
+
+// A guest floods: what waits for the agent is bounded, and the agent still
+// hears that changes, and the end of a watch, were dropped.
+func TestChangeNoticesWaitingForAnAgentAreBounded(t *testing.T) {
+	gate, got := make(chan struct{}), make(chan api.ShareChanged, 4*maxTelling)
+	d := &Daemon{syncs: map[syncKey]*syncState{{"box", "src"}: {live: true, notify: func(_ string, params any) error {
+		<-gate
+		got <- params.(api.ShareChanged)
+		return nil
+	}}}}
+	for range 2 * maxTelling {
+		d.guestNotify("box", "sync.changed", jsontext.Value(`{"id":"src","ended":true}`))
+	}
+	close(gate)
+	for range maxTelling {
+		<-got
+	}
+	if last := <-got; !last.Overflow || !last.Ended {
+		t.Errorf("the last notice is %+v", last)
+	}
+	if len(got) != 0 {
+		t.Errorf("%d notices more", len(got))
+	}
+}

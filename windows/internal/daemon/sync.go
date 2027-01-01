@@ -44,9 +44,11 @@ type syncState struct {
 	notify func(method string, params any) error
 	// telling are the sync.changed being passed on, guarded by syncMu: the
 	// guest decides how many come. Past maxTelling they are dropped, and lost
-	// makes the next one an overflow.
+	// has the last of them followed by an overflow, which also says whether
+	// the watch ended (lostEnd).
 	telling   int
 	lost      bool
+	lostEnd   bool
 	conflicts []api.ShareLiveConflictParams
 	locks     []string
 	inStep    bool

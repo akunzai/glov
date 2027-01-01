@@ -90,7 +90,7 @@ func (p *Proxy) exchangeToken(guest net.Conn, req request, addrs []netip.Addr, s
 	}
 	values := map[string]string{}
 	for _, name := range plan.Secrets {
-		v, err := p.Value(name)
+		v, err := p.value(name, defined)
 		if err != nil {
 			refuse(&Refusal{Status: 502, Message: err.Error(), Reason: "secret " + name + " unavailable"})
 			return

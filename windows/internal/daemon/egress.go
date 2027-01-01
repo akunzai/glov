@@ -35,7 +35,7 @@ func (d *Daemon) proxy(r store.Record) *egress.Proxy {
 		Log: egress.LogTo(name, filepath.Join(d.Store.Dir(name), egress.LogFile)),
 	}
 	if d.Secrets != nil {
-		p.Secrets, p.Value = d.Secrets.Egress, d.Secrets.Value
+		p.Secrets, p.Value = d.Secrets.Egress, d.Secrets.EgressValue
 		p.TokenEndpoints = func(subscriptions []string) []egress.TokenEndpoint { return tokenEndpoints(name, subscriptions) }
 		p.Keep = func(secret string, hosts []string, value string) error {
 			_, err := d.Secrets.Set(secret, hosts, value, nil, "")

@@ -21,7 +21,7 @@ func repoProxy(t *testing.T, u *upstream, ca *CA, repos []string, nodes map[stri
 	tp.Secrets = func() ([]Secret, error) {
 		return []Secret{{Name: "gh", Hosts: []string{"api.example.com"}, Forge: GitHub}}, nil
 	}
-	tp.Value = func(string) (string, error) { return "tok-REAL", nil }
+	tp.Value = func(Secret) (string, error) { return "tok-REAL", nil }
 	tp.Nodes = func(_ context.Context, host, token string, ids []string) (map[string]string, error) {
 		if host != "api.example.com" || token != "tok-REAL" {
 			t.Errorf("node lookup at %s with %s", host, token)

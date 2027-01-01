@@ -181,12 +181,12 @@ func TestSignInAndRefreshKeepTheTokensOnTheHostAndTheGuestSeesPlaceholders(t *te
 		}
 		return out, nil
 	}
-	tp.Value = func(name string) (string, error) {
+	tp.Value = func(d Secret) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		s, ok := store[name]
+		s, ok := store[d.Name]
 		if !ok {
-			return "", errors.New("no " + name)
+			return "", errors.New("no " + d.Name)
 		}
 		return s.value, nil
 	}

@@ -268,6 +268,26 @@ func (s *Store) Remove(name string) (bool, error) {
 	return true, s.save(all)
 }
 
+// EgressValue is the value of a secret of Egress, refused if the secret was
+// defined anew since: the hosts that were checked may not be its own now.
+func (s *Store) EgressValue(of egress.Secret) (string, error) {
+	// Set replaces value and definition under it.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all, err := s.load()
+	if err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(all, func(d Definition) bool { return d.Name == of.Name })
+	if i < 0 {
+		return "", fmt.Errorf("%w named %s", ErrNotFound, of.Name)
+	}
+	if !slices.Equal(all[i].Hosts, of.Hosts) || all[i].Forge != of.Forge {
+		return "", fmt.Errorf("secret %s was changed meanwhile: try again", of.Name)
+	}
+	return s.value(all[i])
+}
+
 // Value is name's value. Its error names the secret, never a value.
 func (s *Store) Value(name string) (string, error) {
 	d, ok, err := s.Get(name)
@@ -277,6 +297,11 @@ func (s *Store) Value(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%w named %s", ErrNotFound, name)
 	}
+	return s.value(d)
+}
+
+func (s *Store) value(d Definition) (string, error) {
+	name := d.Name
 	v, ok, err := s.Values.Get(name)
 	if err != nil {
 		return "", fmt.Errorf("secret %s: %v", name, err)

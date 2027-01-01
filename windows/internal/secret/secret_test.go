@@ -35,6 +35,25 @@ func TestAStoredSecretKeepsOnlyItsLengthAndEndingInTheFile(t *testing.T) {
 	}
 }
 
+// The egress proxy checked a request's host against the definition before.
+func TestAValueOfASecretDefinedAnewIsNotForTheOldHosts(t *testing.T) {
+	s := store(t)
+	set := func(host, value string) {
+		if _, err := s.Set("k", []string{host}, value, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("a.example.com", "one")
+	checked, _ := s.Egress()
+	if v, err := s.EgressValue(checked[0]); err != nil || v != "one" {
+		t.Fatalf("value %q, %v", v, err)
+	}
+	set("b.example.com", "two")
+	if v, err := s.EgressValue(checked[0]); err == nil || v != "" {
+		t.Errorf("the new value for the old hosts: %v", err)
+	}
+}
+
 func TestACommandSecretIsRefreshedAndNeverStoredAsStored(t *testing.T) {
 	s := store(t)
 	// Absolute on every OS the portable tests run on.

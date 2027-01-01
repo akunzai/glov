@@ -200,7 +200,9 @@ func TestSecretsAreGrantedAndRemovedWithoutAValueEverComingBack(t *testing.T) {
 	if s, err := p.Settings(); err != nil || !slices.Equal(s.Secrets, []string{"anthropic", "gh"}) || p.TLS == nil || p.Value == nil {
 		t.Errorf("the proxy reads %+v, %v (TLS %v)", s.Secrets, err, p.TLS != nil)
 	}
-	if v, err := p.Value("anthropic"); err != nil || v != value {
+	if defined, _ := p.Secrets(); len(defined) == 0 {
+		t.Error("no secrets")
+	} else if v, err := p.Value(defined[0]); err != nil || v != value {
 		t.Error("the proxy cannot read the value")
 	}
 	if err := c.Call(ctx, api.MethodSecretRevoke, api.SecretGrantParams{VM: "box", Names: []string{"other"}}, &g); err == nil || !strings.Contains(err.Error(), "was not granted other") {

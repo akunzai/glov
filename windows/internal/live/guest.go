@@ -22,7 +22,8 @@ const (
 	readChunk   = 512 << 10
 	statPaths   = 512
 	// maxEntries bounds what List keeps in memory: the guest may name any total.
-	maxEntries = 4_000_000
+	maxEntries   = 4_000_000
+	maxListBytes = 1 << 30
 )
 
 // Guest is the guest side of a live share, through the Guest Service:
@@ -80,6 +81,7 @@ type manifestPage struct {
 
 func (g *Guest) List(scope string) (Snapshot, error) {
 	out := Snapshot{}
+	size := 0
 	for received := 0; ; {
 		var page manifestPage
 		if err := g.call("sync.manifest", map[string]any{"subdir": scope, "exclude": g.rules, "links": true, "offset": received}, &page); err != nil {
@@ -90,10 +92,11 @@ func (g *Guest) List(scope string) (Snapshot, error) {
 		}
 		for _, e := range page.Entries {
 			out[e.Path] = e.state()
+			size += len(e.Path) + len(e.Hash)
 		}
 		received += len(page.Entries)
-		if received > maxEntries {
-			return nil, fmt.Errorf("the guest lists more than %d files and folders; exclude some", maxEntries)
+		if received > maxEntries || size > maxListBytes {
+			return nil, fmt.Errorf("the guest lists more than %d files and folders, or %d MiB of names; exclude some", maxEntries, maxListBytes>>20)
 		}
 		if received >= page.Total || len(page.Entries) == 0 {
 			return out, nil
