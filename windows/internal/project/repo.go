@@ -82,9 +82,17 @@ func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", args[0], plain(msg))
+		return strings.TrimSpace(stdout.String()), fmt.Errorf("git %s: %s", command(args), plain(msg))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// command is the git command that args run, after options of git's own.
+func command(args []string) string {
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return args[0]
 }
 
 // fetchGuest fetches from the guest, whose branches land only under
@@ -161,7 +169,8 @@ func (r *Repo) moveReplaced() (moved bool) {
 // Nor its submodules, whatever the owner's git config says: they have no such
 // remote.
 func (r *Repo) pushGuest(ref string, options ...string) error {
-	args := append([]string{"push", "-q", "--no-verify", "--no-recurse-submodules"}, options...)
+	// Nor signed or with push options: the guest's git takes neither.
+	args := append([]string{"-c", "push.pushOption=", "push", "-q", "--no-verify", "--no-signed", "--no-recurse-submodules"}, options...)
 	_, err := r.git(append(args, Remote(r.VM), ref+":"+ref)...)
 	return err
 }
@@ -196,14 +205,16 @@ func (r *Repo) ConfigTrue(key string) bool {
 // guestRepoScript makes $1 the guest's repository of the project as the
 // guest user: a new repository takes pushes to its checked-out branch
 // ($2) into the working tree. It commits as the owner ($3, $4), unsigned:
-// the owner's key stays on Windows. $5 is the host's origin, if any.
+// the owner's key stays on Windows. $5 is the host's origin, if any, $6 its
+// object format, if not git's default. The host may be a shallow clone.
 const guestRepoScript = `set -e
 cd "$1"
 if [ ! -e .git ]; then
-	git init -q
+	git init -q ${6:+"--object-format=$6"}
 	git config receive.denyCurrentBranch updateInstead
 	git symbolic-ref HEAD "refs/heads/$2"
 fi
+git config receive.shallowUpdate true
 git config user.name "$3"
 git config user.email "$4"
 git config commit.gpgsign false
@@ -228,7 +239,11 @@ func (r *Repo) Connect(ctx context.Context, guest string, run GuestRun) error {
 	// placeholder through glov secret instead.
 	origin, _ := r.git("config", "--get", "remote.origin.url")
 	origin = WithoutCredentials(origin)
-	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin}); err != nil {
+	format, _ := r.git("rev-parse", "--show-object-format")
+	if format == "sha1" {
+		format = ""
+	}
+	if code, out, err := run(ctx, "user", []string{"/bin/sh", "-c", guestRepoScript, "sh", guest, branch, name, email, origin, format}); err != nil {
 		return err
 	} else if code != 0 {
 		return fmt.Errorf("setting up the guest's repository exited %d: %s", code, plain(strings.TrimSpace(out)))
@@ -350,10 +365,12 @@ func (r *Repo) landBase(branch string) string {
 // landedRef is the guest's commit last landed whose push back the guest
 // refused, having committed since: the next land takes only what follows
 // it, since a commit whose conflict the owner resolved differs from the
-// guest's.
+// guest's. landedTip is the local branch then: one that lost it since, as
+// after a git reset, may lack what was landed.
 func (r *Repo) landedRef(branch string) string {
 	return "refs/glov-land/" + r.VM + "/" + branch + ".landed"
 }
+func (r *Repo) landedTip(branch string) string { return r.landedRef(branch) + ".tip" }
 
 // Land is glov vm land: the guest's new commits on branch (the current
 // one by default) made again on the local branch, after the owner reviewed
@@ -425,6 +442,15 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 	if err != nil {
 		return err
 	}
+	if len(picks) > 0 {
+		// All from the first on: a later one whose content is there already may
+		// make again what one before it reverts.
+		all, err := r.git("rev-list", "--reverse", "--topo-order", picks[0]+".."+sha, "^"+ours)
+		if err != nil {
+			return err
+		}
+		picks = append(picks[:1], strings.Fields(all)...)
+	}
 	if len(picks) == 0 {
 		if _, err := r.git("merge-base", "--is-ancestor", sha, ours); err == nil {
 			r.say("%s/%s has nothing %s lacks", remote, branch, branch)
@@ -452,8 +478,9 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return err
 	}
 	// cherry-pick keeps each author, makes the owner the committer and
-	// signs as commit.gpgsign says; one already applied is dropped.
-	if _, err := r.git(append([]string{"cherry-pick", "--empty=drop"}, picks...)...); err != nil {
+	// signs as commit.gpgsign says; one already applied is dropped, one that
+	// was empty from the start is not.
+	if _, err := r.git(append([]string{"cherry-pick", "--allow-empty", "--empty=drop"}, picks...)...); err != nil {
 		if r.pickInProgress() {
 			return fmt.Errorf("%v\nthe cherry-pick stopped: fix that in %s and git cherry-pick --continue (or --abort), then glov vm land %s again to give the guest the branch", err, r.Dir, vm)
 		}
@@ -509,6 +536,9 @@ func (r *Repo) landLimit(branch, sha string) string {
 	}
 	if _, err := r.git("merge-base", "--is-ancestor", limit, sha); err != nil {
 		return "" // the guest's branch went another way since
+	}
+	if _, err := r.git("merge-base", "--is-ancestor", r.landedTip(branch), "refs/heads/"+branch); err != nil {
+		return "" // the local one did
 	}
 	return limit
 }
@@ -603,9 +633,11 @@ func (r *Repo) pushBack(branch, sha string) error {
 	r.git("update-ref", "-d", r.landBase(branch))
 	if err != nil {
 		r.git("update-ref", r.landedRef(branch), sha)
+		r.git("update-ref", r.landedTip(branch), ref)
 		return fmt.Errorf("%s is landed here, but the guest did not take it back (it committed since, or has changes not committed): glov vm land %s again lands what it added\n%v", branch, r.VM, err)
 	}
 	r.git("update-ref", "-d", r.landedRef(branch))
+	r.git("update-ref", "-d", r.landedTip(branch))
 	r.Fetch("")
 	r.say("%s is yours now, here and in %s: the agent may push it and open the pull request (new commits there need another glov vm land)", branch, r.VM)
 	return nil

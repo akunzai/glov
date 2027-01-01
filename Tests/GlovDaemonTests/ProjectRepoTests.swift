@@ -379,7 +379,7 @@ import Testing
         } catch {
             #expect("\(error)".hasPrefix("main is landed here, but the guest did not take it back"))
         }
-        #expect(try await landRefs(f) == "refs/glov-land/t/main.landed")
+        #expect(try await landRefs(f) == "refs/glov-land/t/main.landed\nrefs/glov-land/t/main.landed.tip")
         f.log.lines.withLock { $0 = [] }
         try await f.repo.land(branch: nil) { _, _ in true }
         #expect(f.log.text.contains("glov-t/main has 1 commit for main:"))
@@ -437,6 +437,81 @@ import Testing
         #expect(try await landRefs(f).isEmpty)
         try await f.repo.land(branch: nil) { try ProjectRepo.reviewed(now, commit: try #require($1)); return true }
         #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "c.txt\nb.txt\na.txt")
+    }
+
+    /// The owner undid a land that the guest had not taken back.
+    @Test func aLandAfterAResetAsksForTheCommitsAgain() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt", "c.txt"])
+        try Data("dirty\n".utf8).write(to: URL(fileURLWithPath: f.guest + "/a.txt"))
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+        try await Fixture.git(["-C", f.mac, "reset", "-q", "--hard", "HEAD~2"])
+        try await Fixture.git(["-C", f.guest, "checkout", "-q", "a.txt"])
+        let before = try await Fixture.git(["-C", f.guest, "rev-parse", "main"])
+        var asked = false
+        await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in asked = true; return false } }
+        #expect(asked)
+        #expect(try await Fixture.git(["-C", f.guest, "rev-parse", "main"]) == before)
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(FileManager.default.fileExists(atPath: f.mac + "/c.txt"))
+        #expect(try await landRefs(f).isEmpty)
+    }
+
+    @Test(arguments: [false, true]) func aCommitRevertedAndMadeAgainLandsWhole(refused: Bool) async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, ["b.txt"])
+        if refused {
+            try Data("dirty\n".utf8).write(to: URL(fileURLWithPath: f.guest + "/a.txt"))
+            await #expect(throws: ProjectRepo.Failure.self) { try await f.repo.land(branch: nil) { _, _ in true } }
+            try await Fixture.git(["-C", f.guest, "checkout", "-q", "a.txt"])
+        } else {
+            _ = await f.repo.fetch(branch: nil)
+            try await f.commit(f.mac, "own.txt", "own\n")
+            try await Fixture.git(["-C", f.mac, "cherry-pick", "glov-t/main"])
+        }
+        for _ in 0..<2 { try await Fixture.git(["-C", f.guest, "revert", "--no-edit", "HEAD"]) }
+        try await f.repo.land(branch: nil) { _, _ in true }
+        for dir in [f.mac, f.guest] { #expect(FileManager.default.fileExists(atPath: dir + "/b.txt")) }
+    }
+
+    @Test func anEmptyCommitLands() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, [])
+        try await Fixture.git(["-C", f.guest, "commit", "-q", "--allow-empty", "-m", "trigger CI"])
+        try await f.commit(f.guest, "b.txt", "b\n")
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(try await Fixture.git(["-C", f.mac, "log", "--format=%s", "main"]) == "b.txt\ntrigger CI\na.txt")
+    }
+
+    /// Push options and signed pushes, which the guest's git does not take, from a shallow clone.
+    @Test func theOwnersPushSettingsAndAShallowCloneKeepNothingFromTheGuest() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await f.commit(f.mac, "b.txt", "b\n")
+        let source = f.root + "/source"
+        try FileManager.default.moveItem(atPath: f.mac, toPath: source)
+        try await Fixture.git(["clone", "-q", "--depth", "1", "file://" + source, f.mac])
+        for (key, value) in [("remote.glov-t.url", f.guest), ("remote.glov-t.fetch", "+refs/heads/*:refs/remotes/glov-t/*"), ("push.pushOption", "ci.skip"), ("push.gpgSign", "true")] {
+            try await Fixture.git(["-C", f.mac, "config", key, value])
+        }
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        #expect(f.log.text.contains("pushed main to the guest"), "\(f.log.text)")
+    }
+
+    @Test func aSHA256ProjectReachesTheGuest() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        for dir in [f.mac, f.guest] { try FileManager.default.removeItem(atPath: dir) }
+        try FileManager.default.createDirectory(atPath: f.guest, withIntermediateDirectories: true)
+        try await Fixture.git(["init", "-q", "-b", "main", "--object-format=sha256", f.mac])
+        try await f.commit(f.mac, "a.txt", "one\n")
+        try await Fixture.git(["-C", f.mac, "remote", "add", "glov-t", f.guest])
+        #expect(try await f.run(["/bin/sh", "-c", ProjectGit.guestRepoScript, "sh", f.guest, "main", "Owner", "owner@example.com", "", "sha256"], "user").code == 0)
+        _ = await f.repo.push(guest: f.guest, run: f.run)
+        #expect(f.log.text.contains("pushed main to the guest"), "\(f.log.text)")
     }
 
     // MARK: glov vm delete

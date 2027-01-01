@@ -467,7 +467,7 @@ func TestAGuestThatCommittedMeanwhileKeepsItsBranch(t *testing.T) {
 	p.guestCommits("b.txt")
 	p.refused(p.Land("", func(string, string) error { p.commit(p.guest, "c.txt", "c\n"); return nil }),
 		"main is landed here, but the guest did not take it back")
-	if got := p.landRefs(); got != "refs/glov-land/t/main.landed" {
+	if got := p.landRefs(); got != "refs/glov-land/t/main.landed\nrefs/glov-land/t/main.landed.tip" {
 		t.Errorf("land state %q", got)
 	}
 	p.log = nil
@@ -665,4 +665,111 @@ func TestPushesToTheGuestLeaveSubmodulesAlone(t *testing.T) {
 	p.in(p.Dir, "config", "push.recurseSubmodules", "check")
 	p.push()
 	p.said("pushed main to the guest")
+}
+
+// The owner undid a land that the guest had not taken back.
+func TestALandAfterAResetAsksForTheCommitsAgain(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits("b.txt", "c.txt")
+	p.write(p.guest, "a.txt", "dirty\n")
+	p.refused(p.Land("", agree), "the guest did not take it back")
+	p.in(p.Dir, "reset", "-q", "--hard", "HEAD~2")
+	p.in(p.guest, "checkout", "-q", "a.txt")
+	before := p.in(p.guest, "rev-parse", "main")
+	p.log = nil
+	asked := false
+	p.Land("", func(string, string) error { asked = true; return errors.New("no") })
+	p.said("glov-t/main has 2 commits for main:")
+	if !asked || p.in(p.guest, "rev-parse", "main") != before {
+		t.Errorf("asked %v, guest at %s", asked, p.in(p.guest, "log", "--oneline", "main"))
+	}
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.read(p.Dir, "c.txt"); got == "" || p.landRefs() != "" {
+		t.Errorf("c.txt %q, land state %q", got, p.landRefs())
+	}
+}
+
+func TestACommitRevertedAndMadeAgainLandsWhole(t *testing.T) {
+	t.Parallel()
+	again := func(p *pair) {
+		p.Helper()
+		for range 2 {
+			p.in(p.guest, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "revert", "--no-edit", "HEAD")
+		}
+		if err := p.Land("", agree); err != nil {
+			p.Fatal(err)
+		}
+		for _, dir := range []string{p.Dir, p.guest} {
+			if _, err := os.Stat(filepath.Join(dir, "b.txt")); err != nil {
+				p.Error(err)
+			}
+		}
+	}
+	picked := newPair(t)
+	picked.guestCommits("b.txt")
+	picked.Fetch("")
+	picked.commit(picked.Dir, "own.txt", "own\n")
+	picked.in(picked.Dir, "cherry-pick", "glov-t/main")
+	again(picked)
+
+	refused := newPair(t)
+	refused.guestCommits("b.txt")
+	refused.write(refused.guest, "a.txt", "dirty\n")
+	refused.refused(refused.Land("", agree), "the guest did not take it back")
+	refused.in(refused.guest, "checkout", "-q", "a.txt")
+	again(refused)
+}
+
+func TestAnEmptyCommitLands(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.guestCommits()
+	p.in(p.guest, "commit", "-q", "--allow-empty", "-m", "trigger CI")
+	p.commit(p.guest, "b.txt", "b\n")
+	if err := p.Land("", agree); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.in(p.Dir, "log", "--format=%s", "main"); got != "b.txt\ntrigger CI\na.txt" {
+		t.Errorf("main has %q", got)
+	}
+}
+
+func TestAPushToTheGuestNeedsNothingItsGitLacks(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.in(p.Dir, "config", "push.pushOption", "ci.skip")
+	p.in(p.Dir, "config", "push.gpgSign", "true")
+	p.push()
+	p.said("pushed main to the guest")
+}
+
+func TestAShallowOrSHA256ProjectReachesTheGuest(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.commit(p.Dir, "b.txt", "b\n")
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	p.in(p.Dir, "clone", "-q", "--depth", "1", "file://"+filepath.ToSlash(p.Dir), shallow)
+	sha256 := t.TempDir()
+	p.in(sha256, "init", "-q", "-b", "main", "--object-format=sha256")
+	p.commit(sha256, "b.txt", "b\n")
+	for _, dir := range []string{shallow, sha256} {
+		p.Dir, p.guest = dir, filepath.ToSlash(t.TempDir())
+		if err := p.Connect(t.Context(), p.guest, func(ctx context.Context, as string, argv []string) (int, string, error) {
+			if as == "system" {
+				return 0, "", nil
+			}
+			return p.run(ctx, as, argv)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p.in(dir, "remote", "set-url", "glov-t", p.guest)
+		p.guestCommits("c.txt")
+		p.said("pushed main to the guest")
+		if err := p.Land("", agree); err != nil {
+			t.Error(err)
+		}
+	}
 }
