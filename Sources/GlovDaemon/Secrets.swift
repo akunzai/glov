@@ -1,7 +1,6 @@
 import Foundation
 import GlovCore
 import GlovDaemonAPI
-import Synchronization
 
 /// The secrets the owner named on this Mac (`glov secret`), in `<home>/secrets.json`: each one's source and the hosts it
 /// is bound to. Values never enter the file: a Keychain secret's value lives in `values`, a command secret's is the
@@ -144,10 +143,14 @@ actor SecretBroker {
         process.terminationHandler = { _ in exit.yield(); exit.finish() }
         do { try process.run() } catch { throw CommandFailure(description: "cannot run \(argv[0])") }
         // Whichever is first: its end, or the time limit. A child of the command that holds stdout open outlives it, and
-        // its thread waits on until that ends.
+        // the thread that reads waits on until that ends.
         let (ended, end) = AsyncStream<Data?>.makeStream()
         let reading = out.fileHandleForReading
-        Thread.detachNewThread { end.yield(reading.readDataToEndOfFile()) }
+        Task {
+            let data = await Blocking.run { reading.readDataToEndOfFile() }
+            for await _ in exited {}
+            end.yield(data)
+        }
         let watchdog = Task {
             try await Task.sleep(for: timeout)
             end.yield(nil)
@@ -156,10 +159,13 @@ actor SecretBroker {
         var output: Data?
         for await data in ended { output = data; break }
         guard let data = output else {
-            if process.isRunning { process.terminate() }
+            process.terminate()
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
             throw CommandFailure(description: "\(argv[0]) did not finish within \(timeout)")
         }
-        for await _ in exited {}
         guard process.terminationStatus == 0 else { throw CommandFailure(description: "\(argv[0]) exited with status \(process.terminationStatus)") }
         var text = String(decoding: data, as: UTF8.self)
         while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }

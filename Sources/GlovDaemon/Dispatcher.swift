@@ -1005,10 +1005,11 @@ public actor Dispatcher {
         return (profiles(config), Set(config.egress?.subscriptions ?? []))
     }
 
-    /// The profile of `harness`, one VM `name` was created with that has a subscription sign-in.
+    /// The profile of `harness`, one VM `name` has, that has a subscription sign-in. One it is signed in to counts too: a
+    /// revert takes a harness off the list and keeps the sign-in, which the owner must be able to end.
     private func subscriptionProfile(_ name: String, _ harness: String) throws -> (HarnessProfile, HarnessProfile.Subscription) {
         let config = try isolatedConfig(name)
-        guard (config.harnesses ?? []).contains(harness), let profile = harnessProfiles.first(where: { $0.name == harness }) else {
+        guard (config.harnesses ?? []).contains(harness) || config.egress?.subscriptions?.contains(harness) == true, let profile = harnessProfiles.first(where: { $0.name == harness }) else {
             throw RPCError(code: RPCError.failed, message: "VM \(name) has no harness \(harness): its harnesses are \((config.harnesses ?? []).joined(separator: ", ")), see glov vm harness list")
         }
         guard let sub = profile.subscription else { throw RPCError(code: RPCError.failed, message: "harness \(harness) has no subscription sign-in") }

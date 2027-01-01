@@ -107,6 +107,16 @@ import Testing
         await f.cleanup()
     }
 
+    /// A revert takes a harness added since its snapshot off the list, and keeps the sign-in.
+    @Test func aSignInOfAHarnessNoLongerListedCanBeEnded() async throws {
+        let f = try await Fixture()
+        #expect(try await f.call(Method.secretLogin, Params.SecretLogin(vm: "box", harness: "claude", value: "VALUE")).error == nil)
+        _ = try f.home.update("box") { $0.harnesses?.removeAll { $0 == "claude" } }
+        #expect(try await f.call(Method.secretLogout, Params.SecretLogin(vm: "box", harness: "claude")).error == nil)
+        #expect(try f.home.loadConfig("box").egress?.subscriptions?.contains("claude") != true)
+        await f.cleanup()
+    }
+
     @Test func aHarnessTheVMLacksIsRefused() async throws {
         let f = try await Fixture()
         let message = try await f.call(Method.secretLogin, Params.SecretLogin(vm: "box", harness: "antigravity")).error?.message

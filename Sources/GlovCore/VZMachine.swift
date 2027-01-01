@@ -49,10 +49,13 @@ public enum VZConfiguration {
         let reading = pipe.fileHandleForReading
         Thread.detachNewThread {
             var left = limit
-            while let data = try? reading.read(upToCount: 1 << 16), !data.isEmpty {
+            // A pool per read: this thread has no other, and would keep every buffer until the VM stops.
+            while autoreleasepool(invoking: {
+                guard let data = try? reading.read(upToCount: 1 << 16), !data.isEmpty else { return false }
                 if left > 0 { try? file.write(contentsOf: data.prefix(left)) }
                 left -= min(left, data.count)
-            }
+                return true
+            }) {}
         }
         return pipe.fileHandleForWriting
     }

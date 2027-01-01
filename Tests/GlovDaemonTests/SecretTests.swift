@@ -181,6 +181,8 @@ import Testing
         await #expect { try await SecretBroker.run(["/bin/sleep", "30"], timeout: .milliseconds(200)) } throws: { "\($0)".contains("did not finish") }
         let started = ContinuousClock.now
         await #expect { try await SecretBroker.run(["/bin/sh", "-c", "sleep 20 & wait"], timeout: .milliseconds(200)) } throws: { "\($0)".contains("did not finish") }
+        // One that closes stdout and stays is no less over its limit.
+        await #expect { try await SecretBroker.run(["/bin/sh", "-c", "echo x; exec >&-; sleep 20"], timeout: .milliseconds(200)) } throws: { "\($0)".contains("did not finish") }
         #expect(ContinuousClock.now - started < .seconds(10), "waited for the command's own child")
         await #expect { try await SecretBroker.run(["/nonexistent"], timeout: .seconds(1)) } throws: { "\($0)" == "cannot run /nonexistent" }
     }
