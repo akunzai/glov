@@ -97,8 +97,10 @@ public struct ProjectRepo: Sendable {
     /// guest's, and glov keeps it from following the guest's `.gitmodules` into submodule fetches.
     private func fetchGuest() async throws {
         let fetch = { _ = try await git(["-c", "fetch.recurseSubmodules=false", "fetch", "-q", remote], limit: fetchLimit) }
+        let started = ContinuousClock.now
         do { try await fetch() } catch {
-            guard await moveReplaced() else { throw error }
+            // Not after the limit: whoever waits for this waited long enough.
+            guard ContinuousClock.now - started < fetchLimit, await moveReplaced() else { throw error }
             try await fetch()
         }
     }
