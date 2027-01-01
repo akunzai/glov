@@ -16,6 +16,8 @@ actor SecretBroker {
     private let values: any ValueStore
     private let runner: Runner
     private let now: @Sendable () -> ContinuousClock.Instant
+    /// Secrets whose value is being replaced: the file has the definition before until the value is in place.
+    private var changing: [String: Int] = [:]
     private var cache: [String: (value: String, until: ContinuousClock.Instant)] = [:]
 
     init(home: GlovHome, values: any ValueStore, runner: @escaping Runner = SecretBroker.run, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
@@ -43,8 +45,14 @@ actor SecretBroker {
         definition.ending = SecretEntry.ending(of: value)
         guard !value.isEmpty else { throw RPCError(code: RPCError.invalidParams, message: "secret \(name): the value is empty") }
         let values = values
+        changing[name, default: 0] += 1
+        defer { changed(name) }
         try await Blocking.run { try values.set(name, value) }
-        try save(definition)
+        do { try save(definition) } catch {
+            // Else the value would go to the hosts of the definition before.
+            _ = try? await Blocking.run { try values.remove(name) }
+            throw error
+        }
     }
 
     /// Records a command secret, replacing any secret by that name (and its Keychain value).
@@ -69,9 +77,27 @@ actor SecretBroker {
         return true
     }
 
+    private func changed(_ name: String) {
+        changing[name] = changing[name].flatMap { $0 > 1 ? $0 - 1 : nil }
+    }
+
     // MARK: Values
 
-    /// The value of `name`, for the egress proxy. Errors name the secret, never a value or a command's output.
+    /// The value of a secret for the egress proxy, which checked a request against `checked`: refused if the secret was
+    /// defined anew since, as its hosts may be others now.
+    func value(_ checked: SecretDefinition) async throws -> String {
+        func same() throws -> Bool {
+            guard changing[checked.name] == nil, let now = try definition(checked.name) else { return false }
+            return now.hosts == checked.hosts && now.forge == checked.forge
+        }
+        let again = RPCError(code: RPCError.failed, message: "secret \(checked.name) was changed meanwhile: try again")
+        guard try same() else { throw again }
+        let value = try await value(checked.name)
+        guard try same() else { throw again }
+        return value
+    }
+
+    /// The value of `name`. Errors name the secret, never a value or a command's output.
     func value(_ name: String) async throws -> String {
         guard let definition = try definition(name) else { throw RPCError(code: RPCError.failed, message: "no secret named \(name)") }
         switch definition.source {
@@ -88,6 +114,10 @@ actor SecretBroker {
                 throw RPCError(code: RPCError.failed, message: "secret \(name): \(error)")
             }
             guard !value.isEmpty else { throw RPCError(code: RPCError.failed, message: "secret \(name): \(argv[0]) printed nothing") }
+            // Redefined while the command ran: its value is not for the hosts the name has now.
+            guard try self.definition(name) == definition else {
+                throw RPCError(code: RPCError.failed, message: "secret \(name) was changed while its command ran: try again")
+            }
             cache[name] = (value, now() + Self.ttl)
             return value
         }

@@ -167,6 +167,15 @@ struct InterceptSetup: Sendable {
     let request: EgressProxy.Request
     let granted: [String]
     let definitions: [SecretDefinition]
+
+    /// A secret's value as `definitions` has the secret.
+    @Sendable func value(of name: String) async throws -> String {
+        guard let definition = definitions.first(where: { $0.name == name }) else {
+            throw RPCError(code: RPCError.failed, message: "no secret named \(name)")
+        }
+        return try await proxy.secretValue(definition)
+    }
+
     /// The subscription token endpoints on this host.
     let endpoints: [TokenExchange.Endpoint]
     let tls: EgressTLS
@@ -327,7 +336,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
         case .success(let r): request = r
         }
         phase = .waiting
-        let value = setup.proxy.secretValue, resolve = setup.proxy.resolveNodes, requestHost = setup.request.host
+        let value = setup.value(of:), resolve = setup.proxy.resolveNodes, requestHost = setup.request.host
         context.eventLoop.makeFutureWithTask { () -> String? in
             var nodes: [String: String?] = [:]
             if !request.nodeIDs.isEmpty {
@@ -413,7 +422,7 @@ final class InterceptHeadHandler: ChannelInboundHandler, RemovableChannelHandler
     private func fetch(
         _ context: ChannelHandlerContext, _ plan: SecretSubstitution.Plan, body: (([String: String]) -> Data?)? = nil
     ) {
-        let value = setup.proxy.secretValue
+        let value = setup.value(of:)
         let names = plan.secrets
         context.eventLoop.makeFutureWithTask { () -> Result<[String: String], SecretSubstitution.Refusal> in
             var values: [String: String] = [:]

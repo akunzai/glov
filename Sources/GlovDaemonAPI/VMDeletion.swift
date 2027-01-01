@@ -24,6 +24,8 @@ public enum VMDeletion {
         let dir = home.directory(of: name)
         let action = running ? "Stop and delete" : "Delete"
         guard confirm("\(action) VM \(name) and everything in \(dir)\(config?.storage.map { " and \($0)" } ?? "") (disk, secrets, snapshots)? This cannot be undone. [y/N] ") else { return .declined }
+        // Started while the question waited, by an MCP client or in another terminal.
+        if !running, try await isRunning(name) { throw ProvisionError("VM \(name) was started meanwhile, so it was not deleted: stop it first (glov vm stop \(name))") }
         if running {
             try await (stop ?? { try await Self.forceStop($0, in: home) })(name)
         }

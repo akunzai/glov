@@ -168,6 +168,13 @@ import Testing
         #expect(refused?.description.contains("--force") == true)
         #expect(!asked && !stopped && FileManager.default.fileExists(atPath: home.directory(of: "a")))
 
+        // Started while the question waited.
+        var starts = false
+        await #expect(throws: ProvisionError.self) {
+            _ = try await VMDeletion.delete("a", in: home, isRunning: { _ in starts }, stop: { _ in stopped = true }, confirm: { _ in starts = true; return true })
+        }
+        #expect(!stopped && FileManager.default.fileExists(atPath: home.directory(of: "a")))
+
         // Declining --force leaves the running VM untouched.
         var prompt = ""
         let declined = try await VMDeletion.delete(
