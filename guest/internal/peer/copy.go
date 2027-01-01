@@ -197,7 +197,12 @@ func (s *session) fetch(root *os.Root, from, local string) (int64, error) {
 				return 0, asRemote(err)
 			}
 			if f == nil { // only once there is something to write
-				if f, err = root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, mode); err != nil {
+				f, err = root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, mode)
+				if name != local && errors.Is(err, fs.ErrPermission) { // the folder takes no new file; the old one may take the content
+					name = local
+					f, err = root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, mode)
+				}
+				if err != nil {
 					return 0, err
 				}
 			}

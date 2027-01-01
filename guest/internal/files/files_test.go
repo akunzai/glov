@@ -142,9 +142,10 @@ func TestListInParts(t *testing.T) {
 		}
 	}
 	var got string
-	offset, parts := 0, 0
+	var after []byte
+	parts := 0
 	for {
-		l, err := files.List(files.ListParams{Path: dir, Offset: offset, Limit: 2})
+		l, err := files.List(files.ListParams{Path: dir, After: after, Limit: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,14 +153,15 @@ func TestListInParts(t *testing.T) {
 			got += e.Name
 		}
 		parts++
-		if offset = l.Next; offset == 0 {
+		if after = l.Next; after == nil {
 			break
 		}
+		os.Remove(filepath.Join(dir, "a")) // hides no other
 	}
 	if got != "abcde" || parts != 3 {
 		t.Fatalf("%q in %d parts", got, parts)
 	}
-	if l, err := files.List(files.ListParams{Path: dir, Offset: 9, Limit: 2}); err != nil || len(l.Entries) != 0 || l.Next != 0 {
+	if l, err := files.List(files.ListParams{Path: dir, After: []byte("z"), Limit: 2}); err != nil || len(l.Entries) != 0 || l.Next != nil {
 		t.Fatalf("past the end: %+v, %v", l, err)
 	}
 }

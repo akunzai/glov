@@ -66,7 +66,7 @@ change.
 | `exec.stdin` | `{pid, data, eof?: bool}` | `{}` |
 | `exec.kill` | `{pid}` | `{}` (the `exec.exit` notification still follows) |
 | `file.stat` | `{path}` | `{exists, isDir, size, mtime}`; a missing path is `{exists: false, isDir: false, size: 0, mtime: null}`, not an error |
-| `file.list` | `{path, offset?, limit?}` | `{entries: [{name, isDir, size, mtime, other?}], next?}`; `next` is the offset to go on from when `limit` left entries out; `other: true` is what `file.read` cannot give: a link to a folder or to nothing, a special file, a name that is not UTF-8 |
+| `file.list` | `{path, limit?, after?}` | `{entries: [{name, isDir, size, mtime, other?}], next?}`; `next`, when `limit` left entries out, is the `after` that gives the rest (base64, opaque); `other: true` is what `file.read` cannot give: a link to a folder or to nothing, a special file, a name that is not UTF-8 |
 | `file.read` | `{path, offset, length}` (length ≤ 524288) | `{data, eof}` |
 | `file.write` | `{path, offset, data, truncate?: bool, mkdirs?: bool}` | `{size}` (file size after the write) |
 | `file.remove` | `{path, recursive?: bool}` | `{}` |

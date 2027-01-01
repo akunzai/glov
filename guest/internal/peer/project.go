@@ -64,7 +64,7 @@ type tree struct {
 	files   map[string]int64 // size by path
 	skipped map[string]string
 	repos   []string // paths of the nested repositories, "" for the top
-	gone    []string // what git tracks here that is no file or repository now: a submodule not checked out, say
+	gone    []string // submodules not checked out here
 }
 
 func readTree(top string) (*tree, error) {
@@ -95,6 +95,7 @@ func (t *tree) add(rel string) error {
 	if err != nil {
 		return err
 	}
+	missing := false // something tracked is no file or repository now
 	for name := range strings.SplitSeq(string(out), "\x00") {
 		if name == "" {
 			continue
@@ -106,7 +107,7 @@ func (t *tree) add(rel string) error {
 		fi, err := os.Lstat(filepath.Join(t.top, p))
 		switch {
 		case errors.Is(err, fs.ErrNotExist): // deleted, not committed yet
-			t.gone = append(t.gone, p)
+			missing = true
 		case err != nil:
 			return err
 		case !windowsPath(p):
@@ -119,12 +120,26 @@ func (t *tree) add(rel string) error {
 					return err
 				}
 			} else if err != nil {
-				t.gone = append(t.gone, p)
+				missing = true
 			}
 		case fi.Mode().IsRegular():
 			t.files[p] = fi.Size()
 		default:
 			t.skipped[p] = "not a regular file"
+		}
+	}
+	if !missing {
+		return nil
+	}
+	if out, err = git(dir, nil, "ls-files", "-z", "--stage"); err != nil {
+		return err
+	}
+	for line := range strings.SplitSeq(string(out), "\x00") {
+		if rest, ok := strings.CutPrefix(line, "160000 "); ok {
+			_, name, _ := strings.Cut(rest, "\t")
+			if p := path.Join(rel, name); !slices.Contains(t.repos, p) {
+				t.gone = append(t.gone, p)
+			}
 		}
 	}
 	return nil

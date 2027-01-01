@@ -275,6 +275,20 @@ func TestSyncLeavesASubmoduleThatIsNotCheckedOutAlone(t *testing.T) {
 	}
 }
 
+func TestSyncDeletesBelowAFolderThatWasAFile(t *testing.T) {
+	h := newHost(t)
+	dir := repo(t, map[string]string{"foo": "file"})
+	gitIn(t, dir, "add", ".")
+	gitIn(t, dir, "commit", "-q", "-m", "x")
+	os.Remove(filepath.Join(dir, "foo"))
+	put(t, dir, map[string]string{"foo/a": "a"})
+	put(t, h.root, map[string]string{"foo/a": "a", "foo/b": "stale"})
+	if code, _, errs := h.run(dir, "sync", "win"); code != 0 {
+		t.Fatal(errs)
+	}
+	h.want(map[string]string{"foo/a": "a"})
+}
+
 func TestSyncNeedsARepository(t *testing.T) {
 	h := newHost(t)
 	for _, args := range [][]string{{"sync", "win"}, {"sync", "--project", "p", "win"}} {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -52,16 +53,18 @@ type Entry struct {
 
 type ListParams struct {
 	Path string `json:"path"`
-	// Limit is the most entries to answer with, from the Offset-th on; 0 for
-	// all of them, which an older host asks for.
-	Offset int `json:"offset"`
-	Limit  int `json:"limit"`
+	// Limit is the most entries to answer with; 0 for all of them, which an
+	// older host asks for.
+	Limit int `json:"limit"`
+	// After is the Next of the answer to go on from.
+	After []byte `json:"after"`
 }
 
 type ListResult struct {
 	Entries []Entry `json:"entries"`
-	// Next is the offset to go on from when the limit left entries out.
-	Next int `json:"next,omitzero"`
+	// Next is the last name when the limit left some out: not a count, as
+	// entries may come and go meanwhile, and not text, as it may not be UTF-8.
+	Next []byte `json:"next,omitempty"`
 }
 
 // List lists a directory. A name that is not UTF-8, which JSON cannot carry, has
@@ -70,18 +73,21 @@ func List(p ListParams) (ListResult, error) {
 	if err := needPath(p.Path); err != nil {
 		return ListResult{}, err
 	}
-	if p.Offset < 0 || p.Limit < 0 {
-		return ListResult{}, proto.Errorf(proto.CodeInvalidParams, "offset and limit must be >= 0")
+	if p.Limit < 0 {
+		return ListResult{}, proto.Errorf(proto.CodeInvalidParams, "limit must be >= 0")
 	}
 	des, err := os.ReadDir(p.Path)
 	if err != nil {
 		return ListResult{}, proto.FromOS(err)
 	}
 	res := ListResult{Entries: []Entry{}}
-	des = des[min(p.Offset, len(des)):]
+	if len(p.After) > 0 { // ReadDir sorts by name
+		i := sort.Search(len(des), func(i int) bool { return des[i].Name() > string(p.After) })
+		des = des[i:]
+	}
 	if p.Limit > 0 && len(des) > p.Limit {
 		des = des[:p.Limit]
-		res.Next = p.Offset + p.Limit
+		res.Next = []byte(des[p.Limit-1].Name())
 	}
 	for _, de := range des {
 		fi, err := de.Info()

@@ -46,6 +46,7 @@ func (g *memGuest) call(method string, params, result any) error {
 		Offset   int    `json:"offset"`
 		Length   int    `json:"length"`
 		Limit    int    `json:"limit"`
+		After    []byte `json:"after"`
 		Data     []byte `json:"data"`
 		Truncate bool   `json:"truncate"`
 		Mkdirs   bool   `json:"mkdirs"`
@@ -69,9 +70,11 @@ func (g *memGuest) call(method string, params, result any) error {
 			}
 		}
 		slices.SortFunc(entries, func(a, b map[string]any) int { return strings.Compare(a["name"].(string), b["name"].(string)) })
-		next := 0
-		if entries = entries[min(p.Offset, len(entries)):]; p.Limit > 0 && len(entries) > p.Limit {
-			entries, next = entries[:p.Limit], p.Offset+p.Limit
+		entries = slices.DeleteFunc(entries, func(e map[string]any) bool { return e["name"].(string) <= string(p.After) })
+		var next []byte
+		if p.Limit > 0 && len(entries) > p.Limit {
+			entries = entries[:p.Limit]
+			next = []byte(entries[p.Limit-1]["name"].(string))
 		}
 		res = map[string]any{"entries": entries, "next": next}
 	case "file.read":

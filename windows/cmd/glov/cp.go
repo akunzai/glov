@@ -150,24 +150,33 @@ func fromGuest(g guestFS, src, dst string) (copied, error) {
 	return c, getTree(g, src, dst, &c)
 }
 
-// listDir lists a guest folder in parts, as an answer holds 1 MiB. An older
-// Guest Service answers with all of it at once.
+// listPart entries fit in an answer, which holds 1 MiB; listParts bounds what
+// a hostile guest can go on answering with.
+const (
+	listPart  = 500
+	listParts = 400
+)
+
+// listDir lists a guest folder in parts. An older Guest Service answers with
+// all of it at once.
 func listDir(g guestFS, dir string) ([]fileEntry, error) {
 	var all []fileEntry
-	for offset := 0; ; {
+	var after []byte
+	for range listParts {
 		var list struct {
 			Entries []fileEntry `json:"entries"`
-			Next    int         `json:"next"`
+			Next    []byte      `json:"next"`
 		}
-		if err := g.call("file.list", map[string]any{"path": dir, "offset": offset, "limit": 500}, &list); err != nil {
+		if err := g.call("file.list", map[string]any{"path": dir, "after": after, "limit": listPart}, &list); err != nil {
 			return nil, err
 		}
 		all = append(all, list.Entries...)
-		if list.Next <= offset {
+		if len(list.Next) == 0 {
 			return all, nil
 		}
-		offset = list.Next
+		after = list.Next
 	}
+	return nil, fmt.Errorf("the folder has more than %d entries", listPart*listParts)
 }
 
 func getTree(g guestFS, src, dst string, c *copied) error {

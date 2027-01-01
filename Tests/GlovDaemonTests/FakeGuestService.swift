@@ -245,9 +245,11 @@ final class FakeGuestService: @unchecked Sendable {
             }
             // A hostile guest can name entries anything.
             entries += hostileEntries
-            let offset = int(p["offset"]), limit = int(p["limit"])
+            // `next` is opaque to the host: here, how many it has.
+            let offset = Int(String(decoding: Data(base64Encoded: str(p["after"])) ?? Data(), as: UTF8.self)) ?? 0, limit = int(p["limit"])
             guard limit > 0, entries.count > offset + limit else { return respond(fd, id, result: ["entries": .array(Array(entries.dropFirst(offset)))]) }
-            respond(fd, id, result: ["entries": .array(Array(entries[offset..<offset + limit])), "next": .int(offset + limit)])
+            let next = JSONValue.string(Data("\(offset + limit)".utf8).base64EncodedString())
+            respond(fd, id, result: ["entries": .array(Array(entries[offset..<offset + limit])), "next": next])
         case "file.read":
             if int(p["offset"]) == droppedFileReadOffset, droppedFileReads > 0 { droppedFileReads -= 1; break }
             if int(p["offset"]) == failedFileReadOffset {
