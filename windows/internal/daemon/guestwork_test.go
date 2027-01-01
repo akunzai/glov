@@ -29,7 +29,7 @@ func TestNoWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 		return call(api.MethodShareSyncBegin, api.ShareSyncBeginParams{VM: "dev", Name: "proj"}, nil)
 	}
 
-	busy, done := d.work.update("dev", noJobs)
+	busy, _, done := d.work.update("dev", noJobs)
 	if len(busy) != 0 {
 		t.Fatalf("busy = %q", busy)
 	}
@@ -50,16 +50,16 @@ func TestNoWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 
 	must(exec())
 	must(sync())
-	busy, done = d.work.update("dev", func() int { return 2 })
+	busy, live, done := d.work.update("dev", func() int { return 2 })
 	done()
-	if want := []string{"2 exec jobs", "share sync live", "share sync proj"}; !slices.Equal(busy, want) {
-		t.Errorf("busy = %q, want %q", busy, want)
+	if want := []string{"2 exec jobs", "share sync proj"}; !slices.Equal(busy, want) || !slices.Equal(live, []string{"live"}) {
+		t.Errorf("busy = %q, want %q; live = %q", busy, want, live)
 	}
 	must(call(api.MethodShareSyncEnd, api.ShareSyncEndParams{VM: "dev", Name: "proj"}, nil))
-	busy, done = d.work.update("dev", noJobs)
+	busy, live, done = d.work.update("dev", noJobs)
 	done()
-	if want := []string{"share sync live"}; !slices.Equal(busy, want) {
-		t.Errorf("busy after the sync = %q, want %q", busy, want)
+	if len(busy) != 0 || !slices.Equal(live, []string{"live"}) {
+		t.Errorf("after the sync busy = %q, live = %q", busy, live)
 	}
 }
 
@@ -80,7 +80,7 @@ func TestAnUpdateStopsOnlyItsVMsWork(t *testing.T) {
 	if len(stopped) != 1 || <-stopped != "a" {
 		t.Error("cutOff returned before a's work ended, or ended b's")
 	}
-	busy, done := w.update("b", noJobs)
+	busy, _, done := w.update("b", noJobs)
 	defer done()
 	if len(busy) != 1 {
 		t.Errorf("b's work = %q", busy)
@@ -108,7 +108,7 @@ func TestSettingsBeingAppliedAreWorkAnUpdateWouldCutOff(t *testing.T) {
 		runner.mu.Lock()
 		runner.execOut = func([]string) (string, int) {
 			var done func()
-			during, done = d.work.update("box", noJobs)
+			during, _, done = d.work.update("box", noJobs)
 			done()
 			return "", 0
 		}
@@ -117,7 +117,7 @@ func TestSettingsBeingAppliedAreWorkAnUpdateWouldCutOff(t *testing.T) {
 		if !slices.Equal(during, []string{want}) {
 			t.Errorf("busy meanwhile = %q, want %q", during, want)
 		}
-		busy, done := d.work.update("box", noJobs)
+		busy, _, done := d.work.update("box", noJobs)
 		done()
 		if len(busy) != 0 {
 			t.Errorf("busy after it = %q", busy)

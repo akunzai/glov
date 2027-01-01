@@ -64,7 +64,7 @@ Guest logs: Windows `C:\ProgramData\glov\guest-service.log`; Linux `glov exec <v
 | `share sync` prints nothing for minutes | Hashing, or blocked on a file a guest process holds open | `glov share status <vm> --watch` from another terminal: the file whose bytes stop growing is the culprit |
 | `share sync` fails: "the guest is not listing, yet its listing never reached the host" | A message between host and guest was lost (cause unconfirmed); seen after hours of syncs under Mac memory pressure | Sync again; if it repeats, `glov vm reboot <vm>` |
 | "a sync of share X is already running" after killing the client | The guest side outlived the client | Retry once; if it persists, `glov vm stop <vm> && glov vm start <vm>` |
-| `guest update` refuses: jobs, sync or mount in progress | glov will not interrupt managed work | Wait, or `--force` (interrupts jobs, cancels a sync) |
+| `guest update` refuses: jobs, sync or mount in progress | glov will not interrupt managed work | Wait, or `--force` (interrupts jobs, cancels a sync). A live share never ends: use `--force`, and it goes on after the update |
 
 A reboot or stop/start interrupts everything on that VM, including another agent's runs. Confirm nothing else is using it and announce the restart before running it. Every row that needed a restart or a workaround gets a bug report (see the main skill).
 

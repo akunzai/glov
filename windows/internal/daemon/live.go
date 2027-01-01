@@ -53,7 +53,7 @@ func (d *Daemon) liveBegin(conn *syncConn, notify func(string, any) error, calle
 	if d.syncs == nil {
 		d.syncs = map[syncKey]*syncState{}
 	}
-	d.syncs[k] = &syncState{conn: conn, done: d.work.hold(r.Name, "share sync "+s.Name), id: r.ID, label: s.Name, root: s.GuestPath(), stage: api.StageLive, started: time.Now(), live: true, notify: notify, disk: r.Disk}
+	d.syncs[k] = &syncState{conn: conn, done: d.work.holdLive(r.Name, s.Name), id: r.ID, label: s.Name, root: s.GuestPath(), stage: api.StageLive, started: time.Now(), live: true, notify: notify, disk: r.Disk}
 	slog.Info("live share started", "vm", r.Name, "share", s.Name)
 	return api.ShareSyncBegun{VM: r.Name, Share: api.NewShareInfo(s), Disk: r.Disk}, nil
 }

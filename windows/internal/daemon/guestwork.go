@@ -24,6 +24,7 @@ type guestWork struct {
 type guestTask struct {
 	vm, what string
 	stop     func()
+	live     bool // what is the name of a live share
 }
 
 // start counts what as work in vm's guest until done is called, or refuses it
@@ -35,16 +36,23 @@ func (w *guestWork) start(vm, what string, stop func()) (done func(), err error)
 	if w.updating[vm] {
 		return nil, fmt.Errorf("the Guest Service of VM %s is being updated: try again in a minute", vm)
 	}
-	return w.add(&guestTask{vm, what, stop}), nil
+	return w.add(&guestTask{vm: vm, what: what, stop: stop}), nil
 }
 
-// hold is start for work that is never refused: a live share, whose agent
-// watches again once the Guest Service is back, and the settings glovd applies
-// when a Guest Service answers, the updated one included.
+// hold is start for work that is never refused: the settings glovd applies when
+// a Guest Service answers, the updated one included.
 func (w *guestWork) hold(vm, what string) (done func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.add(&guestTask{vm: vm, what: what})
+}
+
+// holdLive is hold for a live share, which does not end by itself and whose
+// agent watches again once the Guest Service is back.
+func (w *guestWork) holdLive(vm, share string) (done func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.add(&guestTask{vm: vm, what: share, live: true})
 }
 
 // add registers t; w.mu is held.
@@ -61,25 +69,31 @@ func (w *guestWork) add(t *guestTask) (done func()) {
 }
 
 // update refuses new work in vm's guest until done is called, and returns the
-// work that is under way. jobs counts the VM's running exec jobs.
-func (w *guestWork) update(vm string, jobs func() int) (busy []string, done func()) {
+// work that is under way, and apart from it the names of the live shares, which
+// waiting does not end. jobs counts the VM's running exec jobs.
+func (w *guestWork) update(vm string, jobs func() int) (busy, live []string, done func()) {
 	w.mu.Lock()
 	if w.updating == nil {
 		w.updating = map[string]bool{}
 	}
 	w.updating[vm] = true
 	for t := range w.running {
-		if t.vm == vm {
+		switch {
+		case t.vm != vm:
+		case t.live:
+			live = append(live, t.what)
+		default:
 			busy = append(busy, t.what)
 		}
 	}
 	w.mu.Unlock()
 	slices.Sort(busy)
+	slices.Sort(live)
 	// Counted last: a start that ended before the loop has its job by now.
 	if n := jobs(); n > 0 {
 		busy = append([]string{count(n, "exec job")}, busy...)
 	}
-	return busy, func() {
+	return busy, live, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		delete(w.updating, vm)

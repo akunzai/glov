@@ -206,12 +206,10 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	if have == want {
 		return api.GuestUpdated{From: from, To: from}, nil
 	}
-	busy, done := d.work.update(r.Name, func() int { return d.VMs.ExecRunning(r.ID) })
+	busy, live, done := d.work.update(r.Name, func() int { return d.VMs.ExecRunning(r.ID) })
 	defer done()
-	if len(busy) > 0 && !p.Force {
-		return api.GuestUpdated{}, proto.Errorf(proto.CodeInvalidParams,
-			"VM %s is busy (%s), which restarting the Guest Service cuts off: wait for it, or glov vm guest update %s --force",
-			r.Name, strings.Join(busy, ", "), r.Name)
+	if !p.Force && len(busy)+len(live) > 0 {
+		return api.GuestUpdated{}, proto.Errorf(proto.CodeInvalidParams, "%s", updateRefusal(r.Name, busy, live))
 	}
 	before := *gs.ConnectionID
 	if err := d.stageGuest(ctx, r, bin, want); err != nil {
@@ -248,6 +246,21 @@ func (d *Daemon) guestUpdate(ctx context.Context, caller string, p api.GuestUpda
 	}
 	slog.Info("Guest Service updated", "vm", r.Name, "from", from, "to", to)
 	return api.GuestUpdated{Updated: true, From: from, To: to}, nil
+}
+
+// updateRefusal says why an update of vm needs --force: busy ends by itself,
+// the live shares do not.
+func updateRefusal(vm string, busy, live []string) string {
+	force := "glov vm guest update " + vm + " --force"
+	shares := strings.Join(live, ", ")
+	if len(busy) == 0 {
+		return fmt.Sprintf("VM %s keeps live shares in step (%s), which go on after the update: %s", vm, shares, force)
+	}
+	msg := fmt.Sprintf("VM %s is busy (%s), which restarting the Guest Service cuts off: wait for it, or %s", vm, strings.Join(busy, ", "), force)
+	if len(live) > 0 {
+		msg += fmt.Sprintf("; its live shares (%s) need --force too, and go on after the update", shares)
+	}
+	return msg
 }
 
 // stageGuest writes bin to stagedGuest, makes it executable and checks it.

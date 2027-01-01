@@ -636,7 +636,7 @@ func TestASyncWritesBelowItsOwnFolderOnly(t *testing.T) {
 		want(t, "a second sync", p.caller("box").failure("peer.sync", obj{"vm": "win11", "project": project}),
 			"a sync or copy of project "+project+" is already running on VM win11")
 	}
-	busy, done := p.d.work.update("win11", noJobs)
+	busy, _, done := p.d.work.update("win11", noJobs)
 	done()
 	want(t, "a Guest Service update", strings.Join(busy, ", "), "sync of box's project app")
 	c.c.Close()
@@ -854,7 +854,7 @@ func TestARestartedGuestServiceEndsThePeerCommand(t *testing.T) {
 
 func TestNoPeerWorkStartsDuringAGuestServiceUpdate(t *testing.T) {
 	p := newPeerFixture(t)
-	_, done := p.d.work.update("win11", noJobs)
+	_, _, done := p.d.work.update("win11", noJobs)
 	for method, params := range map[string]obj{"peer.exec": execOf("x"), "peer.sync": app} {
 		wantIn(t, method, p.caller("box").failure(method, params), "is being updated")
 	}
@@ -867,7 +867,7 @@ func TestAGuestServiceUpdateStopsPeerCommandsFirst(t *testing.T) {
 	p.r.script = hold
 	c := p.caller("box")
 	c.ok("peer.exec", execOf("sleep"))
-	busy, done := p.d.work.update("win11", noJobs)
+	busy, _, done := p.d.work.update("win11", noJobs)
 	defer done()
 	want(t, "busy", strings.Join(busy, ", "), "a command of box")
 	p.d.work.cutOff("other")
@@ -899,7 +899,7 @@ func TestAForcedUpdateStopsPeerCommandsAndRefusesNewOnesUntilItEnds(t *testing.T
 	ended.ok("peer.exec", execOf("true"))
 	ended.next()
 	p.eventually(func() bool {
-		busy, done := p.d.work.update("win11", noJobs)
+		busy, _, done := p.d.work.update("win11", noJobs)
 		done()
 		return len(busy) == 0
 	})
