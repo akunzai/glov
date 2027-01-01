@@ -25,7 +25,8 @@ struct EgressProxy: Sendable {
     let tls: EgressTLS?
     /// Every secret defined on the Mac, and one secret's value (docs/networking.md "Secrets").
     let secretDefinitions: @Sendable () throws -> [SecretDefinition]
-    let secretValue: @Sendable (String) async throws -> String
+    /// The value of one of `secretDefinitions`, as it was checked.
+    let secretValue: @Sendable (SecretDefinition) async throws -> String
     /// Keeps a token from a subscription's token endpoint answer as a secret bound to the hosts given.
     let storeSecret: @Sendable (_ name: String, _ hosts: [String], _ value: String) async throws -> Void
     /// The repository (`owner/name`) of each GitHub node ID, nil for a node of no repository (a user); throws for one
@@ -37,7 +38,7 @@ struct EgressProxy: Sendable {
         localAddresses: @escaping @Sendable () -> [String] = EgressNet.localAddresses, connect: @escaping @Sendable (String, Int) -> Int32? = EgressNet.connect,
         log: @escaping @Sendable (EgressRecord) -> Void, tls: EgressTLS? = nil,
         secretDefinitions: @escaping @Sendable () throws -> [SecretDefinition] = { [] },
-        secretValue: @escaping @Sendable (String) async throws -> String = { throw RPCError(code: RPCError.failed, message: "no secret named \($0)") },
+        secretValue: @escaping @Sendable (SecretDefinition) async throws -> String = { throw RPCError(code: RPCError.failed, message: "no secret named \($0.name)") },
         storeSecret: @escaping @Sendable (String, [String], String) async throws -> Void = { name, _, _ in
             throw RPCError(code: RPCError.failed, message: "cannot keep secret \(name)")
         },

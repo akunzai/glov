@@ -192,6 +192,18 @@ import Testing
         #expect(try await broker.value("s") == "new")
     }
 
+    /// The egress proxy checked a request's host against the definition before.
+    @Test func aValueOfASecretDefinedAnewIsNotForTheOldHosts() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let broker = SecretBroker(home: home, values: MemoryValues())
+        try await broker.set("s", hosts: ["a.example.com"], value: "one")
+        let checked = try #require(try await broker.definition("s"))
+        #expect(try await broker.value(checked) == "one")
+        try await broker.set("s", hosts: ["b.example.com"], value: "two")
+        await #expect(throws: RPCError.self) { _ = try await broker.value(checked) }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func theRunnerReturnsStdoutAndReportsOnlyTheExitStatus() async throws {
         #expect(try await SecretBroker.run(["/bin/echo", "hello"], timeout: .seconds(5)) == "hello")

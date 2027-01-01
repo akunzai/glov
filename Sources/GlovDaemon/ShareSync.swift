@@ -164,13 +164,13 @@ extension VMGuestService {
     }
 
     /// What a guest's list may hold: it names any total, and glovd keeps the list in memory.
-    private static let maxGuestEntries = 4_000_000
+    private static let maxGuestEntries = 4_000_000, maxGuestListBytes = 1 << 30
 
     private func guestManifest(_ share: VMConfig.Share, subdir: String, excludes: ShareExcludes, verify: Bool) async throws -> GuestTree {
         var params = GuestServiceClient.SyncManifest(
             id: share.name, root: share.guestPath, subdir: subdir, verify: verify, exclude: excludes.rules, offset: 0)
         var tree = GuestTree()
-        var received = 0
+        var received = 0, size = 0
         while true {
             params.offset = received
             // The first page walks and hashes the guest tree; the Guest Service answers heartbeats meanwhile, and sync.status
@@ -182,6 +182,7 @@ extension VMGuestService {
             let page = try await received == 0 ? watchingProgress(share, request) : request()
             if received == 0 { tree.hashed = page.hashed }
             for e in page.entries {
+                size += e.path.utf8.count + e.hash.utf8.count
                 if e.dir {
                     tree.dirs.insert(e.path)
                 } else {
@@ -189,8 +190,8 @@ extension VMGuestService {
                 }
             }
             received += page.entries.count
-            guard received <= Self.maxGuestEntries else {
-                throw RPCError(code: RPCError.failed, message: "the guest lists more than \(Self.maxGuestEntries) files and folders in share \(share.name); exclude some")
+            guard received <= Self.maxGuestEntries, size <= Self.maxGuestListBytes else {
+                throw RPCError(code: RPCError.failed, message: "the guest lists more than \(Self.maxGuestEntries) files and folders, or too many bytes of names, in share \(share.name); exclude some")
             }
             if received >= page.total || page.entries.isEmpty { return tree }
         }
