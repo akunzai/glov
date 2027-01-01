@@ -223,7 +223,7 @@ func (s *Store) Set(name string, hosts []string, value string, command []string,
 
 // Refresh replaces a Command secret's value with what its command just
 // printed.
-func (s *Store) Refresh(name, value string) (Definition, error) {
+func (s *Store) Refresh(name, value string, command []string) (Definition, error) {
 	// Under the lock, so a Set or Remove meanwhile is not undone.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -241,6 +241,8 @@ func (s *Store) Refresh(name, value string) (Definition, error) {
 		return Definition{}, fmt.Errorf("%w named %s", ErrNotFound, name)
 	case d.Source != Command:
 		return Definition{}, fmt.Errorf("secret %s is not taken from a command: store it again with glov secret set %s", name, name)
+	case command != nil && !slices.Equal(command, d.Command):
+		return Definition{}, fmt.Errorf("secret %s was given another command meanwhile: refresh it again", name)
 	case value == "":
 		return Definition{}, fmt.Errorf("secret %s: %s printed nothing", name, filepath.Base(d.Command[0]))
 	}

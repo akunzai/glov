@@ -43,19 +43,22 @@ func TestACommandSecretIsRefreshedAndNeverStoredAsStored(t *testing.T) {
 	if err != nil || d.Source != Command || d.Length != 0 || !slices.Equal(d.Command, argv) {
 		t.Fatalf("definition %+v, %v", d, err)
 	}
-	if _, err := s.Refresh("gh", "second"); err != nil {
+	if _, err := s.Refresh("gh", "second", nil); err != nil {
 		t.Fatal(err)
 	}
 	if v, _ := s.Value("gh"); v != "second" {
 		t.Errorf("Value after refresh = %q", v)
 	}
-	if _, err := s.Refresh("gh", ""); err == nil || !strings.Contains(err.Error(), "gh.exe printed nothing") {
+	if _, err := s.Refresh("gh", "old", []string{"other.exe"}); err == nil || !strings.Contains(err.Error(), "another command") {
+		t.Errorf("a value of the command before = %v", err)
+	}
+	if _, err := s.Refresh("gh", "", nil); err == nil || !strings.Contains(err.Error(), "gh.exe printed nothing") {
 		t.Errorf("empty refresh: %v", err)
 	}
 	if _, err := s.Set("npm", []string{"registry.npmjs.org"}, "x", nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Refresh("npm", "y"); err == nil || !strings.Contains(err.Error(), "glov secret set npm") {
+	if _, err := s.Refresh("npm", "y", nil); err == nil || !strings.Contains(err.Error(), "glov secret set npm") {
 		t.Errorf("refreshing a stored secret: %v", err)
 	}
 	if _, err := s.Set("rel", []string{"github.com"}, "x", []string{"gh", "auth", "token"}, ""); err == nil {

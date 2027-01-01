@@ -81,7 +81,7 @@ func (d *Daemon) secretRefresh(caller string, p api.SecretParams) (api.Secret, e
 	if d.Secrets == nil {
 		return api.Secret{}, errNoSecrets
 	}
-	def, err := d.Secrets.Refresh(p.Name, p.Value)
+	def, err := d.Secrets.Refresh(p.Name, p.Value, p.Command)
 	if errors.Is(err, secret.ErrNotFound) {
 		return api.Secret{}, proto.Errorf(proto.CodeNotFound, "no secret named %s", p.Name)
 	}
