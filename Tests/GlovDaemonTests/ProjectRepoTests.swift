@@ -100,6 +100,31 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: f.mac + "/b.txt"))
     }
 
+    @Test func aBranchReplacedByOnesBelowItIsKeptAside() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        #expect(await f.repo.push(guest: f.guest, run: f.run) == "main")
+        try await Fixture.git(["-C", f.guest, "branch", "feature"])
+        #expect(await f.repo.fetch(branch: nil))
+        try await Fixture.git(["-C", f.guest, "branch", "-D", "feature"])
+        try await Fixture.git(["-C", f.guest, "branch", "feature/x"])
+        #expect(await f.repo.fetch(branch: nil), "\(f.log.text)")
+        let refs = try await Fixture.git(["-C", f.mac, "for-each-ref", "--format=%(refname)", "refs/remotes/glov-t/"])
+        #expect(refs.contains("refs/remotes/glov-t/feature/x") && refs.contains("refs/remotes/glov-t/feature-glov-replaced-"))
+    }
+
+    @Test func aFetchEndsWithAGuestThatDoesNotAnswer() async throws {
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await Fixture.git(["-C", f.mac, "config", "protocol.ext.allow", "always"])
+        try await Fixture.git(["-C", f.mac, "remote", "set-url", "glov-t", "ext::sleep 30"])
+        var repo = f.repo
+        repo.fetchLimit = .milliseconds(300)
+        let started = ContinuousClock.now
+        #expect(await !repo.fetch(branch: nil))
+        #expect(ContinuousClock.now - started < .seconds(15))
+    }
+
     /// A pre-push hook of the Mac's is for its forges: git-lfs's would try to upload to the guest and fail the push.
     @Test func thePushToTheGuestRunsNoPrePushHook() async throws {
         let f = try await Fixture()

@@ -173,6 +173,38 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aValueOfTheDefinitionBeforeIsNotUsedForTheNew() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let (running, started) = AsyncStream<Void>.makeStream(), (redefined, goOn) = AsyncStream<Void>.makeStream()
+        let broker = SecretBroker(home: home, values: MemoryValues(), runner: { argv, _ in
+            guard argv[0] == "/old" else { return "new" }
+            started.yield()
+            for await _ in redefined { break }
+            return "old"
+        })
+        try await broker.source("s", hosts: ["a.example.com"], command: ["/old"])
+        let value = Task { try await broker.value("s") }
+        for await _ in running { break }
+        try await broker.source("s", hosts: ["b.example.com"], command: ["/new"])
+        goOn.yield()
+        await #expect(throws: RPCError.self) { _ = try await value.value }
+        #expect(try await broker.value("s") == "new")
+    }
+
+    /// The egress proxy checked a request's host against the definition before.
+    @Test func aValueOfASecretDefinedAnewIsNotForTheOldHosts() async throws {
+        let home = GlovHome(path: try shortTempDir())
+        defer { try? FileManager.default.removeItem(atPath: home.path) }
+        let broker = SecretBroker(home: home, values: MemoryValues())
+        try await broker.set("s", hosts: ["a.example.com"], value: "one")
+        let checked = try #require(try await broker.definition("s"))
+        #expect(try await broker.value(checked) == "one")
+        try await broker.set("s", hosts: ["b.example.com"], value: "two")
+        await #expect(throws: RPCError.self) { _ = try await broker.value(checked) }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func theRunnerReturnsStdoutAndReportsOnlyTheExitStatus() async throws {
         #expect(try await SecretBroker.run(["/bin/echo", "hello"], timeout: .seconds(5)) == "hello")
         await #expect { try await SecretBroker.run(["/bin/sh", "-c", "echo LEAKED; echo LEAKED >&2; exit 3"], timeout: .seconds(5)) } throws: { error in

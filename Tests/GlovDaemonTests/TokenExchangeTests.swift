@@ -139,7 +139,7 @@ import Testing
             egress: { .init(allow: ["auth.openai.com", "chatgpt.com"], secrets: ["box.codex.access", "box.codex.refresh"], subscriptions: ["codex"]) },
             resolve: { _, _ in ["93.184.215.14"] }, localAddresses: { [] }, connect: { _, _ in EgressNet.connect("127.0.0.1", port) },
             log: { r in lines.withLock { $0.append(r.line) } }, tls: tls, secretDefinitions: { store.definitions },
-            secretValue: { name in try store.values.withLock { try #require($0[name]).value } },
+            secretValue: { d in try store.values.withLock { try #require($0[d.name]).value } },
             storeSecret: { name, hosts, value in
                 if failing.withLock({ $0 }) { throw CancellationError() }
                 store.values.withLock { $0[name] = (hosts, value) }
