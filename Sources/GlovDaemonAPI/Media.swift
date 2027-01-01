@@ -47,6 +47,24 @@ protocol MediaDownloads {
 }
 
 extension MediaDownloads {
+    /// Waits for another process that downloads into `cache`, whose index and partial files are shared; the lock lasts
+    /// until the descriptor is closed.
+    func lockCache() throws -> Int32 {
+        try FileManager.default.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let fd = open(cache + "/.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+        log("waiting for another download into \(cache)")
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else {
+                let error = errno
+                close(fd)
+                throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
+            }
+        }
+        return fd
+    }
+
     /// Downloads `url` to `path` through `path.partial` (resuming it), and moves it into place only when its digest is
     /// `expected`; on a mismatch the partial file is deleted, so the next run starts over.
     func downloadVerified<H: HashFunction>(_ url: URL, to path: String, expected: String, _ hash: H.Type, _ name: String) throws {

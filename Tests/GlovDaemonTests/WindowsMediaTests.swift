@@ -249,7 +249,7 @@ import Testing
         let name = "PowerShell-\(WindowsMedia.powerShellVersion)-win-arm64.msi"
         var m = tests.media(files: [name: Data("fake msi".utf8)])
         #expect(throws: MediaError.self, "not the pinned file") { try m.powerShellMSI() }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: tests.cache).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: tests.cache) == [".lock"])
 
         m.powerShellSHA256 = "dd557c41cb30d23430bc0631c468632f6e27d7f17bc22b1057a275b078f1e687"
         let msi = try m.powerShellMSI()

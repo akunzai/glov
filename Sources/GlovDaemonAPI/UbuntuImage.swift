@@ -65,7 +65,8 @@ public struct UbuntuImage: MediaDownloads {
     /// The verified image in the cache, downloading the newest build first when it is not there yet.
     public func image() throws -> String {
         let fm = FileManager.default
-        try fm.createDirectory(atPath: cache, withIntermediateDirectories: true)
+        let lock = try lockCache()
+        defer { close(lock) }
         let index = cache + "/index"
         try? fm.removeItem(atPath: index)
         try fm.createDirectory(atPath: index, withIntermediateDirectories: true)

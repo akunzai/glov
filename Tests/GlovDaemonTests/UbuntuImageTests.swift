@@ -112,6 +112,22 @@ struct UbuntuSignatureTests {
     let calls = ToolCalls()
     init() throws { cache = try shortTempDir() }
 
+    /// `glov claude` for the first time in two projects.
+    @Test func twoFirstRunsAtOnceBothGetTheImage() async throws {
+        defer { try? FileManager.default.removeItem(atPath: cache) }
+        nonisolated(unsafe) var m = ubuntu()
+        let download = m.download
+        m.download = { url, path in
+            Thread.sleep(forTimeInterval: 0.05)
+            try download(url, path)
+        }
+        async let a = offPool { try m.image() }
+        async let b = offPool { try m.image() }
+        let (first, second) = try await (a, b)
+        #expect(first == second)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: first)) == Self.imageBytes)
+    }
+
     /// Fakes the network and gnupg: downloads append the file's bytes (`image` for the image, a SHA256SUMS listing
     /// `listed`), glov-image reports a good signature unless `badSignature`.
     func ubuntu(image: Data = imageBytes, listed: Data = imageBytes, badSignature: Bool = false, failImage: Bool = false) -> UbuntuImage {
@@ -158,7 +174,7 @@ struct UbuntuSignatureTests {
         #expect(downloads == [UbuntuImage.metaReleaseURL.absoluteString, Self.base + "SHA256SUMS", Self.base + "SHA256SUMS.gpg", Self.base + Self.imageName])
         let verify = try #require(calls.list.first { $0.0 == "glov-image" })
         #expect(verify.1 == ["verify-ubuntu", cache + "/index/SHA256SUMS", cache + "/index/SHA256SUMS.gpg"])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: cache).sorted() == [sha])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache).sorted().filter { $0 != ".lock" } == [sha])
         #expect(try FileManager.default.contentsOfDirectory(atPath: cache + "/" + sha) == [Self.imageName])
     }
 
