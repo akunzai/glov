@@ -310,7 +310,7 @@ const tokenChars = "abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
 
 // parse reads a CONNECT or an absolute-form http:// request.
 func parse(head []byte) (request, bool) {
-	if !utf8.Valid(head) {
+	if !utf8.Valid(head) || bareLineEnd(head) {
 		return request{}, false
 	}
 	lines := strings.Split(string(head), "\r\n")

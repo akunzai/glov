@@ -410,9 +410,10 @@ private repository answers it `401`, after which git asks its credential helper 
 - An issue's or merge request's paths that lead to other repositories are refused: GitHub's `timeline`, `sub_issues`,
   `sub_issue`, `parent` and `dependencies`; GitLab's `links`, `related_merge_requests`, `closed_by`, `move`, `clone`,
   `closes_issues`, `related_issues`, `blocks` and `blockees`. So is GitHub's `compare` with `owner:branch`, a fork's
-  branch, and GitLab's `repository/compare`, whose `from_project_id` names another project. A request target may hold only visible ASCII without `#`.
-  The body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names,
-  and starts a commit from the project its `start_project` names.
+  branch, and GitLab's `repository/compare` and single templates, whose `from_project_id` and
+  `source_template_project_id` name another project. A request target may hold only visible ASCII without `#`. The
+  body of a REST request is not read: GitLab opens a merge request in the project its `target_project_id` names, and
+  starts a commit from the project its `start_project` names.
 - GitHub GraphQL (`/graphql`, `/api/graphql`) is read whole (at most 256 KiB, with a `Content-Length`), parsed, and
   sent on only when every part passes; a query the proxy cannot parse is refused, as are a query string, a
   block string (`"""`: pass the text in a variable), several operations without an `operationName`, more than 64

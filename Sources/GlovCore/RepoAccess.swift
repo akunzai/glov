@@ -173,6 +173,10 @@ public enum RepoAccess {
             if rest.count >= 2, rest[0].lowercased() == "repository", noFormat(rest[1].lowercased()) == "compare" {
                 return .unknown("GitLab's repository/compare may read another project (from_project_id); compare with git")
             }
+            // So may one template (`source_template_project_id`); their list may not.
+            if rest.count >= 3, rest[0].lowercased() == "templates" {
+                return .unknown("a GitLab template may be another project's (source_template_project_id); read it with git")
+            }
             return .repo(parts.joined(separator: "/").lowercased())
         }
         guard let s = segments(path) else { return oddPath }
