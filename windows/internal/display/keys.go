@@ -88,7 +88,11 @@ func textKeys(text string) ([][]rdp.Key, error) {
 // "ctrl+alt+delete".
 func chordKeys(chord string) ([]rdp.Key, error) {
 	var keys []rdp.Key
-	for part := range strings.SplitSeq(chord, "+") {
+	parts := strings.Split(chord, "+")
+	if n := len(parts); n > 1 && parts[n-1] == "" && parts[n-2] == "" { // the key +, as in "ctrl++"
+		parts = append(parts[:n-2], "+")
+	}
+	for _, part := range parts {
 		if k, ok := named[strings.ToLower(part)]; ok {
 			keys = append(keys, k)
 			continue
