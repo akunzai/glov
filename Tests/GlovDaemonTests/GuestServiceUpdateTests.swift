@@ -151,14 +151,14 @@ import Testing
             i.agent = .init(state: restarting ? "connecting" : "ready", os: fake.os, version: "0.0-fake", connectionID: "\(fake.accepted)")
             return i
         }
-        u.timeout = 10
+        u.timeout = 60  // a loaded CI runner has kept these tests waiting for over 40 s
         u.pollInterval = .milliseconds(50)
         return u
     }
 
     private func started(_ f: GuestServiceFixture) -> [String] { f.fake.requests("exec.start").map { "\($0["argv"] ?? [])" } }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func checksBundledGuestServiceOncePerConnectionAndRefreshesAfterReconnect() async throws {
         let root = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: root) }
@@ -196,18 +196,18 @@ import Testing
         #expect(f.fake.requests("file.write").isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func confirmsSameVersionRestartEvenWhenNoPollSeesGuestServiceDisconnect() async throws {
         let f = try await GuestServiceFixture(running: true)
         defer { f.cleanup() }
         let u = try update(f, binary: pe(machine: 0xAA64))
         guest(f, os: "windows", staged: try GuestServiceBinary.sha256(path: u.binary), fastRestart: true)
         let outcome: GuestServiceUpdate.Outcome = try await f.client.call(
-            Method.guestServiceUpdate, Params.GuestService(vm: "win11", binary: u.binary, timeout: 10))
+            Method.guestServiceUpdate, Params.GuestService(vm: "win11", binary: u.binary, timeout: 60))
         #expect(outcome == .updated(from: "0.0-fake", to: "0.0-fake"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func stoppedAndDisabledVMStatusAlwaysExplainsUnknown() async throws {
         for enabled in [true, false] {
             let f = try await GuestServiceFixture(agent: enabled)
@@ -220,7 +220,7 @@ import Testing
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func linuxSharesAreCheckedAgainAfterUpdatingTheGuestService() async throws {
         let home = GlovHome(path: try shortTempDir())
         defer { try? FileManager.default.removeItem(atPath: home.path) }
@@ -246,13 +246,13 @@ import Testing
         let a = VMGuestService(config: config, guestServiceDirectory: home.path + "/guest-services")
         await a.start()
         await eventually { await a.status().shares?.first?.state == "mounted" }
-        _ = try await a.updateGuestService(.init(vm: "lin", binary: binary, timeout: 10), home: home)
+        _ = try await a.updateGuestService(.init(vm: "lin", binary: binary, timeout: 60), home: home)
         await eventually { await a.status().shares?.first?.state != "mounting" }
         #expect(await a.status().shares?.first?.state == "mounted")
         await a.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func daemonRejectsBusyUpdatesAndForceStillBlocksNewJobs() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -279,7 +279,7 @@ import Testing
     }
 
     /// The old service may know no leases, and the new one does not know the command.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func aForcedUpdateStopsAnIsolatedVMsCommandFirst() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -298,7 +298,7 @@ import Testing
         #expect(state.lost && state.code == nil)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func refusesABinaryForTheWrongOSOrCPUBeforeCopyingAnything() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -310,7 +310,7 @@ import Testing
         #expect(f.fake.requests("file.write").isEmpty && f.fake.requests("exec.start").isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func checksContentWithoutCopyingOrInstallingEvenWhenVersionsMatch() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -325,7 +325,7 @@ import Testing
         #expect(await u.check().state == "up-to-date")
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func doesNothingWhenTheInstalledGuestServiceIsTheSameFile() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -337,7 +337,7 @@ import Testing
         #expect(f.fake.requests("file.write").isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func rejectsAGuestServiceThatStillReportsTheOldVersion() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -348,7 +348,7 @@ import Testing
         #expect("\(err!)".contains("still reports version 0.0-fake instead of new-9"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func reportsAnInstallThatLeftTheOldFileInPlace() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -367,7 +367,7 @@ import Testing
         #expect("\(err!)".contains("not the new binary") && "\(err!)".contains("guest-service.log"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func updatesALinuxGuestAndConfirmsTheRestart() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
@@ -382,7 +382,7 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: f.home.path + "/scratch/agent-update-"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func updatesAWindowsGuestThroughASystemTask() async throws {
         let f = try await GuestServiceFixture()
         defer { f.cleanup() }
