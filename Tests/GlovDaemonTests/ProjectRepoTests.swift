@@ -514,6 +514,22 @@ import Testing
         #expect(f.log.text.contains("pushed main to the guest"), "\(f.log.text)")
     }
 
+    @Test func landBringsTheGuestsLFSFiles() async throws {
+        guard (try? await Fixture.git(["lfs", "version"])) != nil else { return }
+        let f = try await Fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        try await guestCommits(f, [])
+        for dir in [f.mac, f.guest] { try await Fixture.git(["-C", dir, "lfs", "install", "--local"]) }
+        try await f.commit(f.guest, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
+        let content = String(repeating: "content", count: 1000)
+        try await f.commit(f.guest, "x.bin", "first\n")
+        try await f.commit(f.guest, "x.bin", content)
+        try await f.repo.land(branch: nil) { _, _ in true }
+        #expect(f.log.text.contains("with 2 LFS files (1 MiB)"), "\(f.log.text)")
+        #expect(try String(contentsOfFile: f.mac + "/x.bin", encoding: .utf8) == content)
+        #expect(try await Fixture.git(["-C", f.mac, "status", "--porcelain"]).isEmpty)
+    }
+
     // MARK: glov vm delete
 
     /// What delete would lose: per fetched guest branch, its commits no local branch has by content, so a landed commit

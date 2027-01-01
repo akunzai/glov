@@ -300,8 +300,13 @@ public struct ProjectRepo: Sendable {
             throw Failure("\(dir) has changes not committed: commit or stash them first")
         }
         say("\(remote)/\(branch) has \(picks.count) commit\(picks.count == 1 ? "" : "s") for \(branch):\n\(await describe(picks))")
+        let files = await lfsFiles(ours: ours, theirs: sha)
+        if !files.isEmpty {
+            say("with \(files.count) LFS file\(files.count == 1 ? "" : "s") (\(LFSFile.mib(files.reduce(0) { $0 + $1.size }))), copied from the guest before the commits are made")
+        }
         say("review them first: git log -p \(branch)..\(sha)")
         guard try await confirm("make them again on \(branch) as your commits? [y/N] ", sha) else { throw Failure("not landed") }
+        try await copyLFS(files)
         let tip = try await git(["rev-parse", "HEAD"])
         try await git(["update-ref", landBase(branch), tip])
         try await git(["update-ref", pending, sha])
@@ -499,7 +504,7 @@ public struct ProjectRepo: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 
-    private func say(_ line: String) { log(Self.plain(line)) }
+    func say(_ line: String) { log(Self.plain(line)) }
 
     /// `text` without control and format characters but line ends and tabs: it can quote the guest's, such as a commit's
     /// subject or author, which must not drive the terminal.

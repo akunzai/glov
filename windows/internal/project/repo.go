@@ -463,8 +463,15 @@ func (r *Repo) Land(branch string, confirm func(question, commit string) error) 
 		return fmt.Errorf("%s has changes not committed: commit or stash them first", r.Dir)
 	}
 	r.say("%s/%s has %s for %s:\n%s", remote, branch, count(len(picks), "commit"), branch, r.describe(picks))
+	files := r.lfsFiles(ours, sha)
+	if len(files) > 0 {
+		r.say("with %s (%s), copied from the guest before the commits are made", count(len(files), "LFS file"), mib(lfsSize(files)))
+	}
 	r.say("review them first: git log -p %s..%s", branch, sha)
 	if err := confirm(fmt.Sprintf("make them again on %s as your commits? [y/N] ", branch), sha); err != nil {
+		return err
+	}
+	if err := r.copyLFS(files); err != nil {
 		return err
 	}
 	tip, err := r.git("rev-parse", "HEAD")

@@ -144,7 +144,8 @@ the modes existed shares the project live, and each run reminds you of it. In gi
   VM). With `--yes`, or without a terminal, it only warns that later commits are not listed.
 - What you merge or land is still the guest's work: review it before you run the project's build, tests or scripts on
   the Mac.
-- LFS files reach the guest as pointers only, and the guest updates submodules itself, through its own egress.
+- LFS files reach the guest as pointers only. `glov vm land` copies the content of those the guest made, after it named
+  their number and size, and checks it against their hash. The guest updates submodules itself, through its own egress.
 
 `live` shares the project read-write at the same path in the guest as the share `project` instead. It is the only mode
 for a folder outside git, and glov warns when you choose it. In a git worktree, whose `.git` is a file naming its
@@ -202,7 +203,8 @@ the mode. A setup left unfinished is finished by the next run, as on the Mac. In
   offers to start the VM, fetch and stop it again (Enter does; a start or fetch that fails keeps the VM). With
   `--yes`, or without a terminal, it only warns that later commits are not listed.
 - What you merge is still the guest's work: review it before you run the project's build, tests or scripts on Windows.
-- LFS files reach the guest as pointers only, and the guest updates submodules itself, through its own egress.
+- LFS files reach the guest as pointers only. `glov vm land` copies the content of those the guest made, after it named
+  their number and size, and checks it against their hash. The guest updates submodules itself, through its own egress.
 
 `live` shares the folder with the VM instead, as the live share `project` kept in step both ways (`.git` included),
 at the project's `/mnt/<drive>/<path>`. It is the only mode for a folder outside git, and glov warns when you choose
