@@ -427,10 +427,14 @@ func (e *Engine) keepWorktree(p string, host, guest Snapshot, pruned map[string]
 	if gd != "" { // the whole repository deleted or moved takes them along
 		gone, seen := pruned[gd]
 		if !seen {
-			if err := e.stat([]string{gd}, host, guest); err != nil {
+			// Half deleted too: git takes it for no repository without these.
+			needs := []string{gd, within(gd, "HEAD"), within(gd, "objects"), within(gd, "refs")}
+			if err := e.stat(needs, host, guest); err != nil {
 				return false, err
 			}
-			gone = guest.at(gd) == nil && !covered(guest, gd, isHeld)
+			gone = !covered(guest, gd, isHeld) && slices.ContainsFunc(needs, func(n string) bool {
+				return host.at(n) != nil && guest.at(n) == nil && !covered(guest, n, isHeld)
+			})
 			pruned[gd] = gone
 		}
 		if gone {

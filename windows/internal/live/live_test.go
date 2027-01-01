@@ -669,6 +669,30 @@ func (p *pair) prune(dir string) {
 	maps.DeleteFunc(p.guest.dirs, func(q string, _ bool) bool { return below(q) })
 }
 
+// rm deletes a repository piece by piece, and a round can run meanwhile: what
+// it gave back would keep rm from deleting the rest.
+func TestARoundDuringARepositorysDeletionGivesNothingBack(t *testing.T) {
+	for _, first := range []string{"HEAD", "refs"} {
+		p := newPair(t)
+		for _, d := range []string{"repo", "repo/.git", "repo/.git/objects", "repo/.git/refs", "repo/.git/worktrees", "repo/.git/worktrees/a"} {
+			p.host.dirs[d] = true
+		}
+		p.host.files["repo/.git/HEAD"] = "ref"
+		p.host.files["repo/.git/objects/x"] = "x"
+		p.host.files["repo/.git/worktrees/a/gitdir"] = `C:/src/a/.git`
+		p.round(true)
+		delete(p.guest.files, "repo/.git/worktrees/a/gitdir")
+		delete(p.guest.dirs, "repo/.git/worktrees/a")
+		delete(p.guest.dirs, "repo/.git/worktrees")
+		delete(p.guest.files, "repo/.git/"+first)
+		delete(p.guest.dirs, "repo/.git/"+first)
+		p.round(true)
+		if p.guest.dirs["repo/.git/worktrees"] || p.host.dirs["repo/.git/worktrees"] {
+			t.Errorf("without %s: guest %v, host %v", first, p.guest.dirs, p.host.dirs)
+		}
+	}
+}
+
 // The guest's git does not find the paths of the host's worktrees, so its
 // prune deletes them all.
 func TestAGuestsPruneLeavesTheHostsWorktrees(t *testing.T) {
