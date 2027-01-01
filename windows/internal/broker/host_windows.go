@@ -242,6 +242,9 @@ func diskPath(root, path string, exts []string) error {
 
 // Left reports whether the user sid is no longer signed in to session.
 func Left(session uint32, sid string) bool {
+	if session == 0 { // services, SSH and scheduled tasks: never signed out of, and without a user's token
+		return false
+	}
 	var sessions *windows.WTS_SESSION_INFO
 	var n uint32
 	if err := windows.WTSEnumerateSessions(0, 0, 1, &sessions, &n); err != nil {

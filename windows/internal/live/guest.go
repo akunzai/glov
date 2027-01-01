@@ -132,8 +132,11 @@ type reader struct {
 	eof    bool
 }
 
+// Read notes that the host took p over as it is in the guest, or as gone: the
+// guest must have that on its disk before the base does.
+func (g *Guest) Read(p string) { g.uncommitted = append(g.uncommitted, p) }
+
 func (g *Guest) Open(p string) (io.ReadCloser, error) {
-	g.uncommitted = append(g.uncommitted, p)
 	return &reader{g: g, path: p}, nil
 }
 

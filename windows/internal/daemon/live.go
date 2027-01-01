@@ -103,8 +103,9 @@ func (d *Daemon) guestNotify(vm, method string, params jsontext.Value) {
 		for again := true; again; {
 			st.notify(api.NotifyShareChanged, next)
 			d.syncMu.Lock()
-			// The last one out says that some were dropped.
-			if again = st.lost && st.telling == 1; again {
+			// Well below the cap, so that a guest that goes on does not
+			// keep the agent from hearing that some were dropped.
+			if again = st.lost && st.telling <= maxTelling/2; again {
 				next = api.ShareChanged{VM: vm, Name: c.ID, Overflow: true, Ended: st.lostEnd}
 				st.lost, st.lostEnd = false, false
 			} else {

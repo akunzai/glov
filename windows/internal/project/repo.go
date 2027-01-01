@@ -91,8 +91,10 @@ func (r *Repo) fetchGuest() error {
 		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
 		return err
 	}
+	started := time.Now()
 	err := fetch()
-	if err != nil && r.moveReplaced() {
+	// Not after the limit: whoever waits for this waited long enough.
+	if err != nil && time.Since(started) < r.fetchLimit() && r.moveReplaced() {
 		err = fetch()
 	}
 	return err

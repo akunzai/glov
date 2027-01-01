@@ -168,11 +168,14 @@ func TestChangeNoticesWaitingForAnAgentAreBounded(t *testing.T) {
 		d.guestNotify("box", "sync.changed", jsontext.Value(`{"id":"src","ended":true}`))
 	}
 	close(gate)
-	for range maxTelling {
-		<-got
+	dropped := 0
+	for range maxTelling + 1 {
+		if c := <-got; c.Overflow && c.Ended {
+			dropped++
+		}
 	}
-	if last := <-got; !last.Overflow || !last.Ended {
-		t.Errorf("the last notice is %+v", last)
+	if dropped != 1 {
+		t.Errorf("%d notices say that some were dropped", dropped)
 	}
 	if len(got) != 0 {
 		t.Errorf("%d notices more", len(got))

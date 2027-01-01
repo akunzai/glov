@@ -14,6 +14,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 )
 
 // State is what a side holds at a path: a directory, a file with its
@@ -138,7 +139,18 @@ type Engine struct {
 	// old to new name: a round that only looks at changed paths, and not at
 	// these, would take the old name for deleted.
 	respelling map[string]string
+	// made are the directories made on the host and in the guest whose own
+	// watch has yet to name them, and when: what they hold is known.
+	made [2]map[string]time.Time
 }
+
+// echoWait is how long a watch may take to name a directory a round made;
+// named later, it was moved there by someone else.
+const echoWait = 5 * time.Second
+
+// maxLooks is how many known directories marked Below a round lists one by
+// one; with more it lists the share once, as each list costs about as much.
+const maxLooks = 8
 
 // gitLocks are the lock files git holds in its directory's top level
 // while it changes the index, HEAD or the refs, which a round that only
@@ -185,8 +197,9 @@ type action struct {
 	wantBase *State // the base once done
 }
 
-// Round reconciles: everything with full; otherwise paths (one marked Below, or a directory
-// whose kind differs anywhere is reconciled with what lies below it).
+// Round reconciles: everything with full; otherwise paths (one marked Below,
+// or a directory whose kind differs anywhere, is reconciled with what lies
+// below it).
 func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	if e.Base == nil {
 		e.Base = Snapshot{}
@@ -194,6 +207,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	host, guest := Snapshot{}, Snapshot{}
 	cands := map[string]bool{}
 	if full {
+		e.made = [2]map[string]time.Time{}
 		var err error
 		if host, err = e.Host.List(""); err != nil {
 			return Result{}, err
@@ -212,6 +226,23 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		paths = cleanPaths(paths)
 		if err := e.stat(paths, host, guest); err != nil {
 			return Result{}, err
+		}
+		looks := 0
+		for p := range below {
+			for _, made := range e.made {
+				if at, ok := made[p]; ok {
+					delete(made, p)
+					if time.Since(at) < echoWait {
+						delete(below, p)
+					}
+				}
+			}
+			if below[p] && allDirs(host.at(p), guest.at(p), e.Base.at(p)) {
+				looks++
+			}
+		}
+		if looks > maxLooks {
+			return e.Round(true, nil)
 		}
 		last := ""
 		for _, p := range paths {
@@ -585,9 +616,24 @@ func (e *Engine) run(acts []action) map[string]error {
 		return cmp.Compare(strings.Count(a.path, "/"), strings.Count(b.path, "/"))
 	})
 	failed := map[string]error{}
+	reader, _ := e.Guest.(interface{ Read(p string) })
 	for _, a := range acts {
 		if err := e.do(a); err != nil {
 			failed[a.path] = err
+			continue
+		}
+		if a.want != nil && a.want.Dir {
+			i := 0
+			if a.to == e.Guest {
+				i = 1
+			}
+			if e.made[i] == nil {
+				e.made[i] = map[string]time.Time{}
+			}
+			e.made[i][a.path] = time.Now()
+		}
+		if a.to != e.Guest && reader != nil {
+			reader.Read(a.path)
 		}
 	}
 	for _, s := range []Side{e.Host, e.Guest} {

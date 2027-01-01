@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -388,6 +389,7 @@ func TestADirectoryMovedOverAnotherIsLookedInto(t *testing.T) {
 	p := newPair(t)
 	p.host.dirs["dist"], p.host.files["dist/app"], p.host.files["dist/old"] = true, "old", "old"
 	p.round(true)
+	clear(p.e.made[1]) // its echo came
 	p.host.files["dist/app"] = "new"
 	delete(p.host.files, "dist/old")
 	p.round(false, "dist")
@@ -396,6 +398,58 @@ func TestADirectoryMovedOverAnotherIsLookedInto(t *testing.T) {
 	}
 	p.round(false, Below("dist"))
 	p.inStep()
+}
+
+// The guest may forget a deletion too when it loses power.
+func TestADeletionTakenFromTheGuestIsCommitted(t *testing.T) {
+	p := newPair(t)
+	p.host.files["f"] = "f"
+	p.round(true)
+	r := &reading{memSide: p.guest}
+	p.e.Guest = r
+	delete(p.guest.files, "f")
+	p.round(false, "f")
+	if !slices.Equal(r.read, []string{"f"}) {
+		t.Errorf("read %v", r.read)
+	}
+}
+
+type reading struct {
+	*memSide
+	read []string
+}
+
+func (r *reading) Read(p string) { r.read = append(r.read, p) }
+
+func TestEchoesOfMadeDirectoriesAreNotLookedInto(t *testing.T) {
+	p := newPair(t)
+	p.round(true)
+	var echoes []string
+	for i := range 3 * maxLooks {
+		d := "d" + strconv.Itoa(i)
+		p.host.dirs[d], p.host.files[d+"/f"] = true, "f"
+		echoes = append(echoes, Below(d))
+	}
+	p.round(false, echoes...)
+	p.inStep()
+	l := &listing{memSide: p.guest}
+	p.e.Guest = l
+	if p.round(false, echoes...); l.lists != 0 {
+		t.Errorf("%d lists for the echoes", l.lists)
+	}
+	if p.round(false, echoes...); l.lists != 1 {
+		t.Errorf("%d lists for many directories, want 1", l.lists)
+	}
+}
+
+type listing struct {
+	*memSide
+	lists int
+}
+
+func (l *listing) List(scope string) (Snapshot, error) {
+	l.lists++
+	return l.memSide.List(scope)
 }
 
 func TestADirectoryKeptForExcludedFilesIsNotMadeAgain(t *testing.T) {
@@ -432,10 +486,7 @@ func TestTheBaseWaitsForTheGuestsCommit(t *testing.T) {
 		}
 		return nil
 	}, nil)
-	read := func() {
-		r, _ := g.Open("b")
-		io.Copy(io.Discard, r)
-	}
+	read := func() { g.Read("b") }
 	if read(); len(g.Flush()) != 0 || commits != 1 {
 		t.Errorf("%d commits after a read, want 1", commits)
 	}
