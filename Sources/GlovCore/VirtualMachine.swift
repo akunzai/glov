@@ -126,7 +126,13 @@ public actor VirtualMachine: DisplaySizeOffering {
         guard let text = try? String(contentsOfFile: pidFile, encoding: .utf8),
             let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), kill(pid, 0) == 0
         else { return nil }
-        return executablePath(of: pid)?.hasSuffix("/qemu-system-aarch64") == true ? pid : nil
+        guard executablePath(of: pid)?.hasSuffix("/qemu-system-aarch64") == true else { return nil }
+        // After a crash of the Mac the file stays, and another VM's QEMU may have that pid now: it names its own file.
+        if let arguments = processArguments(pid)?.arguments, let i = arguments.firstIndex(of: "-pidfile"), i + 1 < arguments.count {
+            var own = stat(), this = stat()
+            if stat(arguments[i + 1], &own) == 0, stat(pidFile, &this) == 0, own.st_ino != this.st_ino || own.st_dev != this.st_dev { return nil }
+        }
+        return pid
     }
 
     /// The executable `pid` runs. Once that file is deleted (a Homebrew upgrade removes the old keg while the VM runs)
