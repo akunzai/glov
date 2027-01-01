@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -18,6 +19,8 @@ import (
 // runs here: fetches run no hooks of the guest's and copy no config.
 type Repo struct {
 	Dir, VM string
+	// Limit bounds a fetch from the guest; 0 is a default.
+	Limit time.Duration
 	// SSH is GIT_SSH_COMMAND, if set.
 	SSH string
 	// Log gets warnings and progress, without a line end.
@@ -46,11 +49,21 @@ func plain(s string) string {
 }
 
 // git runs git in the repository and returns its trimmed output.
-func (r *Repo) git(args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", r.Dir}, args...)...)
+func (r *Repo) git(args ...string) (string, error) { return r.gitWithin(0, args...) }
+
+// gitWithin is git that is ended after limit, if there is one.
+func (r *Repo) gitWithin(limit time.Duration, args ...string) (string, error) {
+	ctx := context.Background()
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Dir}, args...)...)
+	cmd.WaitDelay = time.Second // git's ssh holds its stderr
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if r.SSH != "" {
-		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+r.SSH)
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+r.SSH+" -o ConnectTimeout=20 -o ServerAliveInterval=15")
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -59,6 +72,9 @@ func (r *Repo) git(args ...string) (string, error) {
 			return "", errors.New("git not found: install Git for Windows")
 		}
 		msg := strings.TrimSpace(stderr.String())
+		if ctx.Err() != nil {
+			msg = fmt.Sprintf("the guest did not finish within %s", limit)
+		}
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -71,8 +87,67 @@ func (r *Repo) git(args ...string) (string, error) {
 // refs/remotes/glov-<vm>/*. It does not follow the guest's .gitmodules into
 // submodule fetches.
 func (r *Repo) fetchGuest() error {
-	_, err := r.git("fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
+	fetch := func() error {
+		_, err := r.gitWithin(r.fetchLimit(), "fetch", "-q", "--no-recurse-submodules", Remote(r.VM))
+		return err
+	}
+	err := fetch()
+	if err != nil && r.moveReplaced() {
+		err = fetch()
+	}
 	return err
+}
+
+// fetchLimit is how long a guest may take over a fetch, which glov vm stop
+// waits for.
+func (r *Repo) fetchLimit() time.Duration {
+	if r.Limit > 0 {
+		return r.Limit
+	}
+	return 5 * time.Minute
+}
+
+// moveReplaced renames the fetched branches the guest no longer has whose
+// names keep git from fetching others: feature, once it is feature/x. They
+// stay, as they may hold the only copy of commits that were not landed.
+func (r *Repo) moveReplaced() (moved bool) {
+	remote := Remote(r.VM)
+	prefix := "refs/remotes/" + remote + "/"
+	listed, err := r.gitWithin(r.fetchLimit(), "ls-remote", "--heads", remote)
+	if err != nil {
+		return false
+	}
+	heads := map[string]bool{}
+	for line := range strings.Lines(listed) {
+		if _, ref, ok := strings.Cut(strings.TrimSpace(line), "\trefs/heads/"); ok {
+			heads[ref] = true
+		}
+	}
+	have, err := r.git("for-each-ref", "--format=%(objectname) %(refname)", prefix)
+	if err != nil {
+		return false
+	}
+	for line := range strings.Lines(have) {
+		id, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
+		branch := strings.TrimPrefix(ref, prefix)
+		blocks := false
+		for h := range heads {
+			blocks = blocks || strings.HasPrefix(h, branch+"/") || strings.HasPrefix(branch, h+"/")
+		}
+		if heads[branch] || !blocks || len(id) < 7 {
+			continue
+		}
+		kept := strings.ReplaceAll(branch, "/", "-") + "-glov-replaced-" + id[:7]
+		if _, err := r.git("update-ref", prefix+kept, id); err != nil {
+			continue
+		}
+		if _, err := r.git("update-ref", "-d", ref, id); err != nil {
+			continue
+		}
+		moved = true
+		r.say("the guest replaced its branch %s with others; what was fetched of it is now %s/%s", branch, remote, kept)
+	}
+	return moved
 }
 
 // pushGuest pushes branch ref to the guest, without this PC's pre-push
