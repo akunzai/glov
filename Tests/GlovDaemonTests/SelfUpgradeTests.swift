@@ -242,6 +242,14 @@ private struct UpgradeFixture {
         return ""
     }
 
+    @Test func aFolderWithOtherProgramsIsNotReplaced() async throws {
+        let f = try await UpgradeFixture()
+        defer { f.cleanup() }
+        try Data("mine".utf8).write(to: URL(fileURLWithPath: f.installDir + "/my-script"))
+        #expect(await failure { _ = try await f.upgrade { _ in Issue.record("glovd installed"); return .init(verdict: .ready, output: "") } }.contains("my-script"))
+        #expect(FileManager.default.fileExists(atPath: f.installDir + "/my-script"))
+    }
+
     @Test(arguments: [DaemonInstall.Verdict.ready, .vmsNotBack])
     func theBundleIsReplacedOnceTheNewGlovdRuns(_ verdict: DaemonInstall.Verdict) async throws {
         let f = try await UpgradeFixture()
