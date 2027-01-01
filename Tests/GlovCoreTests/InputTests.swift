@@ -44,6 +44,8 @@ import Testing
 
     @Test func combos() throws {
         #expect(try Input.qcodes(forCombo: "ctrl+alt+Delete") == ["ctrl", "alt", "delete"])
+        #expect(try Input.qcodes(forCombo: "ctrl++") == ["ctrl"] + Input.qcodes(for: "+") && Input.qcodes(forCombo: "+") == Input.qcodes(for: "+"))
+        #expect(throws: (any Error).self) { try Input.qcodes(forCombo: "ctrl+") }
         #expect(try Input.qcodes(forCombo: "win+r") == ["meta_l", "r"])
         #expect(try Input.qcodes(forCombo: "Enter") == ["ret"])
         #expect(try Input.qcodes(forCombo: "f5") == ["f5"])

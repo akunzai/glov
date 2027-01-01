@@ -51,7 +51,9 @@ enum Input {
 
     /// "ctrl+alt+delete" or "enter" to qcodes. Single characters map like typed text.
     static func qcodes(forCombo combo: String) throws -> [String] {
-        try combo.split(separator: "+", omittingEmptySubsequences: false).flatMap { part -> [String] in
+        var parts = combo.split(separator: "+", omittingEmptySubsequences: false)
+        if parts.count > 1, parts.suffix(2).allSatisfy(\.isEmpty) { parts.replaceSubrange((parts.count - 2)..., with: ["+"]) }  // the key +, as in "ctrl++"
+        return try parts.flatMap { part -> [String] in
             let name = part.lowercased()
             if let q = keyNames[name] { return [q] }
             if name.count > 1, name.first == "f", let n = Int(name.dropFirst()), (1...12).contains(n) { return [name] }
