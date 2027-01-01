@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/akunzai/glov/windows/internal/api"
+	"github.com/akunzai/glov/windows/internal/durable"
 	"github.com/akunzai/glov/windows/internal/egress"
 	"github.com/akunzai/glov/windows/internal/share"
 	"github.com/akunzai/glov/windows/internal/vmname"
@@ -315,25 +316,8 @@ func (s Store) write(r Record) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.Dir(r.Name), "vm.json")
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return err
-	}
-	// Go opens files without FILE_SHARE_DELETE, so the rename fails while
-	// another goroutine reads vm.json, as an isolated VM's egress proxy
-	// does for every connection; such a read is over in moments.
-	for range renameTries - 1 {
-		if err := os.Rename(path+".tmp", path); err == nil {
-			return nil
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return os.Rename(path+".tmp", path)
+	return durable.WriteFile(filepath.Join(s.Dir(r.Name), "vm.json"), data, 0o600)
 }
 
-// renameTries bounds write's rename attempts, and readTries read's, 10 ms
-// apart.
-const (
-	renameTries = 100
-	readTries   = 10
-)
+// readTries bounds read's attempts, 10 ms apart.
+const readTries = 10

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/akunzai/glov/windows/internal/durable"
 )
 
 // Owners records which user each VM ID was handed to, in a JSON file in the
@@ -53,11 +55,7 @@ func (o *Owners) save(ids map[string]string) error {
 	if err != nil {
 		return err
 	}
-	tmp := o.Path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, o.Path)
+	return durable.WriteFile(o.Path, b, 0o600)
 }
 
 // Add records id as sid's. It fails if id is taken.
