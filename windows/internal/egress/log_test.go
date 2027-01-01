@@ -38,6 +38,7 @@ func TestARecordReadsAsOneMetadataLine(t *testing.T) {
 		{record("api.example.com", Allow), "allow api.example.com:443 in=10 out=5"},
 		{record("evil.example.net", Deny), "deny evil.example.net:443 in=0 out=0 (not in the allowlist)"},
 		{record("", Deny), "deny - in=0 out=0 (not in the allowlist)"},
+		{NewRecord("box", Deny, "a.example.com", 443, "\x1b[2J/x\nallow"), `deny a.example.com:443 in=0 out=0 (\u{1b}[2J/x\u{a}allow)`},
 		{v6, "allow [2001:db8::7]:8080 in=10 out=5"},
 	} {
 		if got := c.r.Summary(); got != c.want {

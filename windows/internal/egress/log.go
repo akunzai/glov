@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akunzai/glov/windows/internal/peer"
 	"github.com/akunzai/glov/windows/internal/recordlog"
 )
 
@@ -82,7 +83,7 @@ func (r Record) Summary() string {
 	if r.Reason != "" {
 		s += " (" + r.Reason + ")"
 	}
-	return s
+	return peer.Printable(s) // the guest chose the path, and names in the reason
 }
 
 // LogFile is the records' file in the VM's directory; past LogCap it is
