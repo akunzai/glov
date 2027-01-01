@@ -185,7 +185,7 @@ type action struct {
 	wantBase *State // the base once done
 }
 
-// Round reconciles: everything with full; otherwise paths (a directory
+// Round reconciles: everything with full; otherwise paths (one marked Below, or a directory
 // whose kind differs anywhere is reconciled with what lies below it).
 func (e *Engine) Round(full bool, paths []string) (Result, error) {
 	if e.Base == nil {
@@ -205,6 +205,7 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 			cands[p] = true
 		}
 	} else {
+		paths, below := belowPaths(paths)
 		for from, to := range e.respelling {
 			paths = append(paths, from, to)
 		}
@@ -212,12 +213,17 @@ func (e *Engine) Round(full bool, paths []string) (Result, error) {
 		if err := e.stat(paths, host, guest); err != nil {
 			return Result{}, err
 		}
+		last := ""
 		for _, p := range paths {
 			cands[p] = true
 			h, g, b := host.at(p), guest.at(p), e.Base.at(p)
-			if !anyDir(h, g, b) || allDirs(h, g, b) {
+			if !anyDir(h, g, b) || allDirs(h, g, b) && !below[p] {
 				continue
 			}
+			if last != "" && strings.HasPrefix(p, last+"/") {
+				continue // paths are sorted: listed with last
+			}
+			last = p
 			if err := e.subtree(p, host, guest, cands); err != nil {
 				return Result{}, err
 			}
@@ -589,12 +595,42 @@ func (e *Engine) run(acts []action) map[string]error {
 			failed[p] = err
 		}
 	}
+	kept := e.keptDirs(acts, failed)
 	for _, a := range acts {
-		if failed[a.path] == nil {
+		if failed[a.path] == nil && !kept[a.path] {
 			e.setBase(a.path, a.wantBase)
 		}
 	}
 	return failed
+}
+
+// keptDirs are the directories acts removed that are still there, for the
+// excluded files in them. They stay in the base as deleted on the other side
+// only: without that, the next full round would make them there again.
+func (e *Engine) keptDirs(acts []action, failed map[string]error) map[string]bool {
+	kept := map[string]bool{}
+	for _, inGuest := range []bool{false, true} {
+		side := e.Host
+		if inGuest {
+			side = e.Guest
+		}
+		var removed []string
+		for _, a := range acts {
+			if (a.to == e.Guest) == inGuest && a.want == nil && a.have != nil && a.have.Dir && failed[a.path] == nil {
+				removed = append(removed, a.path)
+			}
+		}
+		if len(removed) == 0 {
+			continue
+		}
+		left, err := side.Stat(removed)
+		for _, p := range removed {
+			if st := left.at(p); err != nil || st != nil && (st.Dir || st.Held) {
+				kept[p] = true
+			}
+		}
+	}
+	return kept
 }
 
 func (e *Engine) do(a action) error {
@@ -634,6 +670,23 @@ func anyDir(s ...*State) bool {
 
 func allDirs(s ...*State) bool {
 	return !slices.ContainsFunc(s, func(st *State) bool { return st == nil || !st.Dir })
+}
+
+// Below is the path of a directory that was made or moved there, for Round:
+// what it holds may all be different, and the watch names only the directory.
+func Below(p string) string { return p + "/" }
+
+// belowPaths is paths without Below, and those that had it.
+func belowPaths(paths []string) ([]string, map[string]bool) {
+	out, below := make([]string, 0, len(paths)), map[string]bool{}
+	for _, p := range paths {
+		if d, ok := strings.CutSuffix(p, "/"); ok {
+			p = d
+			below[p] = true
+		}
+		out = append(out, p)
+	}
+	return out, below
 }
 
 func cleanPaths(paths []string) []string {

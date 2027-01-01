@@ -122,6 +122,9 @@ func (w *HostWatcher) run(changed func([]string), overflow func()) {
 			name := windows.UTF16ToString(unsafe.Slice(&info.FileName, info.FileNameLength/2))
 			rel := filepath.ToSlash(name)
 			if _, base := splitLast(rel); !TempFile(base) {
+				if info.Action == windows.FILE_ACTION_ADDED || info.Action == windows.FILE_ACTION_RENAMED_NEW_NAME {
+					rel = Below(rel) // a directory moved here says nothing of what it holds
+				}
 				paths = append(paths, rel)
 			}
 			if info.NextEntryOffset == 0 {

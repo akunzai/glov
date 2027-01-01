@@ -43,7 +43,7 @@ func TestClosingAWatchThatReportedReturns(t *testing.T) {
 	}
 	select {
 	case p := <-got:
-		if !slices.Contains(p, "a") {
+		if !slices.Contains(p, Below("a")) {
 			t.Errorf("reported %v", p)
 		}
 	case <-time.After(5 * time.Second):

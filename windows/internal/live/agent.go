@@ -158,6 +158,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		failed = 0
+		paths, _ = belowPaths(paths)
 		if err := a.Save(); err != nil {
 			a.Log.Warn("live share state not saved", "err", err)
 		}
